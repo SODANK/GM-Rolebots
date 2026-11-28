@@ -81,9 +81,15 @@ const (
 	// industryLiquidityMin is the floor under the floor: the minimum broker fee is flat (marketMinBrokerFee), so a small
 	// project's percentage would not cover a listing. Two, since a finished project often lists the output and leftovers.
 	industryLiquidityMin = 2 * marketMinBrokerFee
-	// industryStallSec abandons a project that has made no progress to an installed job in a day, so a claim does not
-	// pin the type forever.
-	industryStallSec = 24 * 3600
+	// industryStallSec abandons a project whose bill has not moved (industryNoteProgress) for this long, so a claim does not
+	// pin the type forever. Quiet time, not age: a hull bill is fed one mining trip at a time and a cruiser takes a dozen.
+	// The clock is live time: server downtime is taken off (liveSince) and hours the pilot spent logged off for its
+	// timezone are added back onto the stamps (tzResume), so a pilot online four hours a day is judged on those hours.
+	industryStallSec = 12 * 3600
+	// industryProjectMaxSec is the ceiling on a project's pre-install stretch however steadily it is fed: past it the
+	// bill is too big for this pilot. Live time like industryStallSec; a mining trip runs about half an hour, so the
+	// campaign budget (industryMaxMiningTripsHard) fits several times over.
+	industryProjectMaxSec = 3 * 24 * 3600
 	// industryMaxShortInstalls is how many "insufficient materials" refusals in a row an install may collect before the
 	// project is abandoned (industryInstall). The shortfall check said covered, so one is a race and three a bill it cannot read.
 	industryMaxShortInstalls = 3
@@ -935,6 +941,7 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 		st.Data.IndFactorySysID = factorySys
 		st.Data.IndRuns = runs
 		st.Data.IndStartedAt = clock.Unix()
+		st.Data.IndProgressAt = 0
 		st.Data.IndExtraEscrowIDs = nil
 		for _, x := range extras {
 			st.Data.IndExtraEscrowIDs = append(st.Data.IndExtraEscrowIDs, x.EscrowID)
@@ -1917,11 +1924,11 @@ func (m *Mod) industryResume(ctx context.Context, b *botRun) (bool, error) {
 		return true, m.industryWaitOutOven(ctx, b, left)
 	}
 
-	// No job yet. A project that has not reached its install inside a day is stuck (a vanished seller, a market that will not sell
-	// minerals) and the claim must not pin the type. Idle with no job is the pre-install stretch, so refine stands in for it.
+	// No job yet. A project whose bill has stopped moving is stuck (a vanished seller, a market that will not sell minerals) and the
+	// claim must not pin the type (industryStallWhy). Idle with no job is the pre-install stretch, so refine stands in for it.
 	if industryStalled(d, string(TaskIndRefine), clock.Unix()) {
 		m.logBot(b.CharID, logInfo, "industry",
-			"project for %s made no progress in a day — abandoning it", d.IndTypeName)
+			"project for %s %s — abandoning it", d.IndTypeName, industryStallWhy(d, clock.Unix()))
 		m.industryClearProject(ctx, b, true)
 		return false, saveState(ctx, m.db, st)
 	}
@@ -2030,11 +2037,12 @@ func (m *Mod) industryAdvance(ctx context.Context, b *botRun) error {
 	}
 }
 
-// industryStalled is the stall clock: a project still short of its install after industryStallSec is stuck (a vanished seller, a market
-// that will not sell minerals) and the claim must not pin the type. Only pre-install phases count, since IndStartedAt is never refreshed
-// and a project reaching sell late is not stuck. Pure; read on every industry tick (industryStep) and from idle (industryResume).
+// industryStalled is the stall clock: a project whose bill has not moved for industryStallSec, or that is still short of its install
+// after industryProjectMaxSec, is stuck (a vanished seller, a market that will not sell minerals, a bill too big for the pilot) and the
+// claim must not pin the type. Only pre-install phases count, since a project reaching sell late is not stuck. Pure; read on every
+// industry tick (industryStep) and from idle (industryResume).
 func industryStalled(d *StateData, phase string, now int64) bool {
-	if d.IndStartedAt <= 0 || d.IndJobID != 0 {
+	if d.IndJobID != 0 {
 		return false
 	}
 	switch phase {
@@ -2042,8 +2050,38 @@ func industryStalled(d *StateData, phase string, now int64) bool {
 	default:
 		return false
 	}
-	// Server time only (downtime.go): a day the server was off is not a day without progress.
-	return liveSince(d.IndStartedAt, now) > industryStallSec
+	return industryStallWhy(d, now) != ""
+}
+
+// industryLastProgress is when the project's bill last moved: the latest progress stamp, or its start. Pure.
+func industryLastProgress(d *StateData) int64 {
+	if d.IndProgressAt > d.IndStartedAt {
+		return d.IndProgressAt
+	}
+	return d.IndStartedAt
+}
+
+// industryStallWhy is the stall clock's verdict for an uninstalled project, "" while it is still live. Live time only
+// (liveSince, tzResume): a day the server was off or the pilot was logged off is not a day without progress. Pure.
+func industryStallWhy(d *StateData, now int64) string {
+	if d.IndStartedAt <= 0 || d.IndJobID != 0 {
+		return ""
+	}
+	if liveSince(d.IndStartedAt, now) > industryProjectMaxSec {
+		return fmt.Sprintf("still short of its install after %dh of work", industryProjectMaxSec/3600)
+	}
+	if liveSince(industryLastProgress(d), now) > industryStallSec {
+		return fmt.Sprintf("made no progress in %dh", industryStallSec/3600)
+	}
+	return ""
+}
+
+// industryNoteProgress stamps the project's bill as moving now: ore refined into it, minerals or ore bought for it, its print
+// in hand. It resets the quiet half of the stall clock (industryStallWhy), not the ceiling.
+func industryNoteProgress(d *StateData, now int64) {
+	if d.IndTypeID != 0 && d.IndJobID == 0 {
+		d.IndProgressAt = now
+	}
 }
 
 // industryClearProject wipes the project fields; release hands the demand claim back (a settled sale passes false: settleDemand
@@ -2057,6 +2095,7 @@ func (m *Mod) industryClearProject(ctx context.Context, b *botRun, release bool)
 	d.IndFactoryID, d.IndFactorySysID, d.IndRuns, d.IndJobID = 0, 0, 0, 0
 	d.IndBPOCost, d.IndMatValue, d.IndFees, d.IndSpentISK, d.IndBPOPaid = 0, 0, 0, 0, 0
 	d.IndMiningTrips, d.IndSellerStationID, d.IndSellerSysID, d.IndStartedAt = 0, 0, 0, 0
+	d.IndProgressAt = 0
 	d.IndShortInstalls = 0
 	d.IndOreWanted, d.IndWaiting, d.IndFetchItemID, d.IndEscrowID = nil, false, 0, 0
 	d.IndBPORehunt = false
@@ -2107,7 +2146,7 @@ func (m *Mod) industryStep(ctx context.Context, b *botRun) (bool, error) {
 	// The stall clock is read on every phase tick, not only from industryResume, because a project bouncing between refine and install
 	// never goes idle. Pre-install phases only (industryStalled).
 	if industryStalled(d, b.State.Phase, clock.Unix()) {
-		return false, m.industryAbandon(ctx, b, "made no progress in a day")
+		return false, m.industryAbandon(ctx, b, industryStallWhy(d, clock.Unix()))
 	}
 	// Refine and install read the project's hangar at the station the pilot stands in (the line consumes at b.StationID, ore is refined
 	// there), but the materials are at the factory. Two paths can put a pilot in these phases at a seller stop, so go to the factory first.
@@ -2257,6 +2296,7 @@ stationBuy:
 			if err := m.moveItemToCargo(ctx, b, bpItemID); err != nil {
 				return err
 			}
+			industryNoteProgress(d, clock.Unix())
 			m.logBot(b.CharID, logInfo, "industry",
 				"claimed a %s blueprint from escrow here for %.0f ISK — heading to its factory",
 				d.IndTypeName, paid)
@@ -2273,6 +2313,7 @@ stationBuy:
 		return m.industryAbandon(ctx, b, fmt.Sprintf("the blueprint sale fell through (%v)", err))
 	}
 	d.IndBPItemID = itemID
+	industryNoteProgress(d, clock.Unix())
 	d.IndBPOCost = spent
 	d.IndSpentISK += spent
 	d.IndBPOPaid += spent
@@ -2414,6 +2455,7 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 		}
 	}
 	if unitsIn > 0 {
+		industryNoteProgress(d, clock.Unix())
 		m.logBot(b.CharID, logInfo, "industry", "refined %d unit(s) of ore into %d mineral(s) at its factory", unitsIn, mineralsOut)
 	}
 
@@ -3297,6 +3339,9 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	}
 	// Bought nothing here at all: keep this counter off the project's list for
 	// a while (IndDeadStops), and say what it refused.
+	if bought > 0 {
+		industryNoteProgress(d, clock.Unix())
+	}
 	if bought == 0 && stranded == 0 {
 		if d.IndDeadStops == nil {
 			d.IndDeadStops = map[int64]int64{}
@@ -3573,7 +3618,7 @@ func (m *Mod) industryHarvest(ctx context.Context, b *botRun) (bool, error) {
 	d.IndRuns, d.IndJobID = j.Runs, j.JobID
 	d.IndBPOCost, d.IndMatValue, d.IndFees = j.BPOCost, j.MatValue, j.Fees
 	d.IndSpentISK, d.IndBPOPaid = j.CashSpent, j.BPOPaid
-	d.IndStartedAt, d.IndWaiting = clock.Unix(), false
+	d.IndStartedAt, d.IndProgressAt, d.IndWaiting = clock.Unix(), 0, false
 	// A job the sweep already took off the line has nothing to collect: the trip is for the listing, and the collect phase would ask
 	// CompleteJob to deliver it twice.
 	next := TaskIndCollect

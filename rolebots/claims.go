@@ -33,9 +33,10 @@ type botClaim struct {
 	Activity string
 	Halted   bool
 
-	IndTypeID    int64
-	IndJobID     int64
-	IndStartedAt int64
+	IndTypeID     int64
+	IndJobID      int64
+	IndStartedAt  int64
+	IndProgressAt int64
 
 	TradeTypeID        int64
 	TradeQty           int64
@@ -56,7 +57,7 @@ type botClaim struct {
 func claimFromState(activity string, halted bool, d *StateData) botClaim {
 	return botClaim{
 		Activity: activity, Halted: halted,
-		IndTypeID: d.IndTypeID, IndJobID: d.IndJobID, IndStartedAt: d.IndStartedAt,
+		IndTypeID: d.IndTypeID, IndJobID: d.IndJobID, IndStartedAt: d.IndStartedAt, IndProgressAt: d.IndProgressAt,
 		TradeTypeID: d.TradeTypeID, TradeQty: d.TradeQty,
 		TradeBuyStationID: d.TradeBuyStationID, TradeSellStationID: d.TradeSellStationID,
 		TradeKind: d.TradeKind, TradeBought: d.TradeUnitCost > 0,
@@ -88,7 +89,8 @@ func (m *Mod) claimedCouriers(ctx context.Context, self int64) map[int64]int64 {
 // one place.
 func (c botClaim) buildingNow(now int64) bool {
 	return projectCountsAsBuilding(&StateData{
-		IndState: IndState{IndTypeID: c.IndTypeID, IndJobID: c.IndJobID, IndStartedAt: c.IndStartedAt},
+		IndState: IndState{IndTypeID: c.IndTypeID, IndJobID: c.IndJobID, IndStartedAt: c.IndStartedAt,
+			IndProgressAt: c.IndProgressAt},
 	}, now)
 }
 

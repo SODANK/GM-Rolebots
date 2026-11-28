@@ -832,7 +832,9 @@ func tzResume(b *botRun, awaySec int64) {
 		return
 	}
 	d := &b.State.Data
-	for _, p := range []*int64{&d.LegEndsAt, &d.ActivityStartedAt, &d.PosAtTowerUntil, &d.SiteStartedAt} {
+	// The industry stall clock (industryStallWhy) is live time: hours spent logged off are not hours the bill sat still.
+	for _, p := range []*int64{&d.LegEndsAt, &d.ActivityStartedAt, &d.PosAtTowerUntil, &d.SiteStartedAt,
+		&d.IndStartedAt, &d.IndProgressAt} {
 		if *p > 0 {
 			*p += awaySec
 		}

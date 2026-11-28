@@ -159,8 +159,8 @@ func (p indProject) TripsStr() string {
 }
 
 // Flag is the one-glance warning column. A stalled project is the expensive
-// case: industryResume abandons anything that has made no progress in a day,
-// so every row marked here is sunk ISK about to be written off.
+// case: industryResume abandons anything whose bill has stopped moving
+// (industryStallWhy), so every row marked here is sunk ISK about to be written off.
 func (p indProject) Flag() string {
 	switch {
 	case p.Halted:
@@ -365,7 +365,7 @@ func (m *Mod) buildIndustryBoard(ctx context.Context) (*indBoard, error) {
 
 		eff := effectivePhase(phase, &d)
 		stage := industryStageFor(eff)
-		// Server time, the clock industryStalled reads (downtime.go).
+		// Live time, the clock industryStalled reads (downtime.go, tzResume).
 		age := liveSince(d.IndStartedAt, now)
 		p := indProject{
 			CharID: charID, Name: name,
@@ -381,7 +381,7 @@ func (m *Mod) buildIndustryBoard(ctx context.Context) (*indBoard, error) {
 			Spent:     d.IndSpentISK,
 			FactoryID: d.IndFactoryID,
 			Halted:    halted != 0,
-			Stalled:   age > industryStallSec,
+			Stalled:   industryStallWhy(&d, now) != "",
 			TripCap:   d.IndMiningTrips >= industryMaxMiningTrips,
 		}
 		if p.Name == "" {
@@ -504,7 +504,7 @@ func industryFunnel(ps []indProject) []indFunnelRow {
 			ages = append(ages, p.AgeSec)
 			row.Spent += p.Spent
 			trips += p.Trips
-			if p.AgeSec > industryStallSec {
+			if p.Stalled {
 				row.Over24++
 			}
 		}

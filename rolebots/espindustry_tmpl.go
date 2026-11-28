@@ -75,13 +75,13 @@ const tmplIndustry = industryTabs + `{{define "content"}}
   <h3>The pipeline</h3>
   <p class="muted">
     Each project moves from blueprint to materials to an installed job. Age is a median.
-    A project with no progress for 24 hours is abandoned and its ISK written off.
+    A project whose bill has not moved (ore refined, materials or its print bought) for 12 hours online, or that is still uninstalled after 72 hours online, is abandoned and its ISK written off.
   </p>
   {{if .Board.Projects}}
   <table class="grid rb-funnel" id="rbFunnel">
     <thead><tr>
       <th>Stage</th><th class="n">Projects</th><th class="bar nosort"></th>
-      <th class="n">Median age</th><th class="n">Over a day</th>
+      <th class="n">Median age</th><th class="n">Stalling</th>
       <th class="n">ISK sunk</th><th class="n">Mining trips</th>
     </tr></thead>
     <tbody>

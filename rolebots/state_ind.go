@@ -47,6 +47,11 @@ type IndState struct {
 	IndBPORehunt   bool  `json:"indBPORehunt,omitempty"`
 	IndSellerSysID int64 `json:"indSellerSysID,omitempty"`
 	IndStartedAt   int64 `json:"indStartedAt,omitempty"` // unix; soft-stall abandonment clock
+	// IndProgressAt is the last time the bill moved (industryNoteProgress): ore refined at the factory,
+	// minerals or ore bought for it, the print bought or claimed. The stall clock reads quiet time since
+	// the later of this and IndStartedAt, so a cruiser bill fed over a dozen mining trips is not
+	// abandoned while it is still being fed. 0 means nothing has moved since the start.
+	IndProgressAt int64 `json:"indProgressAt,omitempty"`
 	// IndShortInstalls counts installs the line refused for materials the
 	// project's own arithmetic said it had (industryInstall). One is a race;
 	// a third in a row is a bill the pilot cannot read and the project ends.

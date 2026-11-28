@@ -299,14 +299,18 @@ func (m *Mod) industryActiveProjects(ctx context.Context, exceptCharID int64) ma
 }
 
 // projectCountsAsBuilding reports whether another pilot's project counts as a supplier already on
-// this type. A project uninstalled for half the stall window is waiting on something and
-// industryStallSec will abandon it, so it does not count.
+// this type. A project whose bill has been quiet for half the stall window is waiting on something
+// and the stall clock (industryStallWhy) will abandon it, so it does not count; nor does one past
+// half its ceiling, which is too big for the pilot feeding it.
 func projectCountsAsBuilding(d *StateData, now int64) bool {
 	if d.IndTypeID == 0 {
 		return false
 	}
-	if d.IndJobID == 0 && d.IndStartedAt > 0 && liveSince(d.IndStartedAt, now) > industryStallSec/2 {
-		return false
+	if d.IndJobID == 0 && d.IndStartedAt > 0 {
+		if liveSince(industryLastProgress(d), now) > industryStallSec/2 ||
+			liveSince(d.IndStartedAt, now) > industryProjectMaxSec/2 {
+			return false
+		}
 	}
 	return true
 }

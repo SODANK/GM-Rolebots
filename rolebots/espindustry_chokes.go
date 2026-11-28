@@ -81,7 +81,7 @@ var industryChokeRules = []industryChokeRule{
 	{Cat: "industry", Prefix: "nothing in its build book it can build", Name: "Cold build book", Kind: chokeBlock, Note: "every candidate refused, activity on cooldown"},
 	{Cat: "industry", Prefix: "passed over hull(s): ", Name: "Hulls passed over for something else", Kind: chokeBlock, Note: "a destroyer-or-larger candidate was refused while a smaller build went ahead"},
 	{Cat: "industry", Prefix: "install came up short", Name: "Install refused, materials short", Kind: chokeBlock, Note: "reached the line and the bill did not match"},
-	{Cat: "industry", Prefix: "project for", Name: "Project abandoned on the stall clock", Kind: chokeBlock, Note: "no progress in a day, sunk ISK written off"},
+	{Cat: "industry", Prefix: "project for", Name: "Project abandoned on the stall clock", Kind: chokeBlock, Note: "bill stopped moving or ran past its ceiling, sunk ISK written off"},
 	{Cat: "industry", Prefix: "it has no hull here to carry materials in", Name: "No hauler at the factory", Kind: chokeBlock, Note: "nothing at this station to carry the bill"},
 	{Cat: "industry", Prefix: "bootstrap: no Industrial hull listed at the", Name: "No industrial hull at the factory", Kind: chokeBlock, Note: "none on sale here, so a hauler was moved to the front of the book"},
 	// --- industry: it is repeating itself ---
