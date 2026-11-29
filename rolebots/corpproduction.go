@@ -2,7 +2,6 @@ package rolebots
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -841,7 +840,8 @@ func (m *Mod) postLibraryPurchase(ctx context.Context, c *corpCEO, ch Charter, f
 		if k.Group == groupShuttle {
 			continue
 		}
-		if cd.BPTypeID == 0 || m.libraryCanBuild(ctx, c.CorpID, cd.BPTypeID) || m.metaGroupOf(ctx, cd.TypeID) != 0 {
+		if cd.BPTypeID == 0 || m.libraryCanBuild(ctx, c.CorpID, cd.BPTypeID) || m.corpPrintAway(ctx, c.CorpID, cd.BPTypeID) ||
+			m.metaGroupOf(ctx, cd.TypeID) != 0 {
 			continue
 		}
 		raceMul, raceOK := xenoBuildMul(ceo, m.hullRace(ctx, cd.TypeID))
@@ -917,7 +917,7 @@ func (m *Mod) postLibraryPurchase(ctx context.Context, c *corpCEO, ch Charter, f
 		return
 	}
 	if err := m.postPO(ctx, c, p.DeputyID, best.BPType, stationID, best.Value, shipyard); err != nil &&
-		!errors.Is(err, errPOOverCap) {
+		!poSkipped(err) {
 		m.logBot(c.CharID, logError, "ceo", "purchase order: %v", err)
 	}
 }

@@ -437,6 +437,12 @@ func (m *Mod) postPOWith(ctx context.Context, c *corpCEO, buyer, bpTypeID, stati
 	budget := math.Ceil(value * poAdvanceMarkup)
 	// The one gate every caller passes through: a print the corporation's production budget could not commit
 	// to is not ordered, whoever asks.
+	// The library index (rolebot_corp_library) reads the offices only, so a print out at a tower array, in a tower job, or in a
+	// carrier's hold on a print move reads as missing and every think would order another. A deliberate second original (a
+	// bottleneck, corpbottleneck.go) has its first one on the shelf and passes.
+	if m.corpPrintAway(ctx, c.CorpID, bpTypeID) {
+		return 0, fmt.Errorf("%w: its %s is away from the library", errPOPrintAway, m.typeNameOr(ctx, bpTypeID))
+	}
 	ch := poCharterOf(ctx, m, c)
 	free, _, err := m.corpFreeCapital(ctx, c.CorpID, ch)
 	if err != nil {
@@ -477,6 +483,32 @@ func init() { poCharterOf = ceoCharterOf }
 // errPOOverCap is a purchase order the corporation's budget cannot commit
 // to: a skip, not a failure.
 var errPOOverCap = errors.New("over the production budget")
+
+// errPOPrintAway is a purchase order for a type the corporation already holds outside its offices
+// (corpPrintAway): a skip, not a failure.
+var errPOPrintAway = errors.New("the corporation already holds that print")
+
+// poSkipped reports whether a postPO error is a refusal the caller passes over quietly.
+func poSkipped(err error) bool {
+	return errors.Is(err, errPOOverCap) || errors.Is(err, errPOPrintAway)
+}
+
+// corpPrintAway reports whether the corporation owns a usable print of a type (an original, or a
+// copy with runs left) that the office-only library reads cannot see: in a tower array, in a job
+// there, or in a carrier's hold. Only asked when libraryCanBuild says there is none.
+func (m *Mod) corpPrintAway(ctx context.Context, corpID, bpTypeID int64) bool {
+	if m.libraryCanBuild(ctx, corpID, bpTypeID) {
+		return false
+	}
+	var one int
+	err := m.db.QueryRowContext(ctx, `
+		SELECT 1 FROM entity e
+		  LEFT JOIN invBlueprints b ON b.blueprintID = e.itemID
+		 WHERE e.ownerID = ? AND e.typeID = ?
+		   AND (COALESCE(b.copy, 0) = 0 OR b.licensedProductionRunsRemaining > 0)
+		 LIMIT 1`, corpID, bpTypeID).Scan(&one)
+	return err == nil
+}
 
 // poWithinCap reports whether an order's reservation fits the share of free
 // capital the charter lets production commit (CapitalRisk). Pure.

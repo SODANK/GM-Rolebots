@@ -1111,7 +1111,7 @@ func (m *Mod) requestComponentPrints(ctx context.Context, c *corpCEO, plans []*t
 		for _, comp := range m.componentInputs(ctx, bp) {
 			var compBP int64
 			_ = m.db.QueryRowContext(ctx, `SELECT blueprintTypeID FROM invBlueprintTypes WHERE productTypeID = ? LIMIT 1`, comp).Scan(&compBP)
-			if compBP == 0 || m.libraryHas(ctx, c.CorpID, compBP) {
+			if compBP == 0 || m.libraryHas(ctx, c.CorpID, compBP) || m.corpPrintAway(ctx, c.CorpID, compBP) {
 				continue
 			}
 			value := evedb.TypeValueOf(ctx, m.db, compBP).Value

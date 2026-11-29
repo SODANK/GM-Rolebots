@@ -3,7 +3,6 @@ package rolebots
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"math"
 
@@ -286,7 +285,7 @@ func (m *Mod) triggerPrintFund(ctx context.Context, c *corpCEO, ch Charter, f *c
 	poID, err := m.postPOWith(ctx, c, p.DeputyID, f.BPTypeID, stationID, value, true, true)
 	if err != nil {
 		_ = m.openCommit(ctx, c.CorpID, fundCommitKind, f.FundID, f.Saved)
-		if !errors.Is(err, errPOOverCap) {
+		if !poSkipped(err) {
 			m.logBot(c.CharID, logError, "ceo", "fund purchase order: %v", err)
 		}
 		return

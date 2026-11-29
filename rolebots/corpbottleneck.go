@@ -2,7 +2,6 @@ package rolebots
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -227,7 +226,7 @@ func (m *Mod) buyBottleneckPrint(ctx context.Context, c *corpCEO, deputyID, stat
 			"wants a second original of its %s — its %d print(s) were on a line %.0f%% of the week and %d build run(s) wait on copies",
 			m.typeNameOr(ctx, l.BPTypeID), l.Originals, l.Utilization*100, l.unmetRuns())
 		if err := m.postPO(ctx, c, deputyID, l.BPTypeID, stationID, value, false); err != nil {
-			if !errors.Is(err, errPOOverCap) {
+			if !poSkipped(err) {
 				m.logBot(c.CharID, logError, "ceo", "purchase order: %v", err)
 			}
 			return false

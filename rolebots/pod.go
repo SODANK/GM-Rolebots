@@ -3,6 +3,7 @@ package rolebots
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -112,8 +113,11 @@ func (m *Mod) handleShipLoss(ctx context.Context, eb *embodiedBot, killerID uint
 	m.chargeKillerForBotDeath(eb, hits, false)
 	m.noteGraceLoss(ctx, eb, hits, false)
 	m.chatterOwnLoss(eb, hits)
-	m.loseHull(ctx, eb.charID, eb.charName, eb.shipID, eb.systemID,
+	capsuleID := m.loseHull(ctx, eb.charID, eb.charName, eb.shipID, eb.systemID,
 		pos.X, pos.Y, pos.Z, killer, hits)
+	// The wreck point the capsule row was written at, for matching against its [rolebot-birth] line.
+	log.Printf("[rolebot-death] char=%d ship=%d sys=%d capsule=%d pos=(%.0f,%.0f,%.0f) warp=%v",
+		eb.charID, eb.shipID, eb.systemID, capsuleID, pos.X, pos.Y, pos.Z, eb.ent.IsInWarp())
 }
 
 // chargeKillerForBotDeath bills whoever killed this bot, through the core law that bills a

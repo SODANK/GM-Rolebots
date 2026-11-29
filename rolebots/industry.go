@@ -659,6 +659,13 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 			skipped = append(skipped, cand.TypeName+": its print is on the copy line — the copies will build it")
 			continue
 		}
+		// Its print is installed in a job (flag 111, ramsvc) somewhere: every lookup above reads the hangar, so without this the
+		// pilot sees no print and buys a second original of a type it already owns. The job hands the print back; the next pass
+		// builds off it.
+		if ownedBP == 0 && m.ownPrintInJob(ctx, b.CharID, cand.BPTypeID) {
+			skipped = append(skipped, cand.TypeName+": its print is in a running job — waiting for it rather than buying another")
+			continue
+		}
 		prints := 0
 		if ownedBP != 0 {
 			prints = m.usablePrintsAt(ctx, b.CharID, factoryID, cand.BPTypeID)
@@ -1574,6 +1581,19 @@ func tailBatchRuns(runs int, capable, wanted, portion int64) int {
 		return maxRuns
 	}
 	return runs
+}
+
+// ownPrintInJob reports whether the pilot owns a print of a type that is installed in a job right now (flag 111): an original, or a
+// copy with runs still to give. The hangar reads (ownedBP, ownPrintElsewhere, usablePrintsAt) all filter flag 4 and cannot see it.
+func (m *Mod) ownPrintInJob(ctx context.Context, charID, bpTypeID int64) bool {
+	var one int
+	err := m.db.QueryRowContext(ctx, `
+		SELECT 1 FROM entity e
+		  LEFT JOIN invBlueprints bp ON bp.blueprintID = e.itemID
+		 WHERE e.ownerID = ? AND e.typeID = ? AND e.flag = 111
+		   AND (COALESCE(bp.copy, 0) = 0 OR bp.licensedProductionRunsRemaining > 0)
+		 LIMIT 1`, charID, bpTypeID).Scan(&one)
+	return err == nil
 }
 
 // ownPrintElsewhere finds the pilot's own print of a type in a station hangar other than the factory, nearest first by the factory's

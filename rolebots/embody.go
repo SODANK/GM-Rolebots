@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"math/rand"
 	"strconv"
@@ -1253,11 +1254,27 @@ func (m *Mod) installProjection(eb *embodiedBot, w embodyWant) {
 	bd.Name = w.charName
 	// Queued under the shared key embodyAddKey, which destiny.QueueAddBalls merges, so any number of
 	// births is one AddBalls action. See queueForBubble's header for why lifecycle events use the queue.
+	// Witnesses that already held this ball ID get no AddBalls, so they keep whatever position they
+	// learned it at. Counted for the birth line below: a held ball born somewhere new is a desync.
+	var told, held []uint32
 	for _, mate := range publishTargets(ss, e.ID) {
 		if len(mate.ClaimUnknownBalls(e.ID)) == 0 {
+			if mate.Conn != nil {
+				held = append(held, mate.ID)
+			}
 			continue
 		}
+		if mate.Conn != nil {
+			told = append(told, mate.ID)
+		}
 		mate.QueueAddBalls(embodyAddKey, bd, e.Slim, e.Damage)
+	}
+	// Not through logBot, which folds repeats for 15 minutes: every birth goes to the server log
+	// with its point, so a lock refused at a range the client does not show can be matched to it.
+	if len(told) > 0 || len(held) > 0 {
+		p := e.Pos() // the tick loop owns the manager now
+		log.Printf("[rolebot-birth] char=%d ship=%d sys=%d mode=%s pos=(%.0f,%.0f,%.0f) vel=%.0f told=%v held=%v %s",
+			charID, shipID, systemID, eb.birthMode, p.X, p.Y, p.Z, e.Vel().Len(), told, held, eb.birthNote)
 	}
 	// A projection appearing between two bubbles merges them, and the pilots on either side must be
 	// told about each other, as the core's registerUndock does (ensureBallsKnown).

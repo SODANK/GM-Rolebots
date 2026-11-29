@@ -13,7 +13,6 @@ package rolebots
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -235,7 +234,7 @@ func (m *Mod) postCopyDemandPurchase(ctx context.Context, c *corpCEO, ch Charter
 		if i >= copyPOScan {
 			break
 		}
-		if m.libraryCanBuild(ctx, c.CorpID, bp) || taken[bp] {
+		if m.libraryCanBuild(ctx, c.CorpID, bp) || m.corpPrintAway(ctx, c.CorpID, bp) || taken[bp] {
 			continue // ours already, or another house is on it
 		}
 		f, ferr := m.printFactsFor(ctx, bp)
@@ -263,7 +262,7 @@ func (m *Mod) postCopyDemandPurchase(ctx context.Context, c *corpCEO, ch Charter
 		return
 	}
 	if err := m.postPO(ctx, c, p.DeputyID, bestType, stationID, bestPrice, false); err != nil {
-		if !errors.Is(err, errPOOverCap) {
+		if !poSkipped(err) {
 			m.logBot(c.CharID, logError, "ceo", "copy-service purchase order: %v", err)
 		}
 		return
