@@ -70,6 +70,9 @@ type haulItem struct {
 	// from a tower laboratory for high-priority research (postowerlab.go).
 	// Only the corporation's Directors and CEO carry one.
 	Original bool `json:"o,omitempty"`
+	// Owner, on a structure leg, takes only that owner's stacks (takeOwnedFromBay): the
+	// corporation's minerals out of a refinery shared with co-op members. 0 = any owner.
+	Owner int64 `json:"w,omitempty"`
 }
 
 // haulCarry is what a carrier has loaded, by type.
@@ -564,7 +567,13 @@ func (m *Mod) haulLoad(ctx context.Context, b *botRun, l *haulLeg, finish func(s
 				got, err = m.takeItemFromStructure(ctx, b.CorpID, l.FromID, it.ItemID, b.ShipID)
 				break
 			}
-			got, err = evedb.TakeFromStarbaseBay(ctx, m.db, l.FromID, it.TypeID, qty, it.Flag, b.ShipID, 5, b.CorpID)
+			if it.Owner != 0 {
+				// Only that owner's stacks: a refinery's Processing Area holds co-op members'
+				// minerals beside the corporation's (posrefinery.go).
+				got, err = m.takeOwnedFromBay(ctx, l.FromID, it.TypeID, qty, it.Flag, it.Owner, b.ShipID, 5, b.CorpID)
+			} else {
+				got, err = evedb.TakeFromStarbaseBay(ctx, m.db, l.FromID, it.TypeID, qty, it.Flag, b.ShipID, 5, b.CorpID)
+			}
 			if err == nil && got > 0 && (l.Kind == haulKindBackhaul || l.Kind == haulKindGoo) {
 				m.towerBookProduct(ctx, l.PlanID, it.TypeID, got)
 			}

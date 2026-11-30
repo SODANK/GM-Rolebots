@@ -260,24 +260,27 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			}
 		}
 	}
+	// Ore, and minerals (a corporation refinery's output, corpminerals.go decides how much).
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT o.stationID, e.typeID, e.quantity, e.itemID
+		SELECT o.stationID, e.typeID, e.quantity, e.itemID, t.groupID
 		  FROM crpoffices o
 		  JOIN entity e     ON e.locationID = o.itemID AND e.ownerID = o.corporationID
 		                   AND e.flag = ? AND e.singleton = 0
 		  JOIN invTypes t   ON t.typeID = e.typeID
 		  JOIN invGroups g  ON g.groupID = t.groupID
-		 WHERE o.corporationID = ? AND g.categoryID = 25 AND e.quantity > 0
-		 ORDER BY o.stationID, e.typeID, e.quantity DESC, e.itemID`, flagHangar, c.CorpID)
+		 WHERE o.corporationID = ? AND (g.categoryID = 25 OR t.groupID = ?) AND e.quantity > 0
+		 ORDER BY o.stationID, e.typeID, e.quantity DESC, e.itemID`, flagHangar, c.CorpID, groupMineral)
 	if err != nil {
 		return fmt.Errorf("corp stock: %w", err)
 	}
-	type lot struct{ stationID, typeID, qty, itemID int64 }
+	type lot struct {
+		stationID, typeID, qty, itemID, groupID int64
+	}
 	var lots []lot
 	seen := map[[2]int64]bool{}
 	for rows.Next() {
 		var l lot
-		if err := rows.Scan(&l.stationID, &l.typeID, &l.qty, &l.itemID); err != nil {
+		if err := rows.Scan(&l.stationID, &l.typeID, &l.qty, &l.itemID, &l.groupID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -306,6 +309,23 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			m.dropOreHold(ctx, c.CorpID, key[0], key[1])
 		}
 	}
+	// Mineral lots come down to what may be sold now before anything is counted: an industry
+	// house's Materials are its builders' stock, never listed whole (corpminerals.go).
+	minerals := m.newCorpMineralLister(ctx, c.CorpID)
+	kept := lots[:0]
+	for _, l := range lots {
+		if l.groupID == groupMineral {
+			key := [2]int64{l.stationID, l.typeID}
+			if bidding[key] {
+				continue // its own bid is buying this mineral here: never resold
+			}
+			if l.qty = minerals.listQty(ctx, l.stationID, l.typeID, l.qty, holds[key]); l.qty <= 0 {
+				continue
+			}
+		}
+		kept = append(kept, l)
+	}
+	lots = kept
 	if len(lots) == 0 {
 		return nil
 	}
@@ -337,13 +357,23 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			c.CorpID, l.stationID, l.typeID).Scan(&open); err != nil || open > 0 {
 			continue
 		}
+		if l.groupID == groupMineral {
+			ok, err := m.listCorpMineral(ctx, c, ceo, placer, minerals, l.stationID, l.typeID, l.itemID, l.qty)
+			if err != nil {
+				return err
+			}
+			if ok {
+				listed++
+			}
+			continue
+		}
 		key := [2]int64{l.stationID, l.typeID}
 		h := holds[key]
 		lotShare := share
 		if bidding[key] && share > 0 {
 			lotShare = 1 // a resale outfit (share 0) lists what its bid bought
 		}
-		listQty, keep, release := oreHoldPlan(l.qty, h.keep, lotShare, h.since, clock.Unix())
+		listQty, keep, release := oreHoldPlan(l.qty, h.keep, h.free, lotShare, h.since, clock.Unix())
 		since := h.since
 		if since == 0 {
 			since = clock.Unix()
@@ -393,6 +423,9 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			m.dropOreHold(ctx, c.CorpID, l.stationID, l.typeID)
 		} else {
 			m.saveOreHold(ctx, c.CorpID, l.stationID, l.typeID, keep, since)
+			if h.free > 0 {
+				m.clearOreHoldFree(ctx, c.CorpID, l.stationID, l.typeID)
+			}
 		}
 		// A listing at or under a standing bid clears on the spot, and that
 		// is a sale like any other.

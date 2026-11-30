@@ -1196,6 +1196,8 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			heldSince     BIGINT NOT NULL DEFAULT 0,
 			PRIMARY KEY (corporationID, stationID, typeID)
 		)`,
+		// freeQty: units that arrived already split (the kept share went to a corporation refinery), listed whole.
+		`ALTER TABLE rolebot_corp_orehold ADD COLUMN IF NOT EXISTS freeQty BIGINT NOT NULL DEFAULT 0`,
 		// Money the corporation has promised and not yet paid: wages on posted work, buyback escrow, purchase advances.
 		// Free capital is the wallet less the reserve less every open row's (amount - spent).
 		`CREATE TABLE IF NOT EXISTS rolebot_corp_commit (

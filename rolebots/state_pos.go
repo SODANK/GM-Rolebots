@@ -30,4 +30,7 @@ type PosState struct {
 	// The corporation refinery array this pilot is dropping ore at or collecting minerals from
 	// (posrefinery.go); negative once the minerals are aboard and it is carrying them home.
 	PosRefineArray int64 `json:"posRefineArr,omitempty"`
+	// PosRefineSplit: a corp run's hauler has already left the kept share at its corporation's
+	// refinery this trip (corpRefineryDrop); the rest goes to the office whole, listed, not kept again.
+	PosRefineSplit bool `json:"posRefineSplit,omitempty"`
 }

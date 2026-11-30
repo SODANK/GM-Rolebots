@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 
@@ -18,6 +19,11 @@ import (
 //   - the CEO's pass starts a cycle whenever an array is idle with ore in it (ceoRefineryPass);
 //   - a co-op mining fleet whose op is within refineryFleetReach of a corporation refinery drops
 //     its load there, each miner's share under that miner's name (gangRefineryDrop);
+//   - a corp run (corpfleetore.go) leaves the share its corporation keeps (the ore desk's, or a
+//     mining house's wing share, oredesk.go) there as corporation property, when the array beats
+//     the corporation's refiner at a station, and takes the rest to the office (corpRefineryDrop);
+//   - the corporation's finished minerals go home to an office's Materials on a backhaul leg
+//     (postRefineryBackhaul), where the business pass sells a wing's or a surplus (corpminerals.go);
 //   - a member with minerals waiting in an array takes them home to its hangar (posTowerRefineDue).
 
 const (
@@ -152,14 +158,377 @@ func (m *Mod) startRefineryIfIdle(ctx context.Context, a refineryArray, startedB
 	return true
 }
 
-// ceoRefineryPass presses the button on every idle array with ore in it.
+// ceoRefineryPass presses the button on every idle array with ore in it, and posts the
+// backhaul that brings the corporation's own finished minerals home.
 func (m *Mod) ceoRefineryPass(ctx context.Context, c *corpCEO) {
 	for _, a := range m.corpRefineryArrays(ctx, c.CorpID) {
 		if m.startRefineryIfIdle(ctx, a, c.CharID) {
 			m.ceoLog(ctx, c, powerStarbase, "refine", a.ArrayID, 0, "started a refining cycle at its tower on %s",
 				moonNameOf(ctx, m, a.MoonID))
 		}
+		m.postRefineryBackhaul(ctx, c, a)
 	}
+}
+
+// refineryBackhaulMinISK is what the corporation's finished minerals in an array must be
+// worth before a leg is posted for them: the leg's wage is at least haulMinWage.
+const refineryBackhaulMinISK = 20 * haulMinWage
+
+// refineryMineralHome is where a corporation's refined minerals go: division 1 (Materials,
+// where its buy orders deliver and its builders draw) of the factory office for a house with
+// an industry desk, else of its ore office (corpDepositTarget), where the business pass lists
+// them for its wing and anyone else to buy.
+func (m *Mod) refineryMineralHome(ctx context.Context, corpID int64) int64 {
+	if facts, err := getAnyCorpFacts(ctx, m.db, corpID); err == nil && facts != nil && hasIndustryDesk(facts.Policy.Tags) {
+		if st, _ := m.corpFactoryOffice(ctx, corpID); st != 0 {
+			return st
+		}
+	}
+	_, st, office := m.corpDepositTarget(ctx, corpID)
+	if office == 0 {
+		return 0
+	}
+	return st
+}
+
+// postRefineryBackhaul posts one leg for the corporation's finished minerals in an idle array,
+// owner-filtered (haulItem.Owner) so co-op members' minerals beside them stay put.
+func (m *Mod) postRefineryBackhaul(ctx context.Context, c *corpCEO, a refineryArray) {
+	if evedb.RefineryBusyUntil(ctx, m.db, a.ArrayID) != 0 || m.openBackhaulFrom(ctx, a.ArrayID) != nil {
+		return
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT e.typeID, SUM(e.quantity) FROM entity e JOIN invTypes t ON t.typeID = e.typeID
+		 WHERE e.locationID = ? AND e.flag = ? AND e.ownerID = ? AND t.groupID = ? AND e.singleton = 0
+		 GROUP BY e.typeID ORDER BY e.typeID`, a.ArrayID, evedb.FlagRefineryInput, c.CorpID, groupMineral)
+	if err != nil {
+		return
+	}
+	var items []haulItem
+	var ids []int64
+	for rows.Next() {
+		var t, q int64
+		if rows.Scan(&t, &q) == nil && q > 0 {
+			items = append(items, haulItem{TypeID: t, Qty: q, Flag: evedb.FlagRefineryInput, Owner: c.CorpID})
+			ids = append(ids, t)
+		}
+	}
+	rows.Close()
+	if len(items) == 0 {
+		return
+	}
+	vals, err := evedb.TypeValues(ctx, m.db, ids)
+	if err != nil {
+		return
+	}
+	worth := 0.0
+	for _, it := range items {
+		worth += vals[it.TypeID].Value * float64(it.Qty)
+	}
+	if worth < refineryBackhaulMinISK {
+		return
+	}
+	home := m.refineryMineralHome(ctx, c.CorpID)
+	if home == 0 {
+		return
+	}
+	_, _ = m.postHaul(ctx, c, haulLeg{Kind: haulKindBackhaul, PlanID: a.PlanID, FromKind: haulFromStructure,
+		FromID: a.ArrayID, FromSystemID: a.SystemID, ToKind: haulToOffice, ToStationID: home,
+		ToFlag: corpDivMaterials, Items: items, PostedBy: "refinery",
+		Note: fmt.Sprintf("refined minerals (~%s) from %s", iskString(worth), moonNameOf(ctx, m, a.MoonID))})
+}
+
+// takeOwnedFromBay is evedb.TakeFromStarbaseBay limited to one owner's stacks: up to qty units
+// of typeID out of a structure's bay (fromFlag < 0 = any flag) to toLocation/toFlag, re-owned by
+// newOwner (0 keeps the owner), merged into a loose stack there. Returns the units moved.
+func (m *Mod) takeOwnedFromBay(ctx context.Context, structureID, typeID, qty, fromFlag, ownerID,
+	toLocation, toFlag, newOwner int64) (int64, error) {
+	if qty <= 0 || ownerID == 0 {
+		return 0, nil
+	}
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT itemID, quantity, COALESCE(itemName, '') FROM entity
+		 WHERE locationID = ? AND typeID = ? AND ownerID = ? AND singleton = 0 AND (? < 0 OR flag = ?)
+		 ORDER BY quantity DESC, itemID FOR UPDATE`, structureID, typeID, ownerID, fromFlag, fromFlag)
+	if err != nil {
+		return 0, fmt.Errorf("takeOwnedFromBay select: %w", err)
+	}
+	type stack struct {
+		id, qty int64
+		name    string
+	}
+	var stacks []stack
+	for rows.Next() {
+		var s stack
+		if err := rows.Scan(&s.id, &s.qty, &s.name); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stacks = append(stacks, s)
+	}
+	rows.Close()
+	owner := ownerID
+	if newOwner > 0 {
+		owner = newOwner
+	}
+	moved := int64(0)
+	for _, s := range stacks {
+		if moved >= qty {
+			break
+		}
+		take := min(s.qty, qty-moved)
+		var dst int64
+		mergeErr := tx.QueryRowContext(ctx, `
+			SELECT itemID FROM entity
+			 WHERE locationID = ? AND flag = ? AND typeID = ? AND ownerID = ? AND singleton = 0
+			 ORDER BY itemID LIMIT 1 FOR UPDATE`, toLocation, toFlag, typeID, owner).Scan(&dst)
+		switch {
+		case mergeErr == nil:
+			if _, err := tx.ExecContext(ctx, `UPDATE entity SET quantity = quantity + ? WHERE itemID = ?`, take, dst); err != nil {
+				return 0, err
+			}
+			if take == s.qty {
+				_, err = tx.ExecContext(ctx, `DELETE FROM entity WHERE itemID = ?`, s.id)
+			} else {
+				_, err = tx.ExecContext(ctx, `UPDATE entity SET quantity = quantity - ? WHERE itemID = ?`, take, s.id)
+			}
+			if err != nil {
+				return 0, err
+			}
+		case take == s.qty:
+			if _, err := tx.ExecContext(ctx, `UPDATE entity SET locationID = ?, flag = ?, ownerID = ? WHERE itemID = ?`,
+				toLocation, toFlag, owner, s.id); err != nil {
+				return 0, err
+			}
+		default:
+			if _, err := tx.ExecContext(ctx, `UPDATE entity SET quantity = quantity - ? WHERE itemID = ?`, take, s.id); err != nil {
+				return 0, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO entity (itemName, typeID, ownerID, locationID, flag, contraband, singleton, quantity, x, y, z, customInfo)
+				VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, NULL)`, s.name, typeID, owner, toLocation, toFlag, take); err != nil {
+				return 0, err
+			}
+		}
+		moved += take
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return moved, nil
+}
+
+// refineryWins reports whether a refinery's flat yield beats refining at a station:
+// always when the corporation has nobody to refine there, else when the array's
+// yield is over the refiner's station net. Pure.
+func refineryWins(arrayYield, stationNet float64, hasRefiner bool) bool {
+	return !hasRefiner || arrayYield > stationNet
+}
+
+// refineryBeatsStation is refineryWins for a corporation: its refiner (corpOreRefiner,
+// the deputy else the Industry Director) at its factory, against an array of this yield.
+func (m *Mod) refineryBeatsStation(ctx context.Context, corpID int64, arrayYield float64) bool {
+	p, err := m.loadCorpPolicy(ctx, corpID)
+	if err != nil {
+		return false
+	}
+	if m.corpOreRefiner(ctx, corpID, p) == 0 {
+		return refineryWins(arrayYield, 0, false)
+	}
+	return refineryWins(arrayYield, m.corpRefineYield(ctx, corpID, p), true)
+}
+
+// corpRunRefinery is the corporation refinery a corp run's loaded hauler leaves the
+// kept share at first: the corporation keeps ore (its desk share), it has an
+// array within refineryFleetReach of the op, and that array beats its station.
+// Never twice in one trip (PosRefineSplit).
+func (m *Mod) corpRunRefinery(ctx context.Context, b *botRun, corpID int64) (refineryArray, bool) {
+	if b.State.Data.PosRefineSplit || corpID == 0 || m.corpOreShare(ctx, corpID) <= 0 {
+		return refineryArray{}, false
+	}
+	a, ok := m.nearestCorpRefinery(ctx, corpID, b.SystemID, refineryFleetReach)
+	if !ok || !m.refineryBeatsStation(ctx, corpID, a.Yield) {
+		return refineryArray{}, false
+	}
+	return a, true
+}
+
+// keptShares is the part of each member's share a corp run leaves at the refinery:
+// floor(share × f) for members, nothing for anybody else. Pure.
+func keptShares(shares map[int64]int64, member func(int64) bool, f float64) map[int64]int64 {
+	out := map[int64]int64{}
+	if f <= 0 {
+		return out
+	}
+	for id, units := range shares {
+		if units <= 0 || !member(id) {
+			continue
+		}
+		if k := int64(math.Floor(float64(units) * math.Min(f, 1))); k > 0 {
+			out[id] = k
+		}
+	}
+	return out
+}
+
+// corpRefineryDrop is a corp run's hauler at its corporation's refinery: of every member's
+// share it leaves the kept fraction (the ore desk's share) in the Processing Area as one
+// corp-owned stack, credits it as labour exactly as the office drop does (corpOreDrop), takes
+// it off the miners' claims and books the rest as already split (addOreHoldFree) so the office
+// lists it whole. Non-members' rock is untouched. Then on to the office with the rest.
+func (m *Mod) corpRefineryDrop(ctx context.Context, b *botRun, g *Gang, corpID, stationID int64) error {
+	st := b.State
+	onward := func() error {
+		var left int64
+		_ = m.db.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(e.quantity), 0) FROM entity e
+			  JOIN invTypes t ON t.typeID = e.typeID JOIN invGroups gr ON gr.groupID = t.groupID
+			 WHERE e.locationID = ? AND e.ownerID = ? AND e.flag = ? AND gr.categoryID = 25`,
+			b.ShipID, b.CharID, flagCargo).Scan(&left)
+		if left == 0 {
+			// The refinery took the whole load: nothing for the office, back to the belt.
+			st.Activity, st.Phase = "", "idle"
+			st.Data = gangDutyData(st.Data, g)
+			return saveState(ctx, m.db, st)
+		}
+		st.Data.PosRefineArray = 0
+		st.Data.PosRefineSplit = true
+		return m.gangHaulDispatch(ctx, b, g)
+	}
+	a, ok := m.refineryArrayByID(ctx, corpID, st.Data.PosRefineArray)
+	share := m.corpOreShare(ctx, corpID)
+	if !ok || share <= 0 {
+		return onward()
+	}
+	if b.SystemID != a.SystemID || b.StationID != 0 {
+		return m.beginTravel(ctx, b, a.SystemID, 0, string(TaskGangHaulDrop))
+	}
+	if m.embodyTowerPrep(b.CharID, a.MoonID) {
+		st.Data.LegEndsAt = clock.Unix() + navLegHoldSec
+		return saveState(ctx, m.db, st)
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT e.typeID, COALESCE(t.typeName, ''), SUM(e.quantity) FROM entity e
+		  JOIN invTypes t ON t.typeID = e.typeID JOIN invGroups gr ON gr.groupID = t.groupID
+		 WHERE e.locationID = ? AND e.ownerID = ? AND e.flag = ? AND gr.categoryID = 25
+		 GROUP BY e.typeID, t.typeName`, b.ShipID, b.CharID, flagCargo)
+	if err != nil {
+		return err
+	}
+	var lots []oreHoldRow
+	for rows.Next() {
+		var l oreHoldRow
+		if rows.Scan(&l.TypeID, &l.TypeName, &l.Units) == nil && l.Units > 0 {
+			lots = append(lots, l)
+		}
+	}
+	rows.Close()
+
+	claimsByType, err := m.gangCoopClaimsAll(ctx, g.GangID, b.CharID)
+	if err != nil {
+		return err
+	}
+	allIDs := map[int64]bool{b.CharID: true}
+	for _, cs := range claimsByType {
+		for _, c := range cs {
+			allIDs[c.CharID] = true
+		}
+	}
+	idList := make([]int64, 0, len(allIDs))
+	for id := range allIDs {
+		idList = append(idList, id)
+	}
+	members, err := m.corpMembersAmong(ctx, corpID, idList)
+	if err != nil {
+		return err
+	}
+	isMember := func(id int64) bool { return members[id] }
+	unitValue := m.corpOreUnitValues(ctx, stationID)
+	frac := oreLabourFrac()
+	var labour []labourRow
+	var hauls []gangHaulRow
+	defer func() {
+		if payrollManaged(corpID) {
+			m.creditLabourBatch(ctx, corpID, labour)
+		} else {
+			m.payOreLabour(ctx, corpID, labour)
+		}
+		m.noteGangHaulBatch(ctx, g.GangID, hauls)
+	}()
+
+	dropped := int64(0)
+	fullUp := false
+	for _, lot := range lots {
+		shares := splitCoopLoad(lot.Units, claimsByType[lot.TypeID], b.CharID, coopHaulCutFrac)
+		kept := keptShares(shares, isMember, share)
+		ids := make([]int64, 0, len(kept))
+		for id := range kept {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		got := map[int64]int64{}
+		var typeDropped, memberUnits int64
+		for id, units := range shares {
+			if members[id] {
+				memberUnits += units
+			}
+		}
+		for _, id := range ids {
+			n, err := m.depositOreAs(ctx, b, a.ArrayID, lot.TypeID, kept[id], corpID)
+			if n > 0 {
+				got[id] = n
+				typeDropped += n
+			}
+			if errors.Is(err, evedb.ErrBayFull) {
+				fullUp = true
+				break
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if typeDropped > 0 {
+			dropped += typeDropped
+			m.noteOreFlow(ctx, lot.TypeID, oreStageStockpiled, typeDropped, 0)
+			vol := m.typeVolume(ctx, lot.TypeID)
+			for _, l := range corpOreLabour(got, isMember, b.CharID, unitValue[lot.TypeID], frac) {
+				labour = append(labour, labourRow{CharID: l.CharID, Kind: l.Kind, Credit: l.Credit,
+					Detail: fmt.Sprintf("%s %d %s for %q (to the refinery)",
+						map[string]string{"mining": "mined", "haul": "hauled"}[l.Kind], l.Units, lot.TypeName, g.Name)})
+				hauls = append(hauls, gangHaulRow{CharID: l.CharID, Kind: haulCorpOre, TypeID: lot.TypeID,
+					TypeName: lot.TypeName, Units: l.Units, M3: vol * float64(l.Units), ISK: l.Credit})
+			}
+			// What reached the refinery is off the miners' claims, so the office splits the rest.
+			for id, n := range got {
+				if id == b.CharID {
+					continue // the hauler's cut has no claim row
+				}
+				if _, err := m.db.ExecContext(ctx, `
+					UPDATE rolebot_gang_ore SET units = GREATEST(0, units - ?)
+					 WHERE gangID = ? AND haulerCharID = ? AND typeID = ? AND characterID = ?`,
+					n, g.GangID, b.CharID, lot.TypeID, id); err != nil {
+					return fmt.Errorf("trim co-op claims: %w", err)
+				}
+			}
+			// The members' remainder of this type is already split: listed whole at the office.
+			m.addOreHoldFree(ctx, corpID, stationID, lot.TypeID, memberUnits-typeDropped)
+		}
+		if fullUp {
+			break
+		}
+	}
+	m.startRefineryIfIdle(ctx, a, b.CharID)
+	m.logBot(b.CharID, logInfo, "gang", "left %d units of the fleet's ore (the corporation's %.0f%% kept share) at its refinery on %s — the rest goes to the office",
+		dropped, share*100, moonNameOf(ctx, m, a.MoonID))
+	if fullUp {
+		refineryFull.Store(a.ArrayID, clock.Unix())
+	}
+	return onward()
 }
 
 // ── the fleet's drop ────────────────────────────────────────────────────────

@@ -952,10 +952,13 @@ func (m *Mod) purposeSignals(ctx context.Context, c *corpCEO, facts *CorpFacts, 
 				Why: fmt.Sprintf("its towers make every input of %s and its prints bill it", m.typeNameOr(ctx, rx.Outputs[0].TypeID))})
 		}
 	}
-	// Refinery: a mining house (the tag, or a Mining arm) processing its fleets' ore locally
-	// at 75% instead of hauling it to a station.
+	// Refinery: a mining house (the tag, or a Mining arm) processing the ore it keeps (an
+	// industry desk's share, or its wing's, oredesk.go) locally at the array's yield, when that
+	// beats its refiner at a station. A house that sells all its rock raw has nothing to refine.
 	if amenity && have[purposeRefinery] == 0 {
-		if need := refineryNeed(containsStr(tags, "mining"), armCount(c.CorpID, armMining)); need > 0 {
+		keeps := corpKeepsOre(tags, armCount(c.CorpID, armIndustry))
+		wins := keeps && m.refineryBeatsStation(ctx, c.CorpID, m.refineryArrayYield(ctx))
+		if need := refineryWanted(containsStr(tags, "mining"), armCount(c.CorpID, armMining), keeps, wins); need > 0 {
 			out = append(out, purposeSignal{Purpose: purposeRefinery, Need: need,
 				Why: "its miners' ore refined where they mine it"})
 		}
@@ -1092,6 +1095,24 @@ func refineryNeed(miningTag bool, miningArm int) float64 {
 		return 0
 	}
 	return math.Min(2, 0.8+0.1*float64(miningArm))
+}
+
+// refineryWanted is refineryNeed for a house that keeps ore and whose refinery would beat its
+// station (refineryWins); 0 otherwise. Pure.
+func refineryWanted(miningTag bool, miningArm int, keepsOre, beatsStation bool) float64 {
+	if !keepsOre || !beatsStation {
+		return 0
+	}
+	return refineryNeed(miningTag, miningArm)
+}
+
+// refineryArrayYield is the yield of the array a refinery tower is built around (the Medium
+// Intensive Refining Array), read from its type; 0.75 if the attribute cannot be read.
+func (m *Mod) refineryArrayYield(ctx context.Context) float64 {
+	if attrs, err := evedb.TypeAttrs(ctx, m.db, typeMedRefinery); err == nil && attrs[attrRefineYield] > 0 {
+		return attrs[attrRefineYield]
+	}
+	return 0.75
 }
 
 // freeStationLines is how many of a station's assembly lines of an activity (1 manufacturing,

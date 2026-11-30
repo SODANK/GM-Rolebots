@@ -126,7 +126,7 @@ func (m *Mod) payOreLabour(ctx context.Context, corpID int64, labour []labourRow
 // handled=false when the gang is not a corp run (or the station cannot be
 // located) and the ordinary dispatch should carry on.
 func (m *Mod) corpOreRunDispatch(ctx context.Context, b *botRun, g *Gang) (bool, error) {
-	_, stationID, _, ok := m.corpOreRun(ctx, g)
+	corpID, stationID, _, ok := m.corpOreRun(ctx, g)
 	if !ok {
 		return false, nil
 	}
@@ -134,7 +134,13 @@ func (m *Mod) corpOreRunDispatch(ctx context.Context, b *botRun, g *Gang) (bool,
 	if err != nil || loc.SolarSystemID == 0 {
 		return false, nil
 	}
-	// Never a refinery drop: that refines each share under its miner's name.
+	// The kept share goes to the corporation's own refinery first when it beats the station
+	// (corpRefineryDrop); the rest, or all of it, to the office. Never the co-op refinery drop,
+	// which refines each share under its miner's name.
+	if a, ok := m.corpRunRefinery(ctx, b, corpID); ok {
+		b.State.Data.PosRefineArray = a.ArrayID
+		return true, m.beginTravel(ctx, b, a.SystemID, 0, "gang.haul.drop")
+	}
 	b.State.Data.PosRefineArray = 0
 	return true, m.beginTravel(ctx, b, loc.SolarSystemID, stationID, "gang.haul.drop")
 }

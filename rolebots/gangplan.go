@@ -1422,7 +1422,12 @@ func (m *Mod) gangRefineStation(ctx context.Context, b *botRun, g *Gang) (int64,
 func (m *Mod) gangHaulDropStep(ctx context.Context, b *botRun, g *Gang) error {
 	st := b.State
 	if st.Data.PosRefineArray > 0 {
-		return m.gangRefineryDrop(ctx, b, g) // the load goes to a corporation refinery (posrefinery.go)
+		// The load goes to a corporation refinery (posrefinery.go): a corp run leaves its kept
+		// share there as corporation property, a co-op each miner's share under its own name.
+		if corpID, stationID, _, ok := m.corpOreRun(ctx, g); ok {
+			return m.corpRefineryDrop(ctx, b, g, corpID, stationID)
+		}
+		return m.gangRefineryDrop(ctx, b, g)
 	}
 	if b.StationID == 0 {
 		return fmt.Errorf("gang.haul.drop while not docked")

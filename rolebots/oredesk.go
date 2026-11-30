@@ -32,7 +32,27 @@ const (
 	// oreDeskFeeFrac is the installation fee allowance, as a share of a
 	// run's product value, taken off the build side.
 	oreDeskFeeFrac = 0.02
+	// oreWingShare is what a mining house with an industry wing (members in
+	// its Industry arm, no industry tag) keeps of its ore for that wing. Fixed:
+	// the wing has no work board to price building against.
+	oreWingShare = 0.20
 )
+
+// wingKeepShare is the share a deskless mining house keeps for its industry
+// wing: oreWingShare while its Industry arm has anybody in it, else 0. A corp
+// with an industry desk is the desk's to judge (0 here). Pure.
+func wingKeepShare(tags []string, industryArm int) float64 {
+	if hasIndustryDesk(tags) || industryArm < 1 || !containsStr(tags, "mining") {
+		return 0
+	}
+	return oreWingShare
+}
+
+// corpKeepsOre reports whether a corporation keeps any of its ore at all: an
+// industry desk, or a mining house's wing. Pure.
+func corpKeepsOre(tags []string, industryArm int) bool {
+	return oreBoundsFor(tags).Max > 0 || wingKeepShare(tags, industryArm) > 0
+}
 
 // oreBounds is the band the tags allow the build share to move in.
 type oreBounds struct{ Min, Max float64 }
@@ -332,9 +352,15 @@ func (m *Mod) ceoOreDesk(ctx context.Context, c *corpCEO, ch Charter) error {
 		f = oreDeskStep(p.OreShare, target, now-p.OreAt, ch.OreHalfLifeSec)
 	}
 	f = math.Max(bounds.Min, math.Min(bounds.Max, f))
+	wing := wingKeepShare(facts.Policy.Tags, armCount(c.CorpID, armIndustry))
+	if wing > 0 {
+		f, target = wing, wing
+	}
 
 	why := ""
 	switch {
+	case wing > 0:
+		why = fmt.Sprintf("a mining house keeps %.0f%% of its ore for its industry wing", wing*100)
 	case bounds.Max == 0:
 		why = "a corporation with no industry tag sells its ore"
 	case ratio == 0:
@@ -360,8 +386,10 @@ func (m *Mod) ceoOreDesk(ctx context.Context, c *corpCEO, ch Charter) error {
 // oreHoldPlan is how much of one ore stack the business pass lists now, and how
 // much it keeps. The share applies to arrivals only: new ore is split f kept,
 // 1-f listed, and earlier keep stays kept. Everything is listed once the oldest
-// kept ore has waited corpOreHoldDays, and a share of 0 sells at once. Pure.
-func oreHoldPlan(qty, keep int64, share float64, heldSince, now int64) (list, newKeep int64, release bool) {
+// kept ore has waited corpOreHoldDays, and a share of 0 sells at once. free is
+// arrivals already split upstream (a corp run that dropped its kept share at a
+// refinery, posrefinery.go): listed whole, never kept a second time. Pure.
+func oreHoldPlan(qty, keep, free int64, share float64, heldSince, now int64) (list, newKeep int64, release bool) {
 	if qty <= 0 {
 		return 0, 0, true
 	}
@@ -371,7 +399,8 @@ func oreHoldPlan(qty, keep int64, share float64, heldSince, now int64) (list, ne
 	if keep >= qty {
 		return 0, qty, false
 	}
-	arrived := qty - keep
+	free = max(0, min(free, qty-keep))
+	arrived := qty - keep - free
 	newKeep = keep + int64(math.Floor(float64(arrived)*share))
 	return qty - newKeep, newKeep, false
 }
@@ -391,13 +420,14 @@ func clampText(s string, n int) string {
 type oreHold struct {
 	keep  int64
 	since int64
+	free  int64 // arrivals already split upstream, to list whole (oreHoldPlan)
 }
 
 // loadOreHolds reads a corporation's kept stacks by (station, type).
 func (m *Mod) loadOreHolds(ctx context.Context, corpID int64) map[[2]int64]oreHold {
 	out := map[[2]int64]oreHold{}
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT stationID, typeID, keepQty, heldSince FROM rolebot_corp_orehold WHERE corporationID = ?`, corpID)
+		SELECT stationID, typeID, keepQty, heldSince, freeQty FROM rolebot_corp_orehold WHERE corporationID = ?`, corpID)
 	if err != nil {
 		return out
 	}
@@ -405,16 +435,23 @@ func (m *Mod) loadOreHolds(ctx context.Context, corpID int64) map[[2]int64]oreHo
 	for rows.Next() {
 		var st, ty int64
 		var h oreHold
-		if rows.Scan(&st, &ty, &h.keep, &h.since) == nil {
+		if rows.Scan(&st, &ty, &h.keep, &h.since, &h.free) == nil {
 			out[[2]int64{st, ty}] = h
 		}
 	}
 	return out
 }
 
+// saveOreHold writes the kept quantity and its age; the free count is left as
+// it is. A hold with nothing kept goes unless free units still wait on it.
 func (m *Mod) saveOreHold(ctx context.Context, corpID, stationID, typeID, keep, since int64) {
 	if keep <= 0 {
-		m.dropOreHold(ctx, corpID, stationID, typeID)
+		_, _ = m.db.ExecContext(ctx, `
+			UPDATE rolebot_corp_orehold SET keepQty = 0, heldSince = 0
+			 WHERE corporationID = ? AND stationID = ? AND typeID = ?`, corpID, stationID, typeID)
+		_, _ = m.db.ExecContext(ctx, `
+			DELETE FROM rolebot_corp_orehold
+			 WHERE corporationID = ? AND stationID = ? AND typeID = ? AND freeQty <= 0`, corpID, stationID, typeID)
 		return
 	}
 	_, _ = m.db.ExecContext(ctx, `
@@ -422,6 +459,26 @@ func (m *Mod) saveOreHold(ctx context.Context, corpID, stationID, typeID, keep, 
 		VALUES (?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE keepQty = VALUES(keepQty), heldSince = VALUES(heldSince)`,
 		corpID, stationID, typeID, keep, since)
+}
+
+// addOreHoldFree records n units that arrived already split (their kept share
+// went to a refinery), so the next listing sells them whole.
+func (m *Mod) addOreHoldFree(ctx context.Context, corpID, stationID, typeID, n int64) {
+	if n <= 0 {
+		return
+	}
+	_, _ = m.db.ExecContext(ctx, `
+		INSERT INTO rolebot_corp_orehold (corporationID, stationID, typeID, keepQty, heldSince, freeQty)
+		VALUES (?, ?, ?, 0, 0, ?)
+		ON DUPLICATE KEY UPDATE freeQty = freeQty + VALUES(freeQty)`,
+		corpID, stationID, typeID, n)
+}
+
+// clearOreHoldFree forgets the free count once a listing has taken it.
+func (m *Mod) clearOreHoldFree(ctx context.Context, corpID, stationID, typeID int64) {
+	_, _ = m.db.ExecContext(ctx, `
+		UPDATE rolebot_corp_orehold SET freeQty = 0
+		 WHERE corporationID = ? AND stationID = ? AND typeID = ?`, corpID, stationID, typeID)
 }
 
 func (m *Mod) dropOreHold(ctx context.Context, corpID, stationID, typeID int64) {
