@@ -659,8 +659,16 @@ func (m *Mod) corpPOEscrowArm(ctx context.Context, b *botRun, po *corpPO, statio
 	if err != nil {
 		return false, nil
 	}
-	pick := pickPOEscrow(listings, po.BPTypeID, reach, budget, b.CharID)
-	if pick == nil {
+	// Listings another builder is already flying for are not on offer (escrow_buy.go takenEscrows).
+	taken := m.takenEscrows(ctx, b.CharID)
+	free := make([]escrowBPO, 0, len(listings))
+	for _, l := range listings {
+		if !taken[l.EscrowID] {
+			free = append(free, l)
+		}
+	}
+	pick := pickPOEscrow(free, po.BPTypeID, reach, budget, b.CharID)
+	if pick == nil || !holdEscrow(pick.EscrowID, b.CharID, clock.Now()) {
 		return false, nil
 	}
 	if po.Advance == 0 {

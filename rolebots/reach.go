@@ -432,26 +432,7 @@ func bestSupplyStopFor(stops []marketStop, want map[int64]int64, tn Tuning) *sup
 // station's score is multiplied by how dear its covered stock is against the
 // cheapest stop. nil caps is bestSupplyStopFor exactly.
 func bestSupplyStopCapped(stops []marketStop, want map[int64]int64, caps map[int64]float64, tn Tuning) *supplyStop {
-	if caps == nil {
-		return bestSupplyStopFor(stops, want, tn)
-	}
-	kept := make([]marketStop, 0, len(stops))
-	minPrice := map[int64]float64{}
-	for _, s := range stops {
-		if c, ok := caps[s.TypeID]; ok && c > 0 && s.Price > c {
-			continue
-		}
-		kept = append(kept, s)
-		// The pilot's own stock enters at a token price (ownstock.go): it is free,
-		// so it must not make market stops look dear.
-		if s.Price == ownStockNominalPrice {
-			continue
-		}
-		if s.Price > 0 && (minPrice[s.TypeID] == 0 || s.Price < minPrice[s.TypeID]) {
-			minPrice[s.TypeID] = s.Price
-		}
-	}
-	return pickSupplyStop(kept, want, minPrice, tn)
+	return bestSupplyStopHeld(stops, want, caps, nil, tn)
 }
 
 // supplyCapsFromStops is the per-line cap for a shopping list: the larger of
@@ -474,7 +455,48 @@ func (m *Mod) supplyCapsFromStops(ctx context.Context, stops []marketStop, want 
 
 // pickSupplyStop is the scorer behind both: minPrice nil leaves price out.
 func pickSupplyStop(stops []marketStop, want map[int64]int64, minPrice map[int64]float64, tn Tuning) *supplyStop {
+	return pickSupplyStopHeld(stops, want, minPrice, nil, tn)
+}
+
+// holdLimit is the hull a shopping trip carries its goods home in. Every station but FreeStation (the factory,
+// where bought goods stay in the hangar the line consumes from) can only hand over what fits in RoomM3.
+type holdLimit struct {
+	RoomM3      float64
+	Vol         map[int64]float64 // m³ per unit, by type
+	FreeStation int64
+}
+
+// bestSupplyStopHeld is bestSupplyStopCapped with the hold in the picture: a remote stop is scored on the share of
+// its stock the hold can carry, so a small hull prefers the factory's own counter over flying to stock it cannot
+// bring back. Covered and the price weight stay raw (supplyStopWorthFlying and the logs read them). nil h, or a
+// hold that takes the whole bill, is bestSupplyStopCapped exactly.
+func bestSupplyStopHeld(stops []marketStop, want map[int64]int64, caps map[int64]float64, h *holdLimit, tn Tuning) *supplyStop {
+	if caps == nil {
+		return pickSupplyStopHeld(stops, want, nil, h, tn)
+	}
+	kept := make([]marketStop, 0, len(stops))
+	minPrice := map[int64]float64{}
+	for _, s := range stops {
+		if c, ok := caps[s.TypeID]; ok && c > 0 && s.Price > c {
+			continue
+		}
+		kept = append(kept, s)
+		// The pilot's own stock enters at a token price (ownstock.go): it is free,
+		// so it must not make market stops look dear.
+		if s.Price == ownStockNominalPrice {
+			continue
+		}
+		if s.Price > 0 && (minPrice[s.TypeID] == 0 || s.Price < minPrice[s.TypeID]) {
+			minPrice[s.TypeID] = s.Price
+		}
+	}
+	return pickSupplyStopHeld(kept, want, minPrice, h, tn)
+}
+
+// pickSupplyStopHeld is pickSupplyStop with an optional hold limit (bestSupplyStopHeld).
+func pickSupplyStopHeld(stops []marketStop, want map[int64]int64, minPrice map[int64]float64, h *holdLimit, tn Tuning) *supplyStop {
 	byStation := map[int64]*supplyStop{}
+	m3 := map[int64]float64{} // per station: the volume of what it can hand over
 	seen := map[[2]int64]bool{}
 	for i := range stops {
 		s := &stops[i]
@@ -510,6 +532,9 @@ func pickSupplyStop(stops []marketStop, want map[int64]int64, minPrice map[int64
 		} else {
 			st.premW += share
 		}
+		if h != nil && units > 0 {
+			m3[s.StationID] += units * h.Vol[s.TypeID]
+		}
 		// Outlay is price times what this stop can hand over. score does not read it.
 		if units > 0 {
 			st.Outlay += s.Price * units
@@ -525,7 +550,7 @@ func pickSupplyStop(stops []marketStop, want map[int64]int64, minPrice map[int64
 	for _, st := range byStation {
 		// A trip is priced on its real distance; Covered, the denominator, already
 		// measures where the rest of the list is.
-		st.score = (tripBaseJumps + float64(st.Jumps)*jumpWeight) / st.Covered
+		st.score = (tripBaseJumps + float64(st.Jumps)*jumpWeight) / heldCover(st.Covered, m3[st.StationID], st.StationID, h)
 		if minPrice != nil && st.Covered > 0 {
 			st.score *= st.premW / st.Covered // 1 when every covered line is the cheapest in the scan
 		}
@@ -538,6 +563,16 @@ func pickSupplyStop(stops []marketStop, want map[int64]int64, minPrice map[int64
 		}
 	}
 	return best
+}
+
+// heldCover is the part of a stop's cover the hold can bring home, pure: the cover scaled by the share of the stop's
+// volume that fits, at every station but the hold limit's free one. Never under a hundredth of the cover, so a full
+// hold still ranks stops rather than dividing by zero.
+func heldCover(covered, m3 float64, stationID int64, h *holdLimit) float64 {
+	if h == nil || stationID == h.FreeStation || m3 <= 0 || h.RoomM3 >= m3 {
+		return covered
+	}
+	return covered * math.Max(h.RoomM3/m3, 0.01)
 }
 
 // nearestAllowedStation is the closest station the bot will dock at, searched

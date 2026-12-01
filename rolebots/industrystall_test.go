@@ -1,8 +1,10 @@
 package rolebots
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A cruiser bill is fed one mining trip at a time; the stall clock must read quiet time since the last
@@ -63,7 +65,9 @@ func TestTZResumeShiftsStallClock(t *testing.T) {
 	const start, away = int64(1_000_000), int64(20 * 3600)
 	b := &botRun{State: &SimState{Data: StateData{IndState: IndState{
 		IndTypeID: 621, IndStartedAt: start, IndProgressAt: start + 3600}}}}
-	tzResume(b, away)
+	if !tzResume(b, away) {
+		t.Fatal("tzResume moved stamps but reported nothing moved")
+	}
 	d := &b.State.Data
 	if d.IndStartedAt != start+away || d.IndProgressAt != start+3600+away {
 		t.Fatalf("stamps not shifted: start=%d progress=%d", d.IndStartedAt, d.IndProgressAt)
@@ -87,5 +91,218 @@ func TestProjectCountsAsBuildingReadsProgress(t *testing.T) {
 	c := claimFromState("industry", false, d)
 	if !c.buildingNow(now) {
 		t.Fatal("the claim snapshot dropped the progress stamp")
+	}
+}
+
+// A pilot with no running clocks has nothing to save after its time away.
+func TestTZResumeReportsNothingMoved(t *testing.T) {
+	b := &botRun{State: &SimState{}}
+	if tzResume(b, 3600) {
+		t.Fatal("an empty state reported a moved clock")
+	}
+	if tzResume(&botRun{}, 3600) {
+		t.Fatal("a run with no state loaded reported a moved clock")
+	}
+}
+
+// The builder's ceiling follows the clearing price, floored at base and capped at the seller cap.
+func TestBuilderBuyCeiling(t *testing.T) {
+	const base = 10.0
+	cases := []struct {
+		name           string
+		norm, base, th float64
+		want           float64
+	}{
+		{"no history reads base", 0, base, 1, base},
+		{"keen miner on base", 0, base, 0.6, 6},
+		{"inflated norm capped at the seller cap", 3 * base, base, 1, base * mineralAskMaxOverBase},
+		{"inflated norm, keen miner", 3 * base, base, 0.6, 18},
+		{"norm under base floors at base", 0.5 * base, base, 1, base},
+		{"norm between base and cap", 2 * base, base, 1, 2 * base},
+		{"no base: norm uncapped", 40, 0, 1, 40},
+		{"nothing known", 0, 0, 1, 0},
+	}
+	for _, c := range cases {
+		if got := builderBuyCeiling(c.norm, c.base, c.th); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s: got %.4f want %.4f", c.name, got, c.want)
+		}
+	}
+	at := matQuote{Ask: 20, Base: base, Norm: 2 * base}
+	if !lineCheap(at, 1) {
+		t.Error("an ask at the ceiling must be cheap")
+	}
+	at.Ask = 20.01
+	if lineCheap(at, 1) {
+		t.Error("an ask a cent over the ceiling must be dear")
+	}
+	if lineCheap(matQuote{Ask: 0, Base: base, Norm: base}, 1) {
+		t.Error("no live ask is never cheap")
+	}
+}
+
+func TestDiggableCheapAndSplitDiggable(t *testing.T) {
+	cheap := []matQuote{{Need: matNeed{TypeID: 34}}}
+	if diggableCheap(cheap, industryMaxBuyPassesBeforeDig-1) != nil {
+		t.Error("the crumb guard fired before its pass count")
+	}
+	if got := diggableCheap(cheap, industryMaxBuyPassesBeforeDig); len(got) != 1 {
+		t.Errorf("the crumb guard did not hand the cheap line to the belt: %v", got)
+	}
+	dear := []matQuote{{Need: matNeed{TypeID: 35}}, {Need: matNeed{TypeID: 40}}, {Need: matNeed{TypeID: 36}}}
+	dig, must := splitDiggable(dear, func(id int64) bool { return id != 40 })
+	if len(dig) != 2 || dig[0].Need.TypeID != 35 || dig[1].Need.TypeID != 36 {
+		t.Errorf("dig lines wrong or out of order: %v", dig)
+	}
+	if len(must) != 1 || must[0].Need.TypeID != 40 {
+		t.Errorf("Megacyte must be bought: %v", must)
+	}
+}
+
+func TestFinishPays(t *testing.T) {
+	terms := batchTerms{Market: 100, Src: priceLive, Units: 10, Fees: 50, BPOShare: 50}
+	if !finishPays(900, terms) {
+		t.Error("break-even must pass")
+	}
+	if finishPays(900.5, terms) {
+		t.Error("a loss must fail")
+	}
+	guess := terms
+	guess.Src = priceGuess
+	if !finishPays(1e9, guess) {
+		t.Error("a product with no real price must pass, as the build book's gate does")
+	}
+	catalogue := terms
+	catalogue.Src = priceCatalogue
+	if !finishPays(1e9, catalogue) {
+		t.Error("a product nobody sells (catalogue price only) must pass: that is the unmet demand")
+	}
+	if !finishPays(1e9, batchTerms{Market: 100, Src: priceLive}) {
+		t.Error("zero units must pass rather than divide by zero")
+	}
+}
+
+func TestDigRefusedMemo(t *testing.T) {
+	const pilot, other = int64(-42), int64(-43)
+	defer forgetDigRefused(pilot)
+	now := int64(5_000_000)
+	noteDigRefused(pilot, []int64{39, 40}, now)
+	if !digRefusedNow(pilot, 40, now+60) {
+		t.Error("a fresh refusal was forgotten")
+	}
+	if digRefusedNow(other, 40, now+60) {
+		t.Error("one pilot's refusal leaked to another")
+	}
+	if digRefusedNow(pilot, 34, now+60) {
+		t.Error("a mineral never refused reads as refused")
+	}
+	if digRefusedNow(pilot, 40, now+digRefusedTTL+1) {
+		t.Error("a refusal outlived its TTL")
+	}
+}
+
+func TestPartLoadKind(t *testing.T) {
+	if h, m := partLoadKind(1000, 1000, 1000); h || m {
+		t.Error("a full fill is no part load")
+	}
+	if h, m := partLoadKind(1000, 300, 300); !h || m {
+		t.Error("a hold-cut ask filled in full is hold-bound")
+	}
+	if h, m := partLoadKind(1000, 1000, 400); h || !m {
+		t.Error("a counter that ran dry is market-bound")
+	}
+	if h, m := partLoadKind(1000, 300, 100); h || !m {
+		t.Error("a short fill of a hold-cut ask is the counter's doing")
+	}
+}
+
+// A small hold prefers the factory's own counter over a nearer station holding the same stock it cannot carry home.
+func TestSupplyStopHeldPrefersFactory(t *testing.T) {
+	const factory, near = int64(60000001), int64(60000002)
+	stops := []marketStop{
+		{TypeID: 34, StationID: near, SystemID: 2, Price: 2, Volume: 1_000_000, Jumps: 1},
+		{TypeID: 34, StationID: factory, SystemID: 1, Price: 2, Volume: 1_000_000, Jumps: 4},
+	}
+	want := map[int64]int64{34: 500_000}
+	tn := defaultTuning()
+	small := &holdLimit{RoomM3: 125, Vol: map[int64]float64{34: 0.01}, FreeStation: factory}
+	if got := bestSupplyStopHeld(stops, want, nil, small, tn); got == nil || got.StationID != factory {
+		t.Fatalf("a rookie hold should buy at the factory, got %+v", got)
+	}
+	big := &holdLimit{RoomM3: 1e9, Vol: map[int64]float64{34: 0.01}, FreeStation: factory}
+	if got := bestSupplyStopHeld(stops, want, nil, big, tn); got == nil || got.StationID != near {
+		t.Fatalf("a hold that takes the bill should pick the nearer stop, got %+v", got)
+	}
+	if got := heldCover(1, 0, near, small); got != 1 {
+		t.Errorf("unknown volume must leave the cover alone, got %v", got)
+	}
+}
+
+func TestEscrowPrintHolds(t *testing.T) {
+	const a, b, id = int64(-101), int64(-102), int64(-9001)
+	defer releaseEscrowsOf(a)
+	defer releaseEscrowsOf(b)
+	now := time.Unix(5_000_000, 0)
+	if !holdEscrow(id, a, now) {
+		t.Fatal("a free listing could not be held")
+	}
+	if holdEscrow(id, b, now.Add(time.Minute)) {
+		t.Fatal("a second builder took a held listing")
+	}
+	if !holdEscrow(id, a, now.Add(time.Minute)) {
+		t.Fatal("the holder could not refresh its own hold")
+	}
+	if !heldEscrowsBy(b, now.Add(2*time.Minute))[id] {
+		t.Fatal("the hold is not visible to another builder")
+	}
+	if heldEscrowsBy(a, now.Add(2*time.Minute))[id] {
+		t.Fatal("a builder is steered off its own hold")
+	}
+	releaseEscrow(id, b) // not b's: must do nothing
+	if holdEscrow(id, b, now.Add(2*time.Minute)) {
+		t.Fatal("a non-holder's release dropped the hold")
+	}
+	if !holdEscrow(id, b, now.Add(time.Minute+escrowHoldTTL+time.Second)) {
+		t.Fatal("an expired hold still blocks")
+	}
+	markEscrowGone(id, now)
+	releaseEscrowsOf(b)
+	if !heldEscrowsBy(a, now.Add(time.Minute))[id] {
+		t.Fatal("a claimed listing came back on offer")
+	}
+	releaseEscrowsOf(escrowGoneHolder)
+}
+
+func TestClaimFromStateEscrows(t *testing.T) {
+	d := &StateData{IndState: IndState{IndEscrowID: 7}}
+	d.IndExtraEscrowIDs = []int64{8, 9}
+	c := claimFromState("industry", false, d)
+	if len(c.EscrowIDs) != 3 || c.EscrowIDs[0] != 7 || c.EscrowIDs[2] != 9 {
+		t.Fatalf("escrow claim wrong: %v", c.EscrowIDs)
+	}
+	d.IndExtraEscrowIDs[0] = 99
+	if c.EscrowIDs[1] != 8 {
+		t.Fatal("the claim aliases the project's slice")
+	}
+	if !c.claimsAnything() {
+		t.Fatal("a pilot flying for an escrow print must be on the board")
+	}
+	if got := claimFromState("industry", false, &StateData{}).EscrowIDs; got != nil {
+		t.Fatalf("an empty project claims listings: %v", got)
+	}
+}
+
+// A mining trip that would not start blocks digging for a short while; a longer refusal already standing is kept.
+func TestDigBlockedKeepsLongerRefusal(t *testing.T) {
+	const pilot = int64(-44)
+	defer forgetDigRefused(pilot)
+	now := int64(6_000_000)
+	noteDigBlocked(pilot, []int64{35}, now, digBlockedTTL)
+	if !digRefusedNow(pilot, 35, now+digBlockedTTL-1) || digRefusedNow(pilot, 35, now+digBlockedTTL+1) {
+		t.Fatal("a blocked dig must last digBlockedTTL")
+	}
+	noteDigRefused(pilot, []int64{40}, now)
+	noteDigBlocked(pilot, []int64{40}, now, digBlockedTTL)
+	if !digRefusedNow(pilot, 40, now+digBlockedTTL+60) {
+		t.Fatal("a short block cut a longer refusal short")
 	}
 }

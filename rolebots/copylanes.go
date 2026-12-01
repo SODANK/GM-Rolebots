@@ -199,12 +199,13 @@ func (m *Mod) extraCopyListings(ctx context.Context, b *botRun, bpTypeID, statio
 	}
 	var maxPerRun float64
 	var pool []escrowBPO
+	taken := m.takenEscrows(ctx, b.CharID)
 	for _, l := range all {
 		if l.EscrowID == primary && l.Runs > 0 {
 			maxPerRun = l.Price / float64(l.Runs) * industryExtraCopyPriceMul
 		}
 		if l.TypeID != bpTypeID || l.StationID != stationID || !l.Copy || l.Runs <= 0 ||
-			l.EscrowID == primary || l.IssuerID == b.CharID || l.Price <= 0 {
+			l.EscrowID == primary || l.IssuerID == b.CharID || l.Price <= 0 || taken[l.EscrowID] {
 			continue
 		}
 		pool = append(pool, l)
@@ -256,6 +257,7 @@ func (m *Mod) claimExtraCopies(ctx context.Context, b *botRun) {
 			break
 		}
 		moved, err := evedb.ClaimEscrowMission(ctx, m.db, escrowID, b.CharID, corpID, b.StationID, true)
+		markEscrowGone(escrowID, clock.Now()) // won or lost, no longer for sale
 		if err != nil {
 			continue
 		}

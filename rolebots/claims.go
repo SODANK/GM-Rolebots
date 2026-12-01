@@ -52,6 +52,11 @@ type botClaim struct {
 	// (courier_accept.go). It is written at the pick, since the accept happens at the pickup
 	// station, so planners can steer other pilots off the same contract.
 	CourierMissionID int64
+
+	// EscrowIDs are the escrow print listings a pilot's project is flying to claim (IndEscrowID and
+	// IndExtraEscrowIDs). Like a courier contract, the claim happens at the seller's station, so other
+	// builders are steered off them (claimedEscrows) instead of all racing for the cheapest copy.
+	EscrowIDs []int64
 }
 
 func claimFromState(activity string, halted bool, d *StateData) botClaim {
@@ -62,14 +67,28 @@ func claimFromState(activity string, halted bool, d *StateData) botClaim {
 		TradeBuyStationID: d.TradeBuyStationID, TradeSellStationID: d.TradeSellStationID,
 		TradeKind: d.TradeKind, TradeBought: d.TradeUnitCost > 0,
 		CourierMissionID: d.CourierMissionID,
+		EscrowIDs:        projectEscrowIDs(d),
 	}
+}
+
+// projectEscrowIDs copies the escrow listings a project has picked into a fresh slice, so the claim
+// never aliases state a later append changes. nil when it has none.
+func projectEscrowIDs(d *StateData) []int64 {
+	if d.IndEscrowID == 0 && len(d.IndExtraEscrowIDs) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, 1+len(d.IndExtraEscrowIDs))
+	if d.IndEscrowID != 0 {
+		out = append(out, d.IndEscrowID)
+	}
+	return append(out, d.IndExtraEscrowIDs...)
 }
 
 // claimsAnything is whether any planner could count this pilot. The
 // snapshot keeps only these; the overlay keeps everything, because an empty
 // claim there is what retracts a stale one in the snapshot.
 func (c botClaim) claimsAnything() bool {
-	return c.IndTypeID != 0 || c.TradeTypeID != 0 || c.CourierMissionID != 0
+	return c.IndTypeID != 0 || c.TradeTypeID != 0 || c.CourierMissionID != 0 || len(c.EscrowIDs) > 0
 }
 
 // claimedCouriers is every courier contract some OTHER pilot is already
@@ -80,6 +99,22 @@ func (m *Mod) claimedCouriers(ctx context.Context, self int64) map[int64]int64 {
 	forEachClaim(m.claimsBoardNow(ctx), func(charID int64, c botClaim) {
 		if charID != self && c.CourierMissionID != 0 {
 			out[c.CourierMissionID] = charID
+		}
+	})
+	return out
+}
+
+// claimedEscrows is every escrow listing some OTHER pilot's project is flying to claim,
+// escrowID → charID. Read through takenEscrows (escrow_buy.go), which adds the holds a pick
+// takes before its saveState reaches this board.
+func (m *Mod) claimedEscrows(ctx context.Context, self int64) map[int64]int64 {
+	out := map[int64]int64{}
+	forEachClaim(m.claimsBoardNow(ctx), func(charID int64, c botClaim) {
+		if charID == self {
+			return
+		}
+		for _, id := range c.EscrowIDs {
+			out[id] = charID
 		}
 	})
 	return out

@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -252,6 +253,46 @@ func (m *Mod) anchoredFloorFor(ctx context.Context, tn Tuning, stationID, typeID
 // pilot's placement price. Raising an order charges a broker fee on the
 // difference (db.ModifyMarketOrder); a pilot that cannot cover it is left as
 // it is and the next sweep asks again.
+// overMineralCap is the price a resting mineral ask should be cut to, or 0 when it
+// needs no cut: a sell order of a cascade mineral with no cost basis (refined stock,
+// not a trader's merchandise) priced over mineralAskCeiling. Pure.
+func overMineralCap(bid bool, unitCost float64, typeID int64, livePrice, base float64) float64 {
+	if bid || unitCost > 0 || !slices.Contains(mineralCascade, typeID) {
+		return 0
+	}
+	ceil := roundISK(mineralAskCeiling(base))
+	if ceil <= 0 || livePrice <= ceil {
+		return 0
+	}
+	return ceil
+}
+
+// cutOverCapMineralAsk reprices one resting mineral ask down to the seller cap.
+// True when the order was modified.
+func (m *Mod) cutOverCapMineralAsk(ctx context.Context, o orderRow) bool {
+	want := overMineralCap(o.Bid, o.UnitCost, o.TypeID, o.LivePrice, m.basePriceCached(ctx, o.TypeID))
+	if want <= 0 {
+		return false
+	}
+	out, err := evedb.ModifyMarketOrder(ctx, m.db, o.CharID, o.OrderID, want)
+	if err != nil || out == nil || out.ErrorMsg != "" {
+		return false
+	}
+	m.bookTrade(ctx, tradeEntry{
+		CharID: o.CharID, Kind: tradeKindPrice, TypeID: o.TypeID, TypeName: o.TypeName,
+		Qty: o.LiveVol, Price: want, Value: 0, Station: o.StationID, System: o.SystemID,
+		OrderID: o.OrderID,
+		Note:    fmt.Sprintf("cut to the mineral seller cap (was %.2f)", o.LivePrice),
+	})
+	m.logBot(o.CharID, logInfo, "market",
+		"its %s at station %d was over the %.1f× base mineral cap — %.2f → %.2f",
+		o.TypeName, o.StationID, mineralAskMaxOverBase, o.LivePrice, want)
+	_, _ = m.db.ExecContext(ctx,
+		`UPDATE rolebot_orders SET price = ?, placedAt = ? WHERE orderID = ?`,
+		want, clock.Unix(), o.OrderID)
+	return true
+}
+
 func (m *Mod) liftUnderAnchor(ctx context.Context, o orderRow, tune Tuning) {
 	want, lifted := m.anchoredAsk(ctx, tune, o.StationID, o.TypeID, o.LivePrice)
 	if !lifted {

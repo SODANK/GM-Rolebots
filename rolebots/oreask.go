@@ -31,7 +31,7 @@ const (
 	oreAskMargin = 1.08
 
 	// oreAskMaxOverBase is the ceiling in multiples of invTypes.basePrice, tighter
-	// than mineralAskMaxOverBase (4.0): an ore's basePrice is 0.75 x the refined
+	// than mineralAskMaxOverBase (2.5): an ore's basePrice is 0.75 x the refined
 	// value, so 1.6x base is already past what any refiner can pay.
 	oreAskMaxOverBase = 1.6
 

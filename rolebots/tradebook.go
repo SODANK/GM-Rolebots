@@ -830,6 +830,11 @@ func (m *Mod) nudgeOrder(ctx context.Context, o orderRow, tune Tuning) {
 			m.liftUnderAnchor(ctx, o, tune)
 			return
 		}
+		// A refined-mineral ask over the seller cap (mining.go mineralAskCeiling) is cut to it whatever its age: a
+		// listing from before the cap came down would otherwise sit above every builder's ceiling for its full term.
+		if m.cutOverCapMineralAsk(ctx, o) {
+			return
+		}
 	}
 
 	// A speculative bid priced at a sliver of what the goods are worth is

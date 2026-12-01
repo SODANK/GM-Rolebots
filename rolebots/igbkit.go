@@ -316,7 +316,7 @@ func armColor(a corpArm) string {
 func armIconID(a corpArm) string {
 	switch a {
 	case armResearch:
-		return "33_02" // Research Facility (cmd/clientpatch)
+		return "33_02" // Research Facility
 	case armMining:
 		return "17_01" // Reprocessing Plant
 	case armSecurity:

@@ -792,9 +792,21 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 		m.logBot(b.CharID, logInfo, "presence", "logged off for the day — its hours ended %s ago",
 			tzDur(st.SinceEndMin))
 	}
+	// A returning pilot came from the roster copy with no state loaded, so tzResume had nothing to move: the industry stall
+	// clock then read the hours away as hours without progress and abandoned the project at login. Load them first, and
+	// save the shift, since a pilot not due a turn this pass would otherwise drop it with the run.
+	if len(back) > 0 {
+		if err := m.readyRuns(ctx, back); err != nil {
+			rlogf("rolebots: timezones: loading pilots logging back in: %v", err)
+		}
+	}
 	for _, b := range back {
 		gone := now - offAt[b.CharID]
-		tzResume(b, gone)
+		if tzResume(b, gone) {
+			if err := saveState(ctx, m.db, b.State); err != nil {
+				rlogf("rolebots: timezones: saving char=%d after its time away: %v", b.CharID, err)
+			}
+		}
 		if !c.On {
 			m.logBot(b.CharID, logInfo, "presence", "logged back in — timezones are off")
 			continue
@@ -827,18 +839,22 @@ func (m *Mod) tzBootGate(ctx context.Context) {
 // away, so a leg it was flying when it logged off resumes where it stopped
 // instead of having finished while nobody flew it. Cooldowns and decays are
 // left alone: those were meant to pass.
-func tzResume(b *botRun, awaySec int64) {
+// It reports whether any clock moved, so the caller saves only a state it changed.
+func tzResume(b *botRun, awaySec int64) bool {
 	if b.State == nil || awaySec <= 0 {
-		return
+		return false
 	}
 	d := &b.State.Data
+	moved := false
 	// The industry stall clock (industryStallWhy) is live time: hours spent logged off are not hours the bill sat still.
 	for _, p := range []*int64{&d.LegEndsAt, &d.ActivityStartedAt, &d.PosAtTowerUntil, &d.SiteStartedAt,
 		&d.IndStartedAt, &d.IndProgressAt} {
 		if *p > 0 {
 			*p += awaySec
+			moved = true
 		}
 	}
+	return moved
 }
 
 func tzDur(mins int64) string {

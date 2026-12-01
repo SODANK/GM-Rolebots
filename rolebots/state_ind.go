@@ -56,6 +56,10 @@ type IndState struct {
 	// project's own arithmetic said it had (industryInstall). One is a race;
 	// a third in a row is a bill the pilot cannot read and the project ends.
 	IndShortInstalls int `json:"indShortInstalls,omitempty"`
+	// IndBuyPasses counts the material buy trips since the project last dug (industryRefine). A diggable
+	// line still short after industryMaxBuyPassesBeforeDig of them is dug instead (diggableCheap): a
+	// small hold or a thin counter otherwise has the pilot shuttle crumbs for the whole project.
+	IndBuyPasses int `json:"indBuyPasses,omitempty"`
 
 	// IndWaiting marks the pilot as sitting out the tail of a bake at its own factory
 	// (industryWaitOutOven), so the "heading back" and "waiting it out" lines are said once per job.

@@ -295,8 +295,17 @@ func (m *Mod) bestEscrowBPO(ctx context.Context, b *botRun, bpTypeID int64,
 
 	var bestCopy, bestOrig *escrowBPOStop
 	bestCopyPer, bestOrigNet := 0.0, 0.0
+	// Listings another builder is flying for (takenEscrows), read on the first listing of this type
+	// rather than for every candidate the build book prices.
+	var taken map[int64]bool
 	for _, l := range all {
 		if l.TypeID != bpTypeID || l.IssuerID == b.CharID {
+			continue
+		}
+		if taken == nil {
+			taken = m.takenEscrows(ctx, b.CharID)
+		}
+		if taken[l.EscrowID] {
 			continue
 		}
 		j, ok := reach[l.SystemID]

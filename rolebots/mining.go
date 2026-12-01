@@ -2305,9 +2305,9 @@ func (m *Mod) mineralAsk(ctx context.Context, b *botRun, stationID, typeID, qty 
 	// The ceiling, against the same authored anchor as the floor. The inputs above are
 	// market-referential and compound without it; scarcity is already capped at +50%.
 	if sf := m.stableFloorPrice(ctx, typeID); sf > 0 {
-		if cap := (sf / askFloorFraction) * mineralAskMaxOverBase; price > cap {
+		if cap := mineralAskCeiling(sf / askFloorFraction); price > cap {
 			price = cap
-			why = fmt.Sprintf("clamped at %.0f× base — the local book has drifted far past any real scarcity", mineralAskMaxOverBase)
+			why = fmt.Sprintf("clamped at %.1f× base — the local book has drifted far past any real scarcity", mineralAskMaxOverBase)
 		}
 	}
 	return math.Round(price*100) / 100, why, nil
@@ -2315,8 +2315,21 @@ func (m *Mod) mineralAsk(ctx context.Context, b *botRun, stationID, typeID, qty 
 
 // mineralAskMaxOverBase is the ceiling on a mineral ask in multiples of
 // invTypes.basePrice (sql/ore_prices.sql). Scarcity tops out at 1.5x, envy under
-// 1.4x and the sec-tier spread under 1.3x, so their product clears it.
-const mineralAskMaxOverBase = 4.0
+// 1.4x and the sec-tier spread under 1.3x; their product (about 2.7x) passes it, so
+// the cap binds on the worst stacked case on purpose. It is also the most a
+// dig-first builder will pay (builderBuyCeiling, industry.go): at 4.0x the bot
+// mineral book sat at 3-4x base while builders would pay 1x, and nothing cleared.
+const mineralAskMaxOverBase = 2.5
+
+// mineralAskCeiling is the most any mineral ask may be, from its basePrice; 0
+// for an unknown base (no cap). Shared by the listing price (mineralAsk), the
+// repair of resting asks (nudgeOrder) and the builder's buy ceiling. Pure.
+func mineralAskCeiling(base float64) float64 {
+	if base <= 0 {
+		return 0
+	}
+	return base * mineralAskMaxOverBase
+}
 
 // mineralScarcityMul turns an outstanding roster-wide shortfall into a
 // multiplier. Pure. It is gentle and capped: the units are a bill of materials, so

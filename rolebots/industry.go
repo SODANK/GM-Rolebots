@@ -466,9 +466,6 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 	if err != nil {
 		return err
 	}
-	// Bootstrap: if the factory station has no Industrial hulls on the market, promote the first Industrial in the book
-	// to the front.
-	cands, bootstrapType := m.industrialBootstrap(ctx, b, factoryID, cands)
 	// Which of these are hulls worth a mining campaign rather than a trip or two, read once for the whole book.
 	campaignHulls := m.hullsInGroups(ctx, cands, m.campaignHullGroupsFor(ctx))
 	m.logBot(b.CharID, logInfo, "industry", "build book at %s: %s",
@@ -508,6 +505,10 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 		skipped = append(skipped, fmt.Sprintf("%d print(s) beyond its wallet (cheapest needs ~%.0f ISK on hand)",
 			len(priced), cheapestNeed))
 	}
+	// Bootstrap: if the factory station has no Industrial hulls on the market, promote the first Industrial in the book
+	// to the front. After the wallet filter, so it promotes a hauler this pilot can pay the print for: before it, every pass
+	// promoted the first Industrial in book order (a 12.5M Visitant print) and the wallet then threw it out again.
+	cands, bootstrapType := m.industrialBootstrap(ctx, b, factoryID, cands)
 	// What the pilot's own prints have been researched to (labwork.go raises these), read once for the whole book. A
 	// candidate it does not own is quoted at ME 0 and PE 0, as bought.
 	ownedLevels, olerr := m.ownedBlueprintLevels(ctx, b.CharID, factoryID)
@@ -922,6 +923,20 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 			}
 		}
 
+		// The escrowed print is held before anything else is committed: another builder planning on a parallel worker may have picked
+		// the same listing a moment ago, and only one of them can claim it at the seller (escrow_buy.go holdEscrow).
+		if escrowID != 0 && !holdEscrow(escrowID, b.CharID, clock.Now()) {
+			skipped = append(skipped, cand.TypeName+": another builder just picked its escrowed print")
+			continue
+		}
+		var heldExtras []escrowBPO
+		for _, x := range extras {
+			if holdEscrow(x.EscrowID, b.CharID, clock.Now()) {
+				heldExtras = append(heldExtras, x)
+			}
+		}
+		extras = heldExtras
+
 		// Only a candidate with a live ledger want holds a claim: the shared row is what is claimed, whichever tier sourced the type
 		// (buildbook.go).
 		if cand.LedgerWanted > 0 {
@@ -930,6 +945,7 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 				return err
 			}
 			if !ok {
+				releaseEscrowsOf(b.CharID)
 				continue // another supplier got there first
 			}
 		}
@@ -2117,6 +2133,7 @@ func (m *Mod) industryClearProject(ctx context.Context, b *botRun, release bool)
 	d.IndMiningTrips, d.IndSellerStationID, d.IndSellerSysID, d.IndStartedAt = 0, 0, 0, 0
 	d.IndProgressAt = 0
 	d.IndShortInstalls = 0
+	d.IndBuyPasses = 0
 	d.IndOreWanted, d.IndWaiting, d.IndFetchItemID, d.IndEscrowID = nil, false, 0, 0
 	d.IndBPORehunt = false
 	d.IndCorpWork, d.IndCorpPO, d.IndCorpMove = 0, 0, 0
@@ -2125,6 +2142,7 @@ func (m *Mod) industryClearProject(ctx context.Context, b *botRun, release bool)
 	d.IndBuyLines = nil
 	d.IndExtraEscrowIDs = nil
 	d.IndSweepStops, d.IndSweepVisited, d.IndSweepCovered = 0, nil, nil
+	releaseEscrowsOf(b.CharID)
 }
 
 // industryAbandon logs, releases the claim, and puts the bot back to idle.
@@ -2219,6 +2237,7 @@ func (m *Mod) industryBuyBPO(ctx context.Context, b *botRun) error {
 		d.IndEscrowID = 0
 		corpID, _ := evedb.GetCharCorpID(ctx, m.db, b.CharID)
 		moved, err := evedb.ClaimEscrowMission(ctx, m.db, escrowID, b.CharID, corpID, b.StationID, true)
+		markEscrowGone(escrowID, clock.Now()) // won or lost, no longer for sale
 		if err != nil {
 			// Another buyer got there first. The project is still worth building, so it looks once for another seller (this station first, then
 			// the market and escrow at large); a second loss abandons.
@@ -2377,7 +2396,8 @@ func (m *Mod) industryRehuntBPO(ctx context.Context, b *botRun) error {
 		return err
 	}
 	if reach, rerr := m.reachFrom(ctx, d.IndFactorySysID, rulesForBot(b)); rerr == nil {
-		if es := m.bestEscrowBPO(ctx, b, d.IndBPTypeID, reach, stop, d.IndRuns); es != nil {
+		if es := m.bestEscrowBPO(ctx, b, d.IndBPTypeID, reach, stop, d.IndRuns); es != nil &&
+			holdEscrow(es.EscrowID, b.CharID, clock.Now()) {
 			d.IndEscrowID = es.EscrowID
 			stop = &marketStop{TypeID: d.IndBPTypeID, StationID: es.StationID,
 				SystemID: es.SystemID, RegionID: es.RegionID, Price: es.Price, Jumps: es.Jumps}
@@ -2520,28 +2540,105 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 	m.maybeLeaveSupplyBids(ctx, b, line, needs, short, reach)
 
 	// Make or buy is a comparison, not a veto: the market is tried whenever it can answer the bill; the belt takes what it cannot or what is
-	// dear (digBuyThreshold, splitByPrice buys the cheap lines). See docs/comment-notes-b12.md#make-or-buy.
+	// dear (builderBuyCeiling, splitByPrice buys the cheap lines). See docs/comment-notes-b12.md#make-or-buy.
+	//
+	// The dig decision is per line (splitDiggable): a bill whose Pyerite a belt gives and whose Megacyte none does digs the one and buys the
+	// other, instead of reading the whole bill as diggable and abandoning at the belt. A line it must buy at a price over its ceiling is
+	// bought only while the batch still clears at market (industryFinishPays).
 	buyList := short
+	// mustBuy is every line bought whatever its price, for the wallet path below: what no belt gives and the off-belt parts.
+	mustBuy := make(map[int64]bool, len(offBelt))
+	for _, n := range offBelt {
+		mustBuy[n.TypeID] = true
+	}
+	th := digBuyThreshold(b.Tune.MiningAppetite)
 	if industryMinesOwnOre(b.Tune) && len(minable) > 0 && d.IndMiningTrips < industryMaxMiningTrips {
-		th := digBuyThreshold(b.Tune.MiningAppetite)
 		cheapQ, dearQ := splitByPrice(m.quoteLines(ctx, b, minable), th)
-		dear := quoteNeeds(dearQ)
+		// The crumb guard: a cheap line still short after several buy trips in a row is a counter that sells it a little at a time. Dig it.
+		if crumbs := diggableCheap(cheapQ, d.IndBuyPasses); len(crumbs) > 0 {
+			m.logBot(b.CharID, logInfo, "industry",
+				"%d buy trip(s) in a row and %s is still short — digging it instead",
+				d.IndBuyPasses, m.quoteNames(ctx, crumbs))
+			dearQ = append(dearQ, crumbs...)
+			cheapQ = nil
+		}
+		teeth := !m.shipHasNoTeeth(ctx, b.ShipID)
+		canDig := func(id int64) bool { return teeth && m.mineralDiggable(ctx, b, id, r) }
+		digQ, mustQ := splitDiggable(dearQ, canDig)
+		for _, q := range mustQ {
+			mustBuy[q.Need.TypeID] = true
+		}
+		pays, payWhy := true, ""
+		// Asked whenever it would buy anything: once the must-buy lines are in the hangar, the next pass has only cheap lines left, and
+		// buying those must still leave a batch that clears.
+		if len(mustQ) > 0 || len(cheapQ) > 0 {
+			pays, payWhy = m.industryFinishPays(ctx, b, line, needs, mustBuy, cheapQ)
+			// Buying the cheap lines is a choice; buying what no belt gives is not. When the whole purchase sinks the batch, dig the cheap
+			// lines too and buy only the must-buy ones, which is how the build book priced the project (dug lines cost nothing in ISK).
+			if !pays && len(cheapQ) > 0 {
+				cheapDig, cheapMust := splitDiggable(cheapQ, canDig)
+				only := make(map[int64]bool, len(mustBuy)+len(cheapMust))
+				for id, yes := range mustBuy {
+					only[id] = yes
+				}
+				for _, q := range cheapMust {
+					only[q.Need.TypeID] = true
+				}
+				if len(cheapDig) > 0 {
+					if ok, _ := m.industryFinishPays(ctx, b, line, needs, only, nil); ok {
+						bought := "nothing"
+						if must := append(append([]matQuote(nil), mustQ...), cheapMust...); len(must) > 0 {
+							bought = m.quoteNames(ctx, must)
+						}
+						m.logBot(b.CharID, logInfo, "industry",
+							"buying all of it would sink the batch — buying only what no belt gives (%s) and digging %s instead",
+							bought, m.quoteNames(ctx, cheapDig))
+						digQ = append(digQ, cheapDig...)
+						cheapQ = cheapMust
+						mustBuy = only
+						pays, payWhy = true, ""
+					}
+				}
+			}
+		}
+		dig := quoteNeeds(digQ)
+		// The batch test comes first: the cases below buy, and a purchase that sinks the batch was already turned into digging above
+		// where digging could save it.
 		switch {
-		case len(dear) == 0:
+		case !pays:
+			why := "buying the bill " + payWhy
+			if len(mustQ) > 0 {
+				why = fmt.Sprintf("it cannot dig %s and buying it %s", m.quoteNames(ctx, mustQ), payWhy)
+			}
+			return m.industryFallBack(ctx, b, line, peSkill, dig, len(short), why)
+		case len(digQ) == 0 && len(mustQ) == 0:
 			m.logBot(b.CharID, logInfo, "industry",
-				"would rather dig, but the market sells its %d minable line(s) cheaper than that is worth (under the %.2fx base it would dig for) — buying",
+				"would rather dig, but the market sells its %d minable line(s) at or under its ceiling (%.2fx the usual clearing price) — buying",
 				len(minable), th)
-		case !m.industryCanDig(ctx, b, dear, r):
+		case len(digQ) == 0:
 			m.logBot(b.CharID, logInfo, "industry",
-				"would rather dig its own %d material line(s), but no belt it can work yields them — buying instead",
-				len(dear))
-		case len(cheapQ) == 0:
-			return m.industryMineFor(ctx, b, dear, len(short))
+				"would rather dig, but no belt it can work yields %s — buying at market, the batch still clears",
+				m.quoteNames(ctx, mustQ))
+		case len(cheapQ) == 0 && len(mustQ) == 0:
+			return m.industryMineFor(ctx, b, dig, len(short))
 		default:
-			buyList = withoutLines(short, dear)
+			buyList = withoutLines(short, dig)
+			bought := append(append([]matQuote(nil), cheapQ...), mustQ...)
 			m.logBot(b.CharID, logInfo, "industry",
-				"buying the %d line(s) the market sells under %.2fx base (%s) and leaving %d to the belt (%s)",
-				len(cheapQ), th, m.quoteNames(ctx, cheapQ), len(dear), m.quoteNames(ctx, dearQ))
+				"buying the %d line(s) at or under its ceiling or that no belt gives (%s) and leaving %d to the belt (%s)",
+				len(bought), m.quoteNames(ctx, bought), len(dig), m.quoteNames(ctx, digQ))
+		}
+	} else if len(minable) > 0 {
+		// A pilot that buys its bill pays what the market asks, but not past the point where the batch stops clearing.
+		cheapQ, dearQ := splitByPrice(m.quoteLines(ctx, b, minable), 1)
+		for _, q := range dearQ {
+			mustBuy[q.Need.TypeID] = true
+		}
+		if len(dearQ) > 0 {
+			if pays, payWhy := m.industryFinishPays(ctx, b, line, needs, mustBuy, cheapQ); !pays {
+				return m.industryFallBack(ctx, b, line, peSkill, minable, len(short),
+					fmt.Sprintf("buying %s %s", m.quoteNames(ctx, dearQ), payWhy))
+			}
 		}
 	}
 
@@ -2562,7 +2659,12 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 			len(buyList), buyCost, balance)
 		// Not the whole bill, then, but its bargains line by line, as many as the wallet pays for outright (affordableLines); the rest is the
 		// next pass's.
-		cheapQ, _ := splitByPrice(m.quoteLines(ctx, b, buyList), digBuyThreshold(b.Tune.MiningAppetite))
+		var cheapQ []matQuote
+		for _, q := range m.quoteLines(ctx, b, buyList) {
+			if lineCheap(q, th) || mustBuy[q.Need.TypeID] {
+				cheapQ = append(cheapQ, q)
+			}
+		}
 		pick := affordableLines(cheapQ, balance)
 		if len(pick) == 0 {
 			return m.industryFallBack(ctx, b, line, peSkill, minable, len(short), why)
@@ -2611,10 +2713,11 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 	now := clock.Unix()
 	pruneDeadStops(d.IndDeadStops, now)
 	sawStop := false
+	hold := m.industryHoldLimit(ctx, b, want, m.shipHoldRoom(ctx, b))
 	look, err := m.shopLadder(ctx, b, shortIDs, true, prefer, defaultBand(b), "",
 		func(s marketScan) bool {
 			live := withoutDeadStops(s.Stops, d.IndDeadStops, now)
-			stop = bestSupplyStopCapped(live, want, m.shopCaps(ctx, live, want, true), b.Tune)
+			stop = bestSupplyStopHeld(live, want, m.shopCaps(ctx, live, want, true), hold, b.Tune)
 			if stop != nil {
 				sawStop = true
 			}
@@ -2638,6 +2741,7 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 		"buying %.1f of its %d missing material line(s) (%d of them off-belt) at %s in %s",
 		stop.Covered, len(buyList), len(offBelt), m.stationLabel(ctx, stop.StationID),
 		m.travelNote(ctx, b, stop.SystemID, stop.Jumps))
+	d.IndBuyPasses++ // the crumb guard's count (diggableCheap); a mining trip resets it
 	return m.beginTravel(ctx, b, stop.SystemID, stop.StationID, string(TaskIndBuyMats))
 }
 
@@ -2712,9 +2816,9 @@ const industryMinesOwnOreMin = 1.0
 
 func industryMinesOwnOre(tn Tuning) bool { return tn.MiningAppetite >= industryMinesOwnOreMin }
 
-// digBuyThreshold is the price, as a fraction of basePrice, at or under which a dig-first industrialist buys its minerals instead of
-// mining them. The keener the miner, the cheaper the metal must be: appetite 1.0 buys at base, 2.0 at 0.8x, 3.0 and over at 0.6x, the
-// stable floor mineral listings are held to (askFloorFraction).
+// digBuyThreshold is the share of a mineral's usual clearing price (builderBuyCeiling) at or under which a dig-first industrialist buys
+// instead of mining. The keener the miner, the cheaper the metal must be: appetite 1.0 buys at the usual price, 2.0 at 0.8x, 3.0 and
+// over at 0.6x (askFloorFraction).
 func digBuyThreshold(miningAppetite float64) float64 {
 	t := 1.0 - 0.2*(miningAppetite-1)
 	switch {
@@ -2728,18 +2832,259 @@ func digBuyThreshold(miningAppetite float64) float64 {
 
 // matQuote is one outstanding material line priced at the counter: the
 // cheapest live ask in the pilot's valuation scope (0 when nobody there sells
-// it) beside the catalogue price that ask is judged against.
+// it) beside the catalogue price and the usual clearing price (mktHistory norm
+// in the factory's region, 0 without enough history) that ask is judged against.
 type matQuote struct {
 	Need matNeed
 	Ask  float64
 	Base float64
+	Norm float64
+}
+
+// builderBuyCeiling is the most a builder pays per unit before it digs instead: the usual clearing price (never
+// under basePrice, so the old base rule is the floor) times the appetite threshold, capped at what a seller may ask
+// at all (mineralAskCeiling), so a norm lifted by bot-to-bot fills never drags buyers past the seller cap. With no
+// basePrice there is no cap. 0 when neither price is known. Pure.
+//
+// Judging against basePrice alone left builders willing to pay 1x base while minerals cleared at 3-4x: they bought
+// crumbs of Tritanium and left every other line to belts that often did not have it.
+func builderBuyCeiling(norm, base, threshold float64) float64 {
+	ref := math.Max(norm, base)
+	if ref <= 0 || threshold <= 0 {
+		return 0
+	}
+	c := ref * threshold
+	if lim := mineralAskCeiling(base); lim > 0 && c > lim {
+		c = lim
+	}
+	return c
 }
 
 // lineCheap is the make-or-buy test for ONE line, pure: a live ask at or under
-// basePrice times the threshold. No live ask, or no basePrice to judge it by,
-// is never cheap.
+// builderBuyCeiling. No live ask, or no price to judge it by, is never cheap.
 func lineCheap(q matQuote, threshold float64) bool {
-	return q.Ask > 0 && q.Base > 0 && q.Ask <= q.Base*threshold
+	c := builderBuyCeiling(q.Norm, q.Base, threshold)
+	return q.Ask > 0 && c > 0 && q.Ask <= c
+}
+
+// industryMaxBuyPassesBeforeDig is how many material buy trips in a row a project makes before a diggable line that is still short
+// is dug instead of bought (diggableCheap).
+const industryMaxBuyPassesBeforeDig = 3
+
+// diggableCheap is the crumb guard, pure: once buyPasses reaches industryMaxBuyPassesBeforeDig, the cheap lines still short are
+// handed to the belt. Before that, nil.
+func diggableCheap(cheap []matQuote, buyPasses int) []matQuote {
+	if buyPasses < industryMaxBuyPassesBeforeDig || len(cheap) == 0 {
+		return nil
+	}
+	return cheap
+}
+
+// splitDiggable divides the dear lines of a bill into those a belt can still give and those that must be bought,
+// order kept. Pure.
+func splitDiggable(q []matQuote, canDig func(typeID int64) bool) (dig, mustBuy []matQuote) {
+	for _, l := range q {
+		if canDig(l.Need.TypeID) {
+			dig = append(dig, l)
+		} else {
+			mustBuy = append(mustBuy, l)
+		}
+	}
+	return dig, mustBuy
+}
+
+// ── what no belt gives ──────────────────────────────────────────────────────
+// oresReachable is a security-band table and rulesForBot leaves the floor open, so the map test passes almost
+// every ore for almost every pilot: it said Crokite was there for a highsec builder. The truth is the strict belt
+// search (miningConfig.Strict), which fails with errNoBeltForOre when none of the ore spawns anywhere the pilot
+// flies. digRefused remembers that answer per (pilot, mineral) so the next pass buys the line instead of
+// abandoning the project at the belt.
+
+// digRefusedTTL is how long a strict search's "nowhere it will fly" stands for one pilot and one mineral: long
+// enough to finish the project by buying, short enough to notice a pilot that moved.
+const digRefusedTTL = 6 * 3600
+
+var digRefused = struct {
+	mu    sync.Mutex
+	until map[[2]int64]int64 // (charID, mineralID) → unix expiry
+}{until: map[[2]int64]int64{}}
+
+func init() {
+	registerCharForget("digRefused", forgetDigRefused)
+	registerSweep("digRefused", sweepDigRefused)
+}
+
+// digBlockedTTL is how long a mining trip that would not start (no fit, a hull the belts would kill, no route) keeps the
+// pilot buying instead: short, since a refit or a new hull lifts it.
+const digBlockedTTL = 3600
+
+// noteDigRefused records that no belt this pilot flies to yields these minerals.
+func noteDigRefused(charID int64, minerals []int64, now int64) {
+	noteDigBlocked(charID, minerals, now, digRefusedTTL)
+}
+
+// noteDigBlocked records that this pilot cannot dig these minerals for ttl seconds. A longer block already standing is kept.
+func noteDigBlocked(charID int64, minerals []int64, now, ttl int64) {
+	digRefused.mu.Lock()
+	defer digRefused.mu.Unlock()
+	for _, id := range minerals {
+		k := [2]int64{charID, id}
+		if until := now + ttl; until > digRefused.until[k] {
+			digRefused.until[k] = until
+		}
+	}
+}
+
+// digRefusedNow reports whether a strict search found this mineral nowhere for this pilot lately.
+func digRefusedNow(charID, mineralID, now int64) bool {
+	digRefused.mu.Lock()
+	defer digRefused.mu.Unlock()
+	return digRefused.until[[2]int64{charID, mineralID}] > now
+}
+
+func forgetDigRefused(charID int64) {
+	digRefused.mu.Lock()
+	defer digRefused.mu.Unlock()
+	for k := range digRefused.until {
+		if k[0] == charID {
+			delete(digRefused.until, k)
+		}
+	}
+}
+
+func sweepDigRefused() {
+	now := clock.Unix()
+	digRefused.mu.Lock()
+	defer digRefused.mu.Unlock()
+	for k, until := range digRefused.until {
+		if until <= now {
+			delete(digRefused.until, k)
+		}
+	}
+}
+
+// withoutDigRefused drops the lines a strict search found nowhere for this pilot, order kept.
+func (m *Mod) withoutDigRefused(charID int64, lines []matNeed) []matNeed {
+	now := clock.Unix()
+	out := make([]matNeed, 0, len(lines))
+	for _, n := range lines {
+		if !digRefusedNow(charID, n.TypeID, now) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// mineralDiggable is the per-line dig test: some ore this pilot may fly to yields the mineral, and no strict search
+// has lately found it nowhere.
+func (m *Mod) mineralDiggable(ctx context.Context, b *botRun, mineralID int64, r travelRules) bool {
+	if digRefusedNow(b.CharID, mineralID, clock.Unix()) {
+		return false
+	}
+	_, ok := m.mineralPerM3Reach(ctx, mineralID, oresReachable(r))
+	return ok
+}
+
+// ── does the batch still clear? ─────────────────────────────────────────────
+
+// industryFinishMargin is the margin a project mid-way must still clear when it buys a line it cannot dig. The print
+// is paid for, so a break-even finish beats an abandon; the build book's own margin (Tuning.IndustryMargin) applies
+// when a project is picked, not here.
+const industryFinishMargin = 1.0
+
+// batchTerms is what one project's batch sells for and costs besides its materials.
+type batchTerms struct {
+	Market   float64     // product price per unit (estimatePriceSourceFor)
+	Src      priceSource // where Market came from
+	Units    int64       // runs x portion
+	Fees     float64     // install + hourly line charge
+	BPOShare float64     // one project's share of the print (industryUnitPrice's blueprint term)
+}
+
+// industryBatchTerms reads the batch terms of the pilot's project. false when the project or its print cannot be read.
+func (m *Mod) industryBatchTerms(ctx context.Context, b *botRun, line *manufactureLine) (batchTerms, bool) {
+	d := &b.State.Data
+	if d.IndRuns < 1 || line == nil {
+		return batchTerms{}, false
+	}
+	market, src, err := m.estimatePriceSourceFor(ctx, b, d.IndTypeID)
+	if err != nil {
+		return batchTerms{}, false
+	}
+	bpType, err := evedb.GetBlueprintTypeInfo(ctx, m.db, d.IndBPTypeID)
+	if err != nil {
+		return batchTerms{}, false
+	}
+	portion, err := evedb.GetTypePortionSize(ctx, m.db, bpType.ProductTypeID)
+	if err != nil || portion <= 0 {
+		portion = 1
+	}
+	skills, err := m.charSkillsFor(ctx, b.CharID)
+	if err != nil {
+		return batchTerms{}, false
+	}
+	// The print's own researched levels: PE shortens the duration, so quoting a researched print at PE 0 overstates the fee.
+	_, pe := m.blueprintLevels(ctx, d.IndBPItemID)
+	t := batchTerms{
+		Market: market, Src: src, Units: int64(d.IndRuns) * portion,
+		Fees: line.Info.CostInstall +
+			line.Info.CostPerHour*manufactureDurationSec(bpType, pe, skills[skillIndustry], d.IndRuns, line)/3600,
+	}
+	if amort := m.bpoAmortProjectsFor(ctx, d.IndTypeID); amort > 0 {
+		t.BPOShare = d.IndBPOCost / float64(amort)
+	}
+	return t, true
+}
+
+// finishPays is the break-even test, pure: with boughtValue of materials bought for the batch (lines it digs cost
+// nothing in ISK, as in the build book's gate), does the batch still sell at market for what it costs? Only a live
+// ask is a market: a product nobody in reach sells reads as its catalogue basePrice, and refusing a build against
+// that turned away exactly the hulls nobody supplies (Osprey, Exequror, Omen had no ask anywhere). It passes, as a
+// ledger want passes the build book's gate.
+func finishPays(boughtValue float64, t batchTerms) bool {
+	if t.Src != priceLive || t.Market <= 0 || t.Units <= 0 {
+		return true
+	}
+	return (boughtValue+t.Fees+t.BPOShare)*industryFinishMargin/float64(t.Units) <= t.Market
+}
+
+// industryFinishPays asks finishPays of the project with the lines in buy (and the cheap quotes) bought at market,
+// over the whole bill, not just the shortfall: metal already in the hangar was paid for too. The string says why
+// not, for the fallback's log.
+func (m *Mod) industryFinishPays(ctx context.Context, b *botRun, line *manufactureLine, needs []matNeed,
+	buy map[int64]bool, cheap []matQuote) (bool, string) {
+
+	// A ledger want is demand the market could not meet: the build book does not price-gate it, and neither does this.
+	if b.State.Data.IndEvidence == evidenceLedger {
+		return true, ""
+	}
+	t, ok := m.industryBatchTerms(ctx, b, line)
+	if !ok {
+		return true, ""
+	}
+	bought := make(map[int64]bool, len(buy)+len(cheap))
+	for id, yes := range buy {
+		if yes {
+			bought[id] = true
+		}
+	}
+	for _, q := range cheap {
+		bought[q.Need.TypeID] = true
+	}
+	value := 0.0
+	for _, n := range needs {
+		if !bought[n.TypeID] || n.Needed <= 0 {
+			continue
+		}
+		if p, err := m.estimatePriceFor(ctx, b, n.TypeID); err == nil {
+			value += p * float64(n.Needed)
+		}
+	}
+	if finishPays(value, t) {
+		return true, ""
+	}
+	return false, fmt.Sprintf("sinks the batch (%.2f/unit to make, sells for %.2f)",
+		(value+t.Fees+t.BPOShare)/float64(t.Units), t.Market)
 }
 
 // splitByPrice divides a bill into the lines worth buying and the lines worth digging, order preserved. Make-or-buy is decided per
@@ -2780,14 +3125,23 @@ func affordableLines(q []matQuote, budget float64) []matQuote {
 }
 
 // quoteLines prices a bill's lines at the counter, in the pilot's valuation scope: the scope its shopping trip is fenced to.
+// The usual clearing price is read in the factory's region (where the metal is used), else where the pilot stands.
 func (m *Mod) quoteLines(ctx context.Context, b *botRun, lines []matNeed) []matQuote {
+	station := b.State.Data.IndFactoryID
+	if station == 0 {
+		station = b.StationID
+	}
 	out := make([]matQuote, 0, len(lines))
 	for _, n := range lines {
 		p, src, err := m.estimatePriceSourceFor(ctx, b, n.TypeID)
 		if err != nil || src != priceLive {
 			p = 0
 		}
-		out = append(out, matQuote{Need: n, Ask: p, Base: m.typeBasePrice(ctx, n.TypeID)})
+		q := matQuote{Need: n, Ask: p, Base: m.typeBasePrice(ctx, n.TypeID)}
+		if station != 0 {
+			q.Norm = m.usualPriceAt(ctx, station, n.TypeID)
+		}
+		out = append(out, q)
 	}
 	return out
 }
@@ -2878,6 +3232,11 @@ func (m *Mod) industryShipWhatItHas(ctx context.Context, b *botRun, why string) 
 func (m *Mod) industryMineFor(ctx context.Context, b *botRun, minable []matNeed, shortLines int) error {
 	st := b.State
 	d := &st.Data
+	// A mineral a strict search already found nowhere this pilot flies is not dug again (digRefused): the next refine pass buys it.
+	minable = m.withoutDigRefused(b.CharID, minable)
+	if len(minable) == 0 {
+		return m.industryShipWhatItHas(ctx, b, "no belt it will fly to yields what the bill still needs")
+	}
 	ids := make([]int64, len(minable))
 	for i, s := range minable {
 		ids[i] = s.TypeID
@@ -2887,6 +3246,7 @@ func (m *Mod) industryMineFor(ctx context.Context, b *botRun, minable []matNeed,
 	ores, head := m.oresYieldingMineralsHead(ctx, ids, rulesForBot(b), m.canMineMercoxit(ctx, b))
 	d.IndOreWanted = ores[:head]
 	d.IndMiningTrips++
+	d.IndBuyPasses = 0
 	after := "the usual hierarchy"
 	if len(d.IndOreWanted) > 0 {
 		after = d.IndOreWanted[0]
@@ -2900,14 +3260,33 @@ func (m *Mod) industryMineFor(ctx context.Context, b *botRun, minable []matNeed,
 	if err := m.miningPlan(ctx, b); err != nil {
 		// A trip the world refused (no belt this hull survives, no fit a seller stocks, no money) never left the hangar: un-charge the counter
 		// and retry later. No mining fit at all will not change by the next pass, so ship what the hangar covers or let the project go.
-		if errors.Is(err, errNoFitGenerated) {
+		// No mining fit, a hull every reachable belt would kill, no route: digging is off for now, not the project. Buy those lines for a
+		// while (digBlockedTTL) instead of retrying the same dead trip until the stall clock abandons the project. A wallet refusal keeps
+		// the old retry below: the pilot goes and earns (broke.go), and buying the metal would need the same money.
+		if errors.Is(err, errNoFitGenerated) || (refusalIsPassOver(err) && !errors.Is(err, errCannotAfford)) {
 			d.IndMiningTrips--
-			return m.industryShipWhatItHas(ctx, b, "no mining fit it can fly or buy from here")
+			noteDigBlocked(b.CharID, ids, clock.Unix(), digBlockedTTL)
+			d.IndOreWanted = nil
+			st.Activity = ActIndustry
+			st.Phase = string(TaskIndRefine)
+			st.Data.LegEndsAt = clock.Unix() + m.stationDwell(b)
+			m.logBot(b.CharID, logInfo, "industry",
+				"the mining trip would not start (%v) — buying those lines for the next %dm instead of digging", err, digBlockedTTL/60)
+			return saveState(ctx, m.db, st)
 		}
-		// None of the rock the bill needs is anywhere it will fly; more trips would fetch the same nothing.
+		// None of the rock the bill needs is anywhere it will fly; more trips would fetch the same nothing. The strict search's ore list is
+		// every ore yielding any of these minerals, so none of them can be dug: remember that and go back to the bill, which buys them while
+		// the batch still clears (industryRefine's must-buy lines) instead of abandoning the project here.
 		if errors.Is(err, errNoBeltForOre) {
 			d.IndMiningTrips--
-			return m.industryShipWhatItHas(ctx, b, "no belt it will fly to yields "+after)
+			noteDigRefused(b.CharID, ids, clock.Unix())
+			d.IndOreWanted = nil
+			st.Activity = ActIndustry
+			st.Phase = string(TaskIndRefine)
+			st.Data.LegEndsAt = clock.Unix() + m.stationDwell(b)
+			m.logBot(b.CharID, logInfo, "industry",
+				"no belt it will fly to yields %s — it will buy those lines instead of digging them", after)
+			return saveState(ctx, m.db, st)
 		}
 		if refusalIsPassOver(err) {
 			d.IndMiningTrips--
@@ -2942,25 +3321,45 @@ func (m *Mod) industryFallBack(ctx context.Context, b *botRun, line *manufacture
 		// phase set when already docked, and from a seller stop it is the trip home.
 		return m.beginTravel(ctx, b, st.Data.IndFactorySysID, st.Data.IndFactoryID, string(TaskIndInstall))
 	}
+	// Lines a strict search already found nowhere are not a way to finish: digging for them again only loops back here.
+	minable = m.withoutDigRefused(b.CharID, minable)
 	if len(minable) > 0 && b.State.Data.IndMiningTrips < industryMaxMiningTripsHard {
 		m.logBot(b.CharID, logInfo, "industry",
 			"%s, and not a single run is covered — the belts are the only way this finishes", why)
 		return m.industryMineFor(ctx, b, minable, shortLines)
 	}
+	// Neither the market in reach nor the belts close the bill, but the project's supply bids are on its factory's counter: sellers
+	// come to those. Wait for them and look again, bounded by the stall clock (industryStallWhy), instead of dropping a project whose
+	// print is paid for and whose bids would fill a moment later. The bids' escrow is already paid, so a thin wallet waits too.
+	d := &b.State.Data
+	if n := m.openSupplyBidsAt(ctx, b.CharID, d.IndFactoryID); n > 0 && industryStallWhy(d, clock.Unix()) == "" {
+		st := b.State
+		st.Activity = ActIndustry
+		st.Phase = string(TaskIndRefine)
+		st.Data.LegEndsAt = clock.Unix() + industryBeltRetrySec
+		m.logBot(b.CharID, logInfo, "industry",
+			"%s — %d supply bid(s) stand at its factory, waiting %dm for sellers before it looks again", why, n, industryBeltRetrySec/60)
+		return saveState(ctx, m.db, st)
+	}
 	return m.industryAbandon(ctx, b, why)
 }
 
-// industryCanDig answers whether there is a belt this pilot can work that yields any of these lines: some ore it will fly to reprocesses
-// into one, and the ship has teeth (a toothless hull is refused every belt, threat.go). It is the cheap precondition that keeps miningPlan's
-// expensive belt walk from starting for nothing, not a belt search.
-func (m *Mod) industryCanDig(ctx context.Context, b *botRun, minable []matNeed, r travelRules) bool {
-	if m.shipHasNoTeeth(ctx, b.ShipID) {
-		return false
+// openSupplyBidsAt counts this pilot's open supply bids at a station (industrybids.go). 0 on a failed read.
+func (m *Mod) openSupplyBidsAt(ctx context.Context, charID, stationID int64) int {
+	if stationID == 0 {
+		return 0
 	}
-	return m.oreWithinReach(ctx, minable, r)
+	var n int
+	if err := m.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM rolebot_orders
+		 WHERE characterID = ? AND stationID = ? AND bid = 1 AND closedAt = 0 AND kind = ?`,
+		charID, stationID, tradeDealSupply).Scan(&n); err != nil {
+		return 0
+	}
+	return n
 }
 
-// oreWithinReach is the geography half of industryCanDig: does any ore this pilot would fly to reprocess into any of these lines? Sourcing
+// oreWithinReach is the map test of the dig decision: does any ore this pilot would fly to reprocess into any of these lines? Sourcing
 // asks the armed question (an unarmed hull is refused every belt, threat.go); pricing must not, because a pilot pays for minerals in time
 // whether or not it has a gun this minute (rearmToothless fits one).
 func (m *Mod) oreWithinReach(ctx context.Context, minable []matNeed, r travelRules) bool {
@@ -3001,7 +3400,8 @@ func (m *Mod) industryFeedableRuns(ctx context.Context, b *botRun, factoryID int
 			return want, nil, ""
 		}
 		perTrip := 0.0
-		if perM3, ok := m.mineralPerM3Reach(ctx, n.TypeID, reachOres); ok {
+		// A mineral a strict search lately found nowhere this pilot flies (digRefused) is a line it buys, so the gates charge it as cash.
+		if perM3, ok := m.mineralPerM3Reach(ctx, n.TypeID, reachOres); ok && !digRefusedNow(b.CharID, n.TypeID, clock.Unix()) {
 			perTrip = industryTripOreM3 * perM3 * industryRefineYieldGuess
 		}
 		reachable := float64(have) + float64(tripBudget)*perTrip
@@ -3219,9 +3619,12 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	// What earlier stops of this trip already put in the hold: the shortfall
 	// above reads the factory hangar only (sweep.go, IndSweepCovered).
 	buyList = minusCovered(buyList, d.IndSweepCovered)
+	// At the factory itself the goods stay in the hangar the line consumes from: no hold caps the buy and nothing is loaded (the
+	// crumb loop: a builder in a rookie hull bought one hold of Tritanium per trip at its own factory's counter).
+	atFactory := b.StationID == d.IndFactoryID
 	// Goods need a hold and a hull to fly home in before any buying. b.ShipID is what is boarded, not owned, so try an unboarded hull in
 	// this hangar first: failing after buyAtStation spent the ISK would return past saveState and lose IndSpentISK.
-	if b.ShipID == 0 {
+	if b.ShipID == 0 && !atFactory {
 		boarded, err := m.boardHullInHangar(ctx, b)
 		if err != nil {
 			return err
@@ -3258,6 +3661,8 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	}
 
 	bought, partial, stranded := 0, 0, 0
+	// Why a part load was part: the hold took all that fitted (holdBound) or the counter ran out (marketBound).
+	holdBound, marketBound := 0, 0
 	// The first thing this counter said no to, so a trip that buys nothing says why in its log line.
 	var firstRefusal error
 	noteRefusal := func(err error) {
@@ -3271,6 +3676,9 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	// The hold binds before the bill does: what will not fit stays here and is not bought.
 	room := m.shipHoldRoom(ctx, b)
 	fitUnits := func(typeID, want int64) int64 {
+		if atFactory {
+			return want
+		}
 		if v := m.typeVolume(ctx, typeID); v > 0 {
 			if fit := int64(room / v); fit < want {
 				return max(0, fit)
@@ -3279,8 +3687,13 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 		return want
 	}
 	takeRoom := func(typeID, units int64) {
-		room -= float64(units) * m.typeVolume(ctx, typeID)
+		if !atFactory {
+			room -= float64(units) * m.typeVolume(ctx, typeID)
+		}
 	}
+	// tally is what this stop adds to the trip's IndSweepCovered. Metal bought at the factory is left out: it stays in the factory
+	// hangar, which industryShortfall already reads, so counting it again would have later stops buy too little.
+	tally := map[int64]int64{}
 	// Rock first. It is the cheaper half of every line it answers, and buying the metal first would spend the wallet the rock was the
 	// affordable answer to. industryRefine's hangar sweep reprocesses it on arrival.
 	for _, sub := range oreBuys {
@@ -3296,8 +3709,15 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 		}
 		d.IndSpentISK += spent
 		covered[sub.MineralID] += oreCoverUnits(filled, sub.MetalPerOre)
+		tally[sub.MineralID] += oreCoverUnits(filled, sub.MetalPerOre) // rock is not metal until refined, wherever it lies
 		takeRoom(sub.OreTypeID, filled)
 		m.noteOreFlow(ctx, sub.OreTypeID, oreStageBought, filled, spent)
+		if atFactory {
+			bought++ // left in the factory hangar for industryRefine's sweep
+			m.logBot(b.CharID, logInfo, "industry",
+				"bought %d× %s for its %s line — %s", filled, sub.OreName, sub.MineralName, sub.Why)
+			continue
+		}
 		if err := m.moveHangarToCargo(ctx, b, sub.OreTypeID); err != nil {
 			m.logBot(b.CharID, logError, "industry",
 				"bought %s but could not load it (%v) — left in the hangar here",
@@ -3317,11 +3737,13 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	for _, s := range buyList {
 		// A short fill counts: what arrived shrinks the outstanding bill and industryShortfall re-reads the hangar next pass, so a part load
 		// is progress, and the difference is what noteMineralShortfall writes to the ledger.
-		need := s.Needed - covered[s.TypeID]
-		if need <= 0 {
+		want := s.Needed - covered[s.TypeID]
+		if want <= 0 {
 			continue // the rock already bought here covers this line
 		}
-		if need = fitUnits(s.TypeID, need); need <= 0 {
+		need := fitUnits(s.TypeID, want)
+		if need <= 0 {
+			holdBound++
 			continue // the hold is full: the rest waits for the next trip
 		}
 		_, filled, spent, err := m.buyAtStation(ctx, b.CharID, b.StationID, s.TypeID, need, "materials")
@@ -3336,6 +3758,19 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 		d.IndSpentISK += spent
 		covered[s.TypeID] += filled
 		takeRoom(s.TypeID, filled)
+		if hold, market := partLoadKind(want, need, filled); hold {
+			holdBound++
+		} else if market {
+			marketBound++
+		}
+		if atFactory {
+			bought++ // already where the line consumes it
+			if filled < s.Needed {
+				partial++
+			}
+			continue
+		}
+		tally[s.TypeID] += filled
 		if err := m.moveHangarToCargo(ctx, b, s.TypeID); err != nil {
 			// Paid for and safe in this station's hangar: a hold that will not take it is a reason to leave it behind, not to drop the rest of the
 			// list and the record of its cost. industryShortfall re-reads the hangar next pass.
@@ -3352,7 +3787,10 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	}
 	shortNote := ""
 	if partial > 0 {
-		shortNote = fmt.Sprintf(" (%d of them a part load)", partial)
+		shortNote = fmt.Sprintf(" (%d of them a part load: %d hold-bound, %d market-bound)", partial, holdBound, marketBound)
+		if holdBound > 0 {
+			shortNote += fmt.Sprintf(" (hold %.0f m³)", m.shipCargoCapacity(ctx, b))
+		}
 	}
 	if stranded > 0 {
 		shortNote += fmt.Sprintf(" (%d left in the hangar here)", stranded)
@@ -3376,7 +3814,7 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	if d.IndSweepCovered == nil {
 		d.IndSweepCovered = map[int64]int64{}
 	}
-	for t, n := range covered {
+	for t, n := range tally {
 		d.IndSweepCovered[t] += n
 	}
 	d.IndSweepStops++
@@ -3391,6 +3829,28 @@ func (m *Mod) industryBuyMats(ctx context.Context, b *botRun) error {
 	m.logBot(b.CharID, logInfo, "industry", "bought %d of %d outstanding mineral line(s) here%s (%.0f ISK into the project so far) — back to the factory",
 		bought, len(buyList), shortNote, d.IndSpentISK)
 	return m.beginTravel(ctx, b, d.IndFactorySysID, d.IndFactoryID, string(TaskIndRefine))
+}
+
+// industryHoldLimit is the hold a materials trip carries its goods in (bestSupplyStopHeld): room m³ free, the unit
+// volume of every wanted type, and the factory as the one counter whose goods need no hold.
+func (m *Mod) industryHoldLimit(ctx context.Context, b *botRun, want map[int64]int64, room float64) *holdLimit {
+	h := &holdLimit{RoomM3: room, Vol: make(map[int64]float64, len(want)), FreeStation: b.State.Data.IndFactoryID}
+	for t := range want {
+		h.Vol[t] = m.typeVolume(ctx, t)
+	}
+	return h
+}
+
+// partLoadKind says why a buy came up short of what the line wanted, pure: hold when the hold cut the ask (asked < want) and the
+// counter filled all that was asked, market when the counter filled less than was asked. Both false for a full fill.
+func partLoadKind(want, asked, filled int64) (hold, market bool) {
+	switch {
+	case filled < asked:
+		return false, true
+	case asked < want:
+		return true, false
+	}
+	return false, false
 }
 
 // minusCovered takes what earlier stops of a sweep already bought off a
@@ -3436,6 +3896,7 @@ func (m *Mod) industryNextSweepStop(ctx context.Context, b *botRun, bill []matNe
 	}
 	now := clock.Unix()
 	var next *supplyStop
+	hold := m.industryHoldLimit(ctx, b, want, room)
 	_, err := m.shopLadder(ctx, b, ids, true, m.homeRegionSet(ctx, b), defaultBand(b), "",
 		func(s marketScan) bool {
 			var live []marketStop
@@ -3444,7 +3905,7 @@ func (m *Mod) industryNextSweepStop(ctx context.Context, b *botRun, bill []matNe
 					live = append(live, st)
 				}
 			}
-			next = bestSupplyStopCapped(live, want, m.shopCaps(ctx, live, want, true), b.Tune)
+			next = bestSupplyStopHeld(live, want, m.shopCaps(ctx, live, want, true), hold, b.Tune)
 			if next != nil && (!supplyStopWorthFlying(next) || next.Jumps > cfg.MaxExtraJumps) {
 				next = nil
 			}

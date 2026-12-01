@@ -1,6 +1,7 @@
 package rolebots
 
 import (
+	"math"
 	"testing"
 
 	evedb "gurimoon/db"
@@ -43,7 +44,73 @@ func TestOreBidGated(t *testing.T) {
 	if !oreBidGated(crokite) {
 		t.Error("Crokite carries Zydrine and must be gated")
 	}
-	if oreBidGated(veldspar) || oreBidGated(kernite) || oreBidGated(pyroxeres) {
-		t.Error("low-tier rock must be left to the bid")
+	// Every rock that refines is judged by value now; the share decides how strict.
+	if !oreBidGated(veldspar) || !oreBidGated(kernite) || !oreBidGated(pyroxeres) {
+		t.Error("common rock must be behind the value gate too")
+	}
+	if oreBidGated(oreValue{PerUnit: map[int64]float64{}}) {
+		t.Error("rock that refines into nothing has nothing to gate")
+	}
+	if oreGateShare(crokite) != oreBidMinRefinedShare {
+		t.Error("scarce-mineral rock takes the strict share")
+	}
+	if oreGateShare(kernite) != oreBidMinRefinedShareCommon {
+		t.Error("common rock takes the common share")
+	}
+}
+
+func TestOreGateMineralPrice(t *testing.T) {
+	cases := []struct {
+		name            string
+		bid, norm, base float64
+		want            float64
+	}{
+		{"a live bid wins", 30, 25, 10, 30},
+		{"no bid: norm, capped at base", 0, 25, 10, 10},
+		{"no bid: norm under base", 0, 8, 10, 8},
+		{"no bid, no history: the stable floor", 0, 0, 10, 10 * askFloorFraction},
+		{"no base: norm", 0, 8, 0, 8},
+	}
+	for _, c := range cases {
+		if got := oreGateMineralPrice(c.bid, c.norm, c.base); got != c.want {
+			t.Errorf("%s: got %.4f want %.4f", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOreGateFloor(t *testing.T) {
+	kernite := map[int64]float64{34: 1, 36: 2, 37: 1}
+	prices := map[int64]float64{34: 2, 36: 50, 37: 200}
+	// (1x2 + 2x50 + 1x200) x 0.5 net x 0.7 share
+	if got, want := oreGateFloor(kernite, prices, 0.5, 0.7), 302*0.5*0.7; math.Abs(got-want) > 1e-9 {
+		t.Errorf("got %.4f want %.4f", got, want)
+	}
+	if got := oreGateFloor(kernite, map[int64]float64{}, 0.5, 0.7); got != 0 {
+		t.Errorf("unpriced metal must not gate, got %.4f", got)
+	}
+}
+
+func TestMineralAskCeiling(t *testing.T) {
+	if got := mineralAskCeiling(10); got != 10*mineralAskMaxOverBase {
+		t.Errorf("got %.4f", got)
+	}
+	if mineralAskCeiling(0) != 0 {
+		t.Error("an unknown base must not cap")
+	}
+	const trit = int64(34)
+	if got := overMineralCap(false, 0, trit, 30, 10); got != 25 {
+		t.Errorf("an over-cap refined ask must be cut to 2.5x base, got %.2f", got)
+	}
+	if overMineralCap(false, 0, trit, 25, 10) != 0 {
+		t.Error("an ask at the cap needs no cut")
+	}
+	if overMineralCap(true, 0, trit, 30, 10) != 0 {
+		t.Error("a bid is not an ask")
+	}
+	if overMineralCap(false, 5, trit, 30, 10) != 0 {
+		t.Error("a trader's merchandise (a cost basis) is not refined stock")
+	}
+	if overMineralCap(false, 0, 587, 30, 10) != 0 {
+		t.Error("a non-mineral is not capped")
 	}
 }
