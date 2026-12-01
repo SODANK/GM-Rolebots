@@ -2117,6 +2117,19 @@ func (m *Mod) sellOreStack(ctx context.Context, b *botRun, typeID int64) (int64,
 	if bestBid < price {
 		return 0, 0, nil
 	}
+	// The NPC bid gate (orebidgate.go): rock carrying scarce metal is not fed to an
+	// NPC bid paying well under what this pilot would net refining it here.
+	fair := m.oreBidFairFloor(ctx, b, typeID)
+	if fair > 0 {
+		cut := oreSellCut(bids, price, fair)
+		if cut <= 0 {
+			if _, rerr := m.refineInsteadOfBid(ctx, b, typeID, bestBid, fair); rerr != nil {
+				m.logBot(b.CharID, logError, "market", "refining gated ore: %v", rerr)
+			}
+			return 0, 0, nil
+		}
+		price = cut
+	}
 	out, err := evedb.PlaceSellOrder(ctx, m.db, b.CharID, b.StationID,
 		typeID, itemID, price, qty, -1 /*station*/, 1, 0 /*immediate*/, false)
 	if err != nil {
@@ -2125,6 +2138,13 @@ func (m *Mod) sellOreStack(ctx context.Context, b *botRun, typeID int64) (int64,
 	if out.ErrorMsg != "" {
 		m.logBot(b.CharID, logWarn, "market", "sell refused (%s) — stockpiling here", out.ErrorMsg)
 		return 0, 0, nil
+	}
+	// What the acceptable bids did not take is refined rather than left for a
+	// later pass to feed to the bid the gate just refused.
+	if fair > 0 && out.FilledQty < qty {
+		if _, rerr := m.refineInsteadOfBid(ctx, b, typeID, bestBid, fair); rerr != nil {
+			m.logBot(b.CharID, logError, "market", "refining gated ore remainder: %v", rerr)
+		}
 	}
 	// Split the fill by who took the other side: an NPC bid takes units out of the
 	// game, a player bid is a refiner (only MarketFill.IsNPCOrder shows which).
