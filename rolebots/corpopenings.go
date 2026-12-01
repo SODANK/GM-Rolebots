@@ -29,6 +29,7 @@ func (m *Mod) startOpeningSweep() {
 		}
 		goSafe("corp openings sweep", func() {
 			defer openingSweepBusy.Store(false)
+			defer loopSpan("rolebot-corp-openings")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			m.openingSweep(ctx)

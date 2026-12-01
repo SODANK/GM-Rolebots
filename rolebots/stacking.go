@@ -76,6 +76,7 @@ func (m *Mod) startStackSweep() {
 		}
 		goSafe("stack sweep", func() {
 			defer stackSweepRunning.Store(false)
+			defer loopSpan("rolebot-stack-sweep")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.sweepScatteredStacks(ctx)

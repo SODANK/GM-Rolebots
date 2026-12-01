@@ -154,17 +154,19 @@ func (m *Mod) startClash(ctx context.Context) {
 	esp.MCBotStatsHook = m.clashStatLines
 	evedb.SubscribeMindClash(m.onClashEvent)
 
-	m.tick.RegisterPeriodic("rolebots-clash-errands", clashErrandRefreshTicks, func(uint64) bool {
-		m.clashGo("errand refresh", &clashBusy, m.clashRefreshErrands)
+	m.registerPeriodic("rolebots-clash-errands", clashErrandRefreshTicks, func(uint64) bool {
+		m.clashGo("rolebots-clash-errands", "errand refresh", &clashBusy, m.clashRefreshErrands)
 		return true
 	})
-	m.tick.RegisterPeriodic("rolebots-clash-bets", clashBetTicks, func(uint64) bool {
-		m.clashGo("betting", &clashBetBusy, m.clashBetPass)
+	m.registerPeriodic("rolebots-clash-bets", clashBetTicks, func(uint64) bool {
+		m.clashGo("rolebots-clash-bets", "betting", &clashBetBusy, m.clashBetPass)
 		return true
 	})
 }
 
-func (m *Mod) clashGo(name string, busy *atomic.Bool, fn func(context.Context)) {
+// clashGo runs one clash loop's pass off the tick lane; label is the loop's
+// registerPeriodic label, for its timing (loopstats.go).
+func (m *Mod) clashGo(label, name string, busy *atomic.Bool, fn func(context.Context)) {
 	if !clashOn.Load() || !masterEnabled.Load() {
 		return
 	}
@@ -173,6 +175,7 @@ func (m *Mod) clashGo(name string, busy *atomic.Bool, fn func(context.Context)) 
 	}
 	goSafe("clash "+name, func() {
 		defer busy.Store(false)
+		defer loopSpan(label)()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		if !evedb.MCEnabled(ctx, m.db) {

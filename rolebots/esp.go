@@ -55,6 +55,8 @@ func (m *Mod) registerESP() {
 			{Label: "Activity Log", Path: "/rolebots/log", Page: "rolebot-log"},
 			// Stats crosses every page above, so it is a sidebar entry and not a sub-tab.
 			{Label: "Stats", Path: "/rolebots/stats", Page: "rolebot-stats"},
+			// What the module's periodic loops cost the server (esploops.go).
+			{Label: "Loop Health", Path: "/rolebots/loops", Page: "rolebot-loops"},
 		},
 	})
 
@@ -151,6 +153,7 @@ func (m *Mod) registerESP() {
 	esp.ModulePages["rolebots_industry.html"] = tmplIndustry
 	esp.ModulePages["rolebots_ore.html"] = tmplOre
 	esp.ModulePages["rolebots_stats.html"] = tmplStats
+	esp.ModulePages["rolebots_loops.html"] = tmplLoops
 	esp.ModulePages["rolebots_starbases.html"] = tmplStarbases + tmplTowerTable
 	esp.ModulePages["rolebots_chatter.html"] = tmplChatter
 	esp.ModulePages["rolebots_summit.html"] = tmplSummit
@@ -199,6 +202,7 @@ var espSections = map[string]espSection{
 	"rolebot-arms":      {Title: "Departments", Path: "/rolebots/corps/departments", Label: "the departments board", Nav: "rolebot-corps", Tab: "departments"},
 	"rolebot-log":       {Title: "Rolebot Activity Log", Path: "/rolebots/log", Label: "the activity log"},
 	"rolebot-stats":     {Title: "Rolebot Stats", Path: "/rolebots/stats", Label: "the stats board"},
+	"rolebot-loops":     {Title: "Loop Health", Path: "/rolebots/loops", Label: "the loop health page"},
 	// The three industry views share Nav rolebot-industry (espindustry_tabs.go) and differ by Tab.
 	"rolebot-industry": {Title: "Rolebot Industry", Path: "/rolebots/industry", Label: "the industry board", Nav: "rolebot-industry", Tab: "pipeline"},
 	"rolebot-ore":      {Title: "Ore Supply", Path: "/rolebots/ore", Label: "the ore board", Nav: "rolebot-industry", Tab: "ore"},
@@ -374,6 +378,8 @@ func (m *Mod) handleRolebotsSub(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/rolebots/gangs", http.StatusFound)
 	case "stats":
 		m.handleStats(w, r)
+	case "loops":
+		m.handleLoops(w, r)
 	case "minerals":
 		m.handleMineralSupply(w, r)
 	case "ore":

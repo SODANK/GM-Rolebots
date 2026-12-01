@@ -608,6 +608,7 @@ func (m *Mod) startStaffDeskSweep() {
 		}
 		goSafe("staff desk sweep", func() {
 			defer staffDeskBusy.Store(false)
+			defer loopSpan("rolebot-staff-desk")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.staffDeskPass(ctx)

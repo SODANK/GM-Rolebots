@@ -9,6 +9,7 @@ package rolebots
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,12 +26,23 @@ const (
 // startFleetOreStaleSweep registers the pass.
 func (m *Mod) startFleetOreStaleSweep() {
 	m.registerPeriodic("rolebot-fleet-ore-stale", fleetOreStaleSweepEveryTicks, func(uint64) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		m.sweepOrphanedFleetOre(ctx)
+		// Off the core's default lane: a DELETE waiting on a lock would hold up the
+		// server's own sweeps (ram jobs, couriers, skill queues) for its whole timeout.
+		if !fleetOreStaleBusy.CompareAndSwap(false, true) {
+			return true
+		}
+		goSafe("fleet ore stale sweep", func() {
+			defer fleetOreStaleBusy.Store(false)
+			defer loopSpan("rolebot-fleet-ore-stale")()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			m.sweepOrphanedFleetOre(ctx)
+		})
 		return true
 	})
 }
+
+var fleetOreStaleBusy atomic.Bool
 
 // sweepOrphanedFleetOre drops holds belonging to pilots the roster no longer
 // has. Reports how many rows went, for the log.

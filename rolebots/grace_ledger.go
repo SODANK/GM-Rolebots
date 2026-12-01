@@ -478,6 +478,7 @@ func (m *Mod) startGraceSweep() {
 		}
 		goSafe("grace decay", func() {
 			defer graceSweepBusy.Store(false)
+			defer loopSpan("rolebot-grace-decay")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.graceDecayPass(ctx)

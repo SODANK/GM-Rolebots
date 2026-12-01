@@ -311,6 +311,7 @@ func (m *Mod) startFleetMirror() {
 			}
 			go func() {
 				defer fleetMirrorBusy.Store(false)
+				defer loopSpan("rolebots-fleet-mirror")()
 				ctx, cancel := context.WithTimeout(context.Background(), fleetMirrorLaneTimeout)
 				defer cancel()
 				m.fleetMirrorPass(ctx)

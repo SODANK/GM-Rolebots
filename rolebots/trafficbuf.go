@@ -167,6 +167,7 @@ func (m *Mod) startTrafficWriter() {
 		}
 		goSafe("traffic flush", func() {
 			defer func() { <-trafficFlushBusy }()
+			defer loopSpan("rolebot-traffic-flush")()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			m.flushTraffic(ctx)

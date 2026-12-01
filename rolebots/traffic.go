@@ -525,6 +525,7 @@ func (m *Mod) startTradeSweeps() {
 		}
 		goSafe("hub sweep", func() {
 			defer func() { <-hubSweepBusy }()
+			defer loopSpan("rolebot-hub-sweep")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			m.hubSweep(ctx)

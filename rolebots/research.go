@@ -73,6 +73,7 @@ func (m *Mod) startResearch() {
 		}
 		go func() {
 			defer m.researchBusy.Store(false)
+			defer loopSpan("rolebots-research")()
 			defer func() {
 				if r := recover(); r != nil {
 					rlogf("rolebots: research lane panicked: %v\n%s", r, debug.Stack())

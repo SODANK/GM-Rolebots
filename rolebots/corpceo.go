@@ -912,6 +912,7 @@ func (m *Mod) startCEOSweep() {
 		}
 		goSafe("CEO think sweep", func() {
 			defer ceoSweepBusy.Store(false)
+			defer loopSpan("rolebot-ceo-think")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.ceoThinkPass(ctx)

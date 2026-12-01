@@ -331,6 +331,7 @@ func (m *Mod) startGangFormation() {
 		}
 		goSafe("gang-form sweep", func() {
 			defer gangFormBusy.Store(false)
+			defer loopSpan("rolebot-gang-form")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			m.gangFormPass(ctx)

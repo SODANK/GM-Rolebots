@@ -101,6 +101,7 @@ func (m *Mod) startBanterChatter() {
 		}
 		goSafe("chatter banter", func() {
 			defer banterBusy.Store(false)
+			defer loopSpan("rolebots-chatter-banter")()
 			ctx, cancel := context.WithTimeout(context.Background(), chatterLaneTimeout)
 			defer cancel()
 			m.banterPass(ctx)

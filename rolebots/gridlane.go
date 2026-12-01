@@ -53,6 +53,7 @@ func (m *Mod) startGridLane() {
 		}
 		go func() {
 			defer m.gridBusy.Store(false)
+			defer loopSpan("rolebots-grid")()
 			m.gridPass(context.Background())
 		}()
 		return true

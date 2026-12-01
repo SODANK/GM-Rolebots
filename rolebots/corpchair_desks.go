@@ -52,6 +52,7 @@ func (m *Mod) startHumanChairSweep() {
 		}
 		goSafe("human chair sweep", func() {
 			defer humanChairBusy.Store(false)
+			defer loopSpan("rolebot-human-chair")()
 			ctx, cancel := context.WithTimeout(context.Background(), chairPassTimeout)
 			defer cancel()
 			m.humanChairPass(ctx)

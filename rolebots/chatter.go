@@ -897,6 +897,7 @@ func (m *Mod) startChatter() {
 			}
 			goSafe("chatter pass", func() {
 				defer chatterBusy.Store(false)
+				defer loopSpan("rolebots-chatter")()
 				ctx, cancel := context.WithTimeout(context.Background(), chatterLaneTimeout)
 				defer cancel()
 				m.chatterPass(ctx)

@@ -35,6 +35,7 @@ func (m *Mod) startSkills() {
 		}
 		go func() {
 			defer m.skillBusy.Store(false)
+			defer loopSpan("rolebots-skills")()
 			defer func() {
 				if r := recover(); r != nil {
 					rlogf("rolebots: skill lane panicked: %v\n%s", r, debug.Stack())

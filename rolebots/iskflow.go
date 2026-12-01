@@ -298,6 +298,7 @@ func (m *Mod) startISKFlowSweep() {
 		}
 		goSafe("isk flow sweep", func() {
 			defer func() { <-iskFlowBusy }()
+			defer loopSpan("rolebot-iskflow")()
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			if err := m.iskFlowSweep(ctx); err != nil {

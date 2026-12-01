@@ -146,6 +146,7 @@ func (m *Mod) startHeartbeat() {
 		}
 		goSafe("heartbeat", func() {
 			defer func() { <-downtimeBeatBusy }()
+			defer loopSpan("rolebot-heartbeat")()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			m.writeHeartbeat(ctx)

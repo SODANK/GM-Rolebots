@@ -35,6 +35,7 @@ func (m *Mod) startFoundingDemand() {
 		}
 		goSafe("corp founding demand", func() {
 			defer foundDemandBusy.Store(false)
+			defer loopSpan("rolebot-corp-found-demand")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.foundingDemandPass(ctx)

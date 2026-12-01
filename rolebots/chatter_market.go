@@ -687,6 +687,7 @@ func (m *Mod) startMarketChatter() {
 		}
 		goSafe("chatter market look", func() {
 			defer marketLookBusy.Store(false)
+			defer loopSpan("rolebots-chatter-market")()
 			ctx, cancel := context.WithTimeout(context.Background(), chatterLaneTimeout)
 			defer cancel()
 			m.marketLookPass(ctx)

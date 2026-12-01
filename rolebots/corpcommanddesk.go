@@ -97,6 +97,7 @@ func (m *Mod) startCommandDesk() {
 			}
 			go func() {
 				defer commandDeskBusy.Store(false)
+				defer loopSpan("rolebots-order-desk")()
 				ctx, cancel := context.WithTimeout(context.Background(), commandDeskLaneTimeout)
 				defer cancel()
 				m.commandDeskPass(ctx)

@@ -440,6 +440,7 @@ func (m *Mod) startRaceSweep() {
 		}
 		goSafe("race index refresh", func() {
 			defer raceRefreshBusy.Store(false)
+			defer loopSpan("rolebot-race-index")()
 			m.refreshRaceKnowledge(context.Background())
 		})
 		return true

@@ -891,6 +891,7 @@ func (m *Mod) startPromotionSweep() {
 		}
 		goSafe("promotion pass", func() {
 			defer promoteBusy.Store(false)
+			defer loopSpan("rolebot-corp-promote")()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
 			summary, err := m.promotionPass(ctx)

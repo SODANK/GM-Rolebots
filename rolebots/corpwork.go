@@ -299,6 +299,7 @@ func (m *Mod) startCorpWageSweep() {
 		}
 		goSafe("corp wage sweep", func() {
 			defer corpWageSweepBusy.Store(false)
+			defer loopSpan("rolebot-corp-wages")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			if err := m.corpWageSweep(ctx); err != nil {

@@ -110,6 +110,7 @@ func (m *Mod) startStatsWriter() {
 		}
 		goSafe("stats flush", func() {
 			defer func() { <-statsFlushBusy }()
+			defer loopSpan("rolebot-stats-flush")()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			m.flushStats(ctx)

@@ -526,6 +526,7 @@ func (m *Mod) startMoraleSweep() {
 		}
 		goSafe("morale sweep", func() {
 			defer moraleBusy.Store(false)
+			defer loopSpan("rolebot-morale")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			if err := m.moralePass(ctx); err != nil {

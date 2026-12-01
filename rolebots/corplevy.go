@@ -74,6 +74,7 @@ func (m *Mod) startLevySweep() {
 		}
 		goSafe("corp levy sweep", func() {
 			defer levySweepBusy.Store(false)
+			defer loopSpan("rolebot-corp-levy")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			if err := m.levySweep(ctx); err != nil {

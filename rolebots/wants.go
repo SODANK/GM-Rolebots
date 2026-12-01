@@ -70,6 +70,7 @@ func (m *Mod) startCapabilitySweep() {
 		}
 		goSafe("capability census", func() {
 			defer capabilityBusy.Store(false)
+			defer loopSpan("rolebot-capability-sweep")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			if err := m.retakeCapabilityCensus(ctx); err != nil {

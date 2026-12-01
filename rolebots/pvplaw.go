@@ -272,6 +272,7 @@ func (m *Mod) startLawBounty() {
 		}
 		goSafe("law bounty sweep", func() {
 			defer lawBountyBusy.Store(false)
+			defer loopSpan("rolebot-law-bounty")()
 			m.lawBountySweep(context.Background())
 		})
 		return true

@@ -723,6 +723,7 @@ func (m *Mod) startConscription() {
 			}
 			go func() {
 				defer conscriptLaneBusy.Store(false)
+				defer loopSpan("rolebots-conscript")()
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 				defer cancel()
 				m.conscriptPass(ctx)

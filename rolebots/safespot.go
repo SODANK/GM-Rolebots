@@ -707,6 +707,7 @@ func (m *Mod) startSafeSweep() {
 			}
 			go func() {
 				defer safeSweepBusy.Store(false)
+				defer loopSpan("rolebots-safespots")()
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 				defer cancel()
 				m.sweepSafes(ctx)

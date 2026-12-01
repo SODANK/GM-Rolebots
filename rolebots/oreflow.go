@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	evedb "gurimoon/db"
@@ -178,16 +179,26 @@ func (m *Mod) noteOreFlowLots(ctx context.Context, stage string, lots map[int64]
 // nothing else would trim the table.
 func (m *Mod) startOreFlowSweep() {
 	m.registerPeriodic("rolebot-oreflow-sweep", oreFlowSweepEveryTicks, func(uint64) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := m.db.ExecContext(ctx,
-			`DELETE FROM rolebot_ore_flow WHERE day < ?`,
-			oreFlowDay(clock.Unix())-oreFlowKeepDays); err != nil {
-			rlogf("rolebots: ore flow sweep: %v", err)
+		// Off the core's default lane, which the server's own sweeps share.
+		if !oreFlowSweepBusy.CompareAndSwap(false, true) {
+			return true
 		}
+		goSafe("ore flow sweep", func() {
+			defer oreFlowSweepBusy.Store(false)
+			defer loopSpan("rolebot-oreflow-sweep")()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := m.db.ExecContext(ctx,
+				`DELETE FROM rolebot_ore_flow WHERE day < ?`,
+				oreFlowDay(clock.Unix())-oreFlowKeepDays); err != nil {
+				rlogf("rolebots: ore flow sweep: %v", err)
+			}
+		})
 		return true
 	})
 }
+
+var oreFlowSweepBusy atomic.Bool
 
 // oreFlowTotal is one stage's total over a window.
 type oreFlowTotal struct {

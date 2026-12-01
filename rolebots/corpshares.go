@@ -890,6 +890,7 @@ func (m *Mod) startShareDesk() {
 		}
 		goSafe("share desk", func() {
 			defer shareBusy.Store(false)
+			defer loopSpan("rolebot-share-desk")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			m.loadShareSettings(ctx)

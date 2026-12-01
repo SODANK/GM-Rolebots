@@ -228,6 +228,7 @@ func (m *Mod) startSummit() {
 			}
 			goSafe("summit pass", func() {
 				defer summitBusy.Store(false)
+				defer loopSpan("rolebots-summit")()
 				ctx, cancel := context.WithTimeout(context.Background(), summitLaneTimeout)
 				defer cancel()
 				if summitPassN.Add(1)%summitSweepPasses == 1 {

@@ -163,6 +163,7 @@ func (m *Mod) startStationHullSweep() {
 		}
 		go func() {
 			defer m.hullSweepBusy.Store(false)
+			defer loopSpan("rolebots-hullsweep")()
 			m.resettleStationHullShips(context.Background())
 		}()
 		return true

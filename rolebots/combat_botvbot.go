@@ -89,6 +89,7 @@ func (m *Mod) startBotPvP() {
 		}
 		goSafe("bot-pvp sweep", func() {
 			defer botPvPBusy.Store(false)
+			defer loopSpan("rolebot-botpvp")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			m.botPvPPass(ctx)

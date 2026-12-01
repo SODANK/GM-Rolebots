@@ -274,6 +274,7 @@ func (m *Mod) startCorpApplicationSweep() {
 		}
 		goSafe("corp-application sweep", func() {
 			defer corpApplySweepBusy.Store(false)
+			defer loopSpan("rolebot-corp-applications")()
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			if err := m.sweepCorpApplications(ctx); err != nil {

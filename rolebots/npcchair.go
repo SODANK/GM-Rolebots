@@ -434,6 +434,7 @@ func (m *Mod) startNPCChairSweep() {
 		}
 		goSafe("NPC chair sweep", func() {
 			defer npcChairBusy.Store(false)
+			defer loopSpan("rolebot-npc-chair")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.npcChairPass(ctx)

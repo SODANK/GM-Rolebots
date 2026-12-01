@@ -103,6 +103,7 @@ func (m *Mod) startPreloadLane() {
 		}
 		go func() {
 			defer m.preloadBusy.Store(false)
+			defer loopSpan("rolebots-preload")()
 			m.preloadPass()
 		}()
 		return true

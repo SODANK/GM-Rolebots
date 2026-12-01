@@ -794,12 +794,23 @@ func (m *Mod) startRelationsSweep() {
 		if last := relSnapshotAt(); last != 0 && clock.Unix()-last < int64(relRefreshSec()) {
 			return true
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), relBuildTimeout)
-		defer cancel()
-		m.refreshRelations(ctx)
+		// The build runs off the core's default lane: four small queries normally, but under
+		// lock contention it could hold the server's own sweeps for all of relBuildTimeout.
+		if !relSweepBusy.CompareAndSwap(false, true) {
+			return true
+		}
+		goSafe("relations sweep", func() {
+			defer relSweepBusy.Store(false)
+			defer loopSpan("rolebot-relations-sweep")()
+			ctx, cancel := context.WithTimeout(context.Background(), relBuildTimeout)
+			defer cancel()
+			m.refreshRelations(ctx)
+		})
 		return true
 	})
 }
+
+var relSweepBusy atomic.Bool
 
 // refreshRelations rebuilds and installs the snapshot. A failure is logged and keeps
 // the previous snapshot (see buildRelSnapshot).

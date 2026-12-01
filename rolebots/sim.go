@@ -99,6 +99,7 @@ func (m *Mod) startSim() {
 		}
 		go func() {
 			defer m.simBusy.Store(false)
+			defer loopSpan("rolebots-sim")()
 			m.simPass(context.Background())
 		}()
 		return true
@@ -1610,7 +1611,8 @@ func (m *Mod) shipAlignSec(ctx context.Context, shipID int64) float64 {
 	return alignSecForClass(hullClassByGroup[groupID])
 }
 
-// registerPeriodic is how every lane in the module registers its clock.
+// registerPeriodic is how every lane in the module registers its clock. The callback's
+// inline time is recorded for the Loop Health page (loopstats.go).
 func (m *Mod) registerPeriodic(label string, everyTicks uint64, fn func(uint64) bool) uint64 {
-	return m.tick.RegisterPeriodic(label, everyTicks, fn)
+	return m.tick.RegisterPeriodic(label, everyTicks, timedPeriodic(label, everyTicks, fn))
 }

@@ -22,6 +22,7 @@ func (m *Mod) startTrafficSettingsReload() {
 		}
 		go func() {
 			defer trafficSettingsBusy.Store(false)
+			defer loopSpan("rolebot-traffic-settings")()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			m.loadUndockSettings(ctx)

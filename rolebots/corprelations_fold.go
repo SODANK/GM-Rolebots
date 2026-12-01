@@ -231,6 +231,7 @@ func (m *Mod) startRelationsFold() {
 		}
 		goSafe("relations fold", func() {
 			defer relFoldBusy.Store(false)
+			defer loopSpan("rolebot-relations-fold")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.relFoldPass(ctx)

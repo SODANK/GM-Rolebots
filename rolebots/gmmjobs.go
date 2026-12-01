@@ -64,6 +64,7 @@ func (m *Mod) startGMMJobs(_ context.Context) {
 		}
 		goSafe("gmm jobs", func() {
 			defer gmmBotPassBusy.Store(false)
+			defer loopSpan("rolebot-gmm-jobs")()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			if err := m.gmmBotPass(ctx); err != nil {

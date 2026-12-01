@@ -527,6 +527,7 @@ func (m *Mod) startOrderSweep() {
 		}
 		goSafe("order sweep", func() {
 			defer func() { <-orderSweepBusy }()
+			defer loopSpan("rolebot-order-sweep")()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			m.orderSweep(ctx)

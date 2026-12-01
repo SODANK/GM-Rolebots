@@ -135,6 +135,7 @@ func (m *Mod) startSCCBots(ctx context.Context) {
 		}
 		goSafe("scc makers", func() {
 			defer sccMakerBusy.Store(false)
+			defer loopSpan("rolebot-scc-makers")()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			m.sccMakerPass(ctx)
