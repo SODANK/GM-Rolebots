@@ -2,12 +2,14 @@ package rolebots
 
 // The downtime ledger: the windows the server was down, so a clock that gives up on work after a
 // stretch of wall time (industryStalled) counts only the time the server ran. A heartbeat writes
-// the time once a minute; at boot the gap since the last beat becomes a window. See
-// docs/ROLEBOT_DESIGN.md#server-downtime.
+// the time once a minute; at boot the gap since the last beat becomes a window, kept in its own
+// table (rolebot_downtime). See docs/ROLEBOT_DESIGN.md#server-downtime.
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"sync/atomic"
@@ -19,7 +21,9 @@ import (
 const (
 	// settingClockAlive is the last heartbeat (unix seconds).
 	settingClockAlive = "rolebots.clock.alive"
-	// settingClockDowntime is the ledger, a JSON list of [from, to] unix pairs.
+	// settingClockDowntime is where the ledger used to live, a JSON list of {f, t} unix pairs. The
+	// setting's VARCHAR(255) held seven windows; the eighth write failed and every gap after it was
+	// forgotten at the next restart. Read once to seed rolebot_downtime, then emptied.
 	settingClockDowntime = "rolebots.clock.downtime"
 	// downtimeBeatTicks is the heartbeat period, one minute.
 	downtimeBeatTicks = 60
@@ -95,14 +99,12 @@ func downtimeAppend(wins []downWindow, from, to int64) []downWindow {
 // downtimeMinGapSec, and writes a fresh beat. Runs at boot before any pass reads a clock.
 func (m *Mod) recordBootDowntime(ctx context.Context) {
 	now := clock.Unix()
-	var wins []downWindow
-	if v, ok, err := evedb.GetServerSetting(ctx, m.db, settingClockDowntime); err != nil {
+	wins, err := loadDowntimeWindows(ctx, m.db)
+	if err != nil {
 		rlogf("rolebots: downtime ledger: read: %v", err)
-	} else if ok && v != "" {
-		if err := json.Unmarshal([]byte(v), &wins); err != nil {
-			rlogf("rolebots: downtime ledger: unreadable, starting over: %v", err)
-			wins = nil
-		}
+	}
+	if len(wins) == 0 && err == nil {
+		wins = m.importLegacyDowntime(ctx)
 	}
 	var alive int64
 	if v, ok, err := evedb.GetServerSetting(ctx, m.db, settingClockAlive); err != nil {
@@ -120,13 +122,73 @@ func (m *Mod) recordBootDowntime(ctx context.Context) {
 	downtimeWins.Store(&wins)
 	if gap > 0 {
 		rlogf("rolebots: server was down %s; project clocks skip it", time.Duration(gap)*time.Second)
-		if raw, err := json.Marshal(wins); err == nil {
-			if err := evedb.SetServerSetting(ctx, m.db, settingClockDowntime, string(raw)); err != nil {
-				rlogf("rolebots: downtime ledger: write: %v", err)
-			}
-		}
+	}
+	if err := saveDowntimeWindows(ctx, m.db, wins); err != nil {
+		rlogf("rolebots: downtime ledger: write: %v", err)
 	}
 	m.writeHeartbeat(ctx)
+}
+
+// loadDowntimeWindows reads the ledger table, oldest first.
+func loadDowntimeWindows(ctx context.Context, db *sql.DB) ([]downWindow, error) {
+	rows, err := db.QueryContext(ctx, `SELECT fromAt, toAt FROM rolebot_downtime ORDER BY fromAt`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var wins []downWindow
+	for rows.Next() {
+		var w downWindow
+		if err := rows.Scan(&w.From, &w.To); err != nil {
+			return nil, err
+		}
+		wins = append(wins, w)
+	}
+	return wins, rows.Err()
+}
+
+// saveDowntimeWindows makes the table hold exactly wins (already pruned by downtimeAppend): it
+// inserts what is new and drops what the prune let go.
+func saveDowntimeWindows(ctx context.Context, db *sql.DB, wins []downWindow) error {
+	for _, w := range wins {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO rolebot_downtime (fromAt, toAt) VALUES (?, ?)
+			 ON DUPLICATE KEY UPDATE toAt = VALUES(toAt)`, w.From, w.To); err != nil {
+			return fmt.Errorf("insert window %d-%d: %w", w.From, w.To, err)
+		}
+	}
+	if len(wins) == 0 {
+		_, err := db.ExecContext(ctx, `DELETE FROM rolebot_downtime`)
+		return err
+	}
+	_, err := db.ExecContext(ctx, `DELETE FROM rolebot_downtime WHERE fromAt < ?`, wins[0].From)
+	return err
+}
+
+// importLegacyDowntime reads the windows the old server-setting ledger still holds, so the move to
+// rolebot_downtime loses none, and empties the setting. The caller saves them into the table.
+func (m *Mod) importLegacyDowntime(ctx context.Context) []downWindow {
+	v, ok, err := evedb.GetServerSetting(ctx, m.db, settingClockDowntime)
+	if err != nil || !ok || v == "" {
+		return nil
+	}
+	wins, perr := parseLegacyDowntime(v)
+	if perr != nil {
+		rlogf("rolebots: downtime ledger: legacy setting unreadable, dropping it: %v", perr)
+	}
+	if err := evedb.SetServerSetting(ctx, m.db, settingClockDowntime, ""); err != nil {
+		rlogf("rolebots: downtime ledger: clearing legacy setting: %v", err)
+	}
+	return wins
+}
+
+// parseLegacyDowntime decodes the old setting's JSON. Pure.
+func parseLegacyDowntime(v string) ([]downWindow, error) {
+	var wins []downWindow
+	if err := json.Unmarshal([]byte(v), &wins); err != nil {
+		return nil, err
+	}
+	return wins, nil
 }
 
 func (m *Mod) writeHeartbeat(ctx context.Context) {

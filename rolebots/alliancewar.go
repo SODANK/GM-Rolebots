@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	evedb "gurimoon/db"
 	"gurimoon/modapi"
@@ -45,13 +46,13 @@ type allianceWarPayload struct {
 
 // allianceRequest is one rolebot_alliance_requests row.
 type allianceRequest struct {
-	ID, AllianceID       int64
-	FromCorp, PosterID   int64
-	Kind                 string
-	TargetID, SystemID   int64
-	Payload, Note        string
-	PostedAt, ExpiresAt  int64
-	Status, Result       string
+	ID, AllianceID      int64
+	FromCorp, PosterID  int64
+	Kind                string
+	TargetID, SystemID  int64
+	Payload, Note       string
+	PostedAt, ExpiresAt int64
+	Status, Result      string
 }
 
 // fileAllianceWarRequest is the allied CEO's war decision: one open request
@@ -135,29 +136,28 @@ type allianceWarRequest struct {
 
 // allianceWarVerdictIn is the executor's position.
 type allianceWarVerdictIn struct {
-	Requests     []allianceWarRequest
-	Chest        float64 // what the executor may commit (warChest)
-	Fee, Runway  float64 // the declaration fee and the weeks of bills set aside
-	Running      int     // alliance wars already declared
-	MaxWars      int     // the executor's charter cap
-	CoreMax      int     // CONCORD's cap on declarations per owner
-	MemberCorps  int
+	Requests    []allianceWarRequest
+	Chest       float64 // what the executor may commit (warChest)
+	Fee, Runway float64 // the declaration fee and the weeks of bills set aside
+	Running     int     // alliance wars already declared
+	MaxWars     int     // the executor's charter cap
+	ExtraSlots  int     // war slots the members add over MaxWars (warFundSlots)
+	CoreMax     int     // CONCORD's cap on declarations per owner
+	MemberCorps int
+	Pledged     map[int64]float64 // what open war funds have raised, per target (alliancewarfund.go)
 }
 
-// allianceWarVerdict picks at most one war to declare. A target's case is its strongest request, raised
-// by the share of the alliance asking and by the executor's own motive. It must clear WarAt, the alliance
-// must be under both caps, and fee plus runway must fit the executor's chest: it fronts the money and
-// tithes it back. Pure.
-func allianceWarVerdict(in allianceWarVerdictIn, ch Charter) (target int64, why string) {
-	if in.Running >= in.MaxWars {
-		return 0, fmt.Sprintf("the alliance already runs %d wars, the executor's limit", in.Running)
+// allianceWarVerdict picks at most one war. A target's case is its strongest request, raised by the share
+// of the alliance asking and by the executor's own motive. It must clear WarAt and the alliance must be
+// under both caps (the executor's MaxWars plus the members' ExtraSlots, and CONCORD's). shortfall is what
+// fee plus runway still lacks after the executor's chest and the target's war fund: 0 declares now, more
+// asks the members to raise it first (openWarFund). Pure.
+func allianceWarVerdict(in allianceWarVerdictIn, ch Charter) (target int64, why string, shortfall float64) {
+	if maxWars := in.MaxWars + in.ExtraSlots; in.Running >= maxWars {
+		return 0, fmt.Sprintf("the alliance already runs %d wars, its limit of %d", in.Running, maxWars), 0
 	}
 	if in.CoreMax > 0 && in.Running >= in.CoreMax {
-		return 0, fmt.Sprintf("CONCORD allows %d declarations and the alliance has %d", in.CoreMax, in.Running)
-	}
-	if in.Fee+in.Runway > in.Chest {
-		return 0, fmt.Sprintf("the executor's chest (%s) cannot front a fee of %s and %s of bills",
-			iskString(in.Chest), iskString(in.Fee), iskString(in.Runway))
+		return 0, fmt.Sprintf("CONCORD allows %d declarations and the alliance has %d", in.CoreMax, in.Running), 0
 	}
 	best, bestScore := -1, 0.0
 	for i, r := range in.Requests {
@@ -171,14 +171,15 @@ func allianceWarVerdict(in allianceWarVerdictIn, ch Charter) (target int64, why 
 		}
 	}
 	if best < 0 {
-		return 0, "no requests"
+		return 0, "no requests", 0
 	}
 	r := in.Requests[best]
 	if bestScore < ch.WarAt {
-		return 0, fmt.Sprintf("the case against %d scores %.1f, under the executor's %.1f", r.Target, bestScore, ch.WarAt)
+		return 0, fmt.Sprintf("the case against %d scores %.1f, under the executor's %.1f", r.Target, bestScore, ch.WarAt), 0
 	}
+	shortfall = warFundShortfall(in.Fee, in.Runway, in.Chest, in.Pledged[r.Target])
 	return r.Target, fmt.Sprintf("%d of %d members ask (%s, %.1f); the executor's own motive %.1f; case %.1f ≥ %.1f",
-		r.Backers, in.MemberCorps, r.Kind, r.Score, r.ExecMotive, bestScore, ch.WarAt)
+		r.Backers, in.MemberCorps, r.Kind, r.Score, r.ExecMotive, bestScore, ch.WarAt), shortfall
 }
 
 // allianceWeighWars is the executor's pass over the pending war requests:
@@ -191,6 +192,7 @@ func (m *Mod) allianceWeighWars(ctx context.Context, c *corpCEO, ch Charter, sea
 		return nil
 	}
 	m.allianceExpireRequests(ctx, seat.AllianceID)
+	m.settleWarFunds(ctx, c, seat)
 	reqs, err := m.allianceRequestsPending(ctx, seat.AllianceID, allianceReqWar)
 	if err != nil || len(reqs) == 0 {
 		return err
@@ -249,26 +251,47 @@ func (m *Mod) allianceWeighWars(ctx context.Context, c *corpCEO, ch Charter, sea
 	if n, err := evedb.CountActiveDeclaredWars(ctx, m.db, seat.AllianceID); err == nil {
 		running = n
 	}
-	target, why := allianceWarVerdict(allianceWarVerdictIn{
+	botMembers := 0
+	for _, f := range members {
+		if !f.HumanCEO {
+			botMembers++
+		}
+	}
+	pledged, funds := m.warFundsPledged(ctx, seat.AllianceID)
+	target, why, shortfall := allianceWarVerdict(allianceWarVerdictIn{
 		Requests: list, Chest: chest, Fee: fee, Runway: runway,
-		Running: int(running), MaxWars: ch.MaxWars, CoreMax: int(evedb.WarMaxDeclarations(ctx, m.db)),
-		MemberCorps: len(members),
+		Running: int(running), MaxWars: ch.MaxWars, ExtraSlots: warFundSlots(botMembers),
+		CoreMax: int(evedb.WarMaxDeclarations(ctx, m.db)), MemberCorps: len(members), Pledged: pledged,
 	}, ch)
-	if target == 0 {
+	hold := func(why string) error {
 		// Not now: the requests stand until their time runs out. Note the
 		// reason once a day so the book says why nothing happens.
 		if clock.Unix()-m.lastCEOActionAt(ctx, c.CorpID, "warhold") >= 86400 {
-			m.ceoLog(ctx, c, powerAlliance, "warhold", 0, 0, "holds the alliance's war requests — %s", why)
+			m.ceoLog(ctx, c, powerAlliance, "warhold", target, shortfall, "holds the alliance's war requests — %s", why)
 		}
 		return nil
 	}
-	return m.allianceDeclareWar(ctx, c, ch, seat, members, target, fee, runway, why)
+	if target == 0 {
+		return hold(why)
+	}
+	if shortfall > 0 {
+		// The executor's chest cannot carry it alone: the members raise the rest first.
+		if f := funds[target]; f != nil {
+			return hold(fmt.Sprintf("waits on the war fund against %s: %s raised, %s still short",
+				ownerNameOf(ctx, m.db, target), iskString(pledged[target]), iskString(shortfall)))
+		}
+		if len(funds) > 0 {
+			return hold("one war fund is already raising; the next waits for it")
+		}
+		return m.openWarFund(ctx, c, seat, members, target, fee+runway, shortfall, why)
+	}
+	return m.allianceDeclareWar(ctx, c, ch, seat, members, target, fee, runway, why, funds[target])
 }
 
 // allianceDeclareWar declares in the alliance's name, books the war under
 // the executor with the alliance as owner, and tithes the fee.
 func (m *Mod) allianceDeclareWar(ctx context.Context, c *corpCEO, ch Charter, seat *allianceSeat,
-	members []allianceMemberFacts, target int64, fee, runway float64, why string) error {
+	members []allianceMemberFacts, target int64, fee, runway float64, why string, fund *warFund) error {
 	hook := modapi.Corp().DeclareWar
 	if hook == nil {
 		return nil
@@ -290,11 +313,25 @@ func (m *Mod) allianceDeclareWar(ctx context.Context, c *corpCEO, ch Charter, se
 		return err
 	}
 	_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_ceo_wars SET ownerID = ? WHERE warID = ?`, seat.AllianceID, warID)
+	// A raised war: the fund pays the fee first and holds the rest for the bills, so the executor's own
+	// runway commitment is only what the fund does not hold.
+	tithed := fee
+	if fund != nil {
+		fund.Status, fund.WarID = warFundDeclared, warID
+		_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_alliance_warfund SET status = ?, warID = ? WHERE fundID = ?`,
+			warFundDeclared, warID, fund.ID)
+		tithed -= m.warFundDraw(ctx, fund, fee)
+		left := warFundBalance(m.warFundPaidIn(ctx, fund.ID), fund.Spent)
+		runway = math.Max(0, runway-left)
+		why += fmt.Sprintf("; the members' war fund carries %s", iskString(fund.Spent+left))
+	}
 	if err := m.openCommit(ctx, c.CorpID, "war", warID, runway); err != nil {
 		return err
 	}
 	m.corpBook(ctx, c.CorpID, lineAllianceWar, -fee, evedb.OwnerCONCORDBills, "alliance war fee on "+ownerNameOf(ctx, m.db, target))
-	m.allianceTithe(ctx, c, seat, members, fee, warID, "war fee on "+ownerNameOf(ctx, m.db, target))
+	if tithed >= 1 {
+		m.allianceTithe(ctx, c, seat, members, tithed, warID, "war fee on "+ownerNameOf(ctx, m.db, target))
+	}
 	m.refreshRelations(ctx)
 	m.ceoLog(ctx, c, powerAlliance, "declare", target, fee, "declared war in %s's name on %s — %s; %s set aside for %.0f weeks of bills",
 		seat.Name, ownerNameOf(ctx, m.db, target), why, iskString(runway), ch.WarRunwayWeeks)
@@ -320,7 +357,14 @@ func mustRequests(m *Mod, ctx context.Context, allianceID, target int64) []allia
 
 // allianceTithe shares a sum the executor fronted into ledger rows.
 func (m *Mod) allianceTithe(ctx context.Context, c *corpCEO, seat *allianceSeat, members []allianceMemberFacts, total float64, refID int64, reason string) {
-	shares := titheShares(members, c.CorpID, total)
+	// A human-run member has no think to pay from (payTithes is a bot CEO's duty): it is not billed.
+	var payers []allianceMemberFacts
+	for _, f := range members {
+		if !f.HumanCEO || f.CorpID == c.CorpID {
+			payers = append(payers, f)
+		}
+	}
+	shares := titheShares(payers, c.CorpID, total)
 	if err := m.titheIssue(ctx, seat.AllianceID, c.CorpID, shares, titheKindWar, refID, reason); err != nil {
 		rlogf("rolebots: alliance tithe: %v", err)
 		return
@@ -348,5 +392,12 @@ func (m *Mod) allianceWarBillPaid(ctx context.Context, c *corpCEO, warID int64, 
 		return
 	}
 	m.corpBook(ctx, c.CorpID, lineAllianceWar, -amount, evedb.OwnerCONCORDBills, "alliance war bill on "+ownerNameOf(ctx, m.db, target))
+	// The members' war fund pays first; only what it cannot cover is tithed.
+	if f := m.warFundForWar(ctx, warID); f != nil {
+		amount -= m.warFundDraw(ctx, f, amount)
+	}
+	if amount < 1 {
+		return
+	}
 	m.allianceTithe(ctx, c, seat, members, amount, warID, "weekly bill, war on "+ownerNameOf(ctx, m.db, target))
 }

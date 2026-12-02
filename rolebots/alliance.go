@@ -451,6 +451,10 @@ func (m *Mod) allianceExecutorDuties(ctx context.Context, c *corpCEO, ch Charter
 	if err := m.allianceAssignPrograms(ctx, c, ch, seat, members); err != nil {
 		return err
 	}
+	// Miners paired with builders (alliancesupply.go).
+	if err := m.allianceMatchSupply(ctx, c, ch, seat, members); err != nil {
+		return err
+	}
 	if err := m.alliancePlanSov(ctx, c, ch, seat, members); err != nil {
 		return err
 	}

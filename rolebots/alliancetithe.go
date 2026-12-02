@@ -172,6 +172,17 @@ func (m *Mod) payTithes(ctx context.Context, c *corpCEO, ch Charter, allianceID 
 			_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_alliance_ledger SET status = 'paid', paidAt = ?, reason = 'we hold the seat now' WHERE titheID = ?`, now, t.ID)
 			continue
 		}
+		if t.Kind == titheKindWarFund {
+			// A war fund share is a vote with money: a corporation friendly with the target declines it.
+			if no, why := m.warFundDeclines(ctx, c, ch, t.RefID); no {
+				_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_alliance_ledger SET status = ?, reason = LEFT(CONCAT(reason, ' — ', ?), 255) WHERE titheID = ?`,
+					titheStatusDeclined, why, t.ID)
+				m.ceoLog(ctx, c, powerAlliance, "decline", t.Executor, t.Amount, "declined its %s share — %s", t.Reason, why)
+				m.allianceBook(ctx, t.AllianceID, c.CorpID, "declined", t.Executor, t.Amount, "%s declined its %s share of the %s — %s",
+					ownerNameOf(ctx, m.db, c.CorpID), iskString(t.Amount), t.Reason, why)
+				continue
+			}
+		}
 		if m.canPay(ctx, c.CorpID, ch, t.Amount, 0) {
 			reason := evedb.JournalReason(fmt.Sprintf("Alliance tithe: %s", t.Reason))
 			if _, _, err := m.corpWithdraw(ctx, c.CorpID, t.Executor, t.Amount, reason); err != nil {
@@ -182,10 +193,15 @@ func (m *Mod) payTithes(ctx context.Context, c *corpCEO, ch Charter, allianceID 
 			m.corpBook(ctx, c.CorpID, lineTithe, -t.Amount, t.Executor, t.Reason)
 			m.corpBook(ctx, t.Executor, lineTithe, t.Amount, c.CorpID, t.Reason)
 			payee := "the executor"
-			if t.Kind == titheKindSovTower {
+			switch t.Kind {
+			case titheKindSovTower:
 				// The builder holds the money for the tower (alliancesovpledge.go).
 				payee = "the builder"
 				m.refreshSovPledgeCommit(ctx, t.Executor, t.RefID)
+			case titheKindWarFund:
+				// The executor holds it for the war (alliancewarfund.go).
+				payee = "the war fund held by"
+				m.refreshWarFundCommit(ctx, m.warFundByID(ctx, t.RefID))
 			}
 			m.ceoLog(ctx, c, powerAlliance, "tithe", t.Executor, t.Amount,
 				"paid %s to %s %s — %s", iskString(t.Amount), payee, ownerNameOf(ctx, m.db, t.Executor), t.Reason)

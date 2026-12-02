@@ -658,11 +658,17 @@ func (m *Mod) haulDeliver(ctx context.Context, b *botRun, l *haulLeg, finish fun
 		return m.haulSettle(ctx, b, l, note, finish)
 	case haulToYard:
 		// Another corporation's office: a consortium program's components
-		// change hands at the yard, which pays for them (corpconsortium.go).
+		// change hands at the yard, which pays for them (corpconsortium.go), or
+		// an alliance supply leg's materials at the builder's factory
+		// (alliancesupply.go).
 		if b.StationID != l.ToStationID {
 			return false, m.beginTravel(ctx, b, l.ToSystemID, l.ToStationID, string(TaskPosHaul))
 		}
-		delivered, err := m.consortiumDeliver(ctx, b, l)
+		deliver := m.consortiumDeliver
+		if l.Kind == haulKindSupply {
+			deliver = m.allianceSupplyDeliver
+		}
+		delivered, err := deliver(ctx, b, l)
 		if err != nil {
 			if delivered == 0 {
 				m.closeHaul(ctx, l, "stuck", err.Error())

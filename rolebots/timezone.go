@@ -735,6 +735,12 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 			out = append(out, u...)
 		}
 	}
+	// A restart forgets who was off since when (tzOff is memory). A pilot whose hours began while the
+	// server was down, or during the boot, comes straight back on without passing the back branch
+	// below, so its saved stamp is the only record of the time away: credit it here.
+	if boot {
+		m.tzBootResume(ctx, out, now)
+	}
 	if len(bench) == 0 && len(back) == 0 {
 		return out
 	}
@@ -782,6 +788,7 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 		popOnlineAt[b.CharID] = now
 	}
 	popMu.Unlock()
+	m.tzStampOff(ctx, bench, now, boot)
 
 	for _, b := range bench {
 		st := tzStateAt(b.CharID, tzSlotOf(b.CharID), day, minute, c)
@@ -801,8 +808,18 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 		}
 	}
 	for _, b := range back {
-		gone := now - offAt[b.CharID]
-		if tzResume(b, gone) {
+		// The in-memory stamp is re-stamped by every restart; the saved one (TzOffAt) is not.
+		var saved int64
+		if b.State != nil {
+			saved = b.State.Data.TzOffAt
+		}
+		gone := now - tzAwaySince(offAt[b.CharID], saved, now)
+		moved := tzResume(b, gone)
+		if b.State != nil && b.State.Data.TzOffAt != 0 {
+			b.State.Data.TzOffAt = 0
+			moved = true
+		}
+		if moved {
 			if err := saveState(ctx, m.db, b.State); err != nil {
 				rlogf("rolebots: timezones: saving char=%d after its time away: %v", b.CharID, err)
 			}
@@ -819,6 +836,87 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 			tzDur(st.LeftMin), tzDur(gone/60))
 	}
 	return out
+}
+
+// tzAwaySince is when a returning pilot went off: the earlier of the in-memory stamp (memAt, from
+// tzOff) and the saved one (savedAt, StateData.TzOffAt). A restart re-stamps memAt at boot, so the
+// saved stamp is the true one across it. A stamp that is unset or in the future is ignored; with
+// neither, the pilot was not away (now). Pure.
+func tzAwaySince(memAt, savedAt, now int64) int64 {
+	since := now
+	for _, at := range []int64{memAt, savedAt} {
+		if at > 0 && at < since {
+			since = at
+		}
+	}
+	return since
+}
+
+// tzOffStamp is the saved log-off stamp for a pilot being benched now. A pilot benched in a normal
+// pass was on until now, so whatever it held is stale. At boot every pilot outside its hours is
+// benched again, and one already off before the restart keeps the stamp it went off with. Pure.
+func tzOffStamp(saved, now int64, boot bool) int64 {
+	if boot && saved > 0 && saved <= now {
+		return saved
+	}
+	return now
+}
+
+// tzOffStampChunk is how many pilots one stamping UPDATE names.
+const tzOffStampChunk = 500
+
+// tzStampOff saves the log-off time of the pilots just benched (StateData.TzOffAt), so the time
+// away survives a restart. It writes the one key in place rather than the whole state: a boot
+// benches most of the roster at once, and a pilot leaving may still have a copy in another lane.
+// A copy this pass loaded is stamped too, so a later save from it keeps the key.
+func (m *Mod) tzStampOff(ctx context.Context, bench []*botRun, now int64, boot bool) {
+	if len(bench) == 0 {
+		return
+	}
+	ids := make([]any, 0, len(bench))
+	for _, b := range bench {
+		if b.State != nil {
+			b.State.Data.TzOffAt = tzOffStamp(b.State.Data.TzOffAt, now, boot)
+		}
+		ids = append(ids, b.CharID)
+	}
+	// At boot a saved stamp stands (tzOffStamp); the guard keeps it for pilots this pass did not load.
+	keep := ""
+	if boot {
+		keep = " AND JSON_VALUE(data, '$.tzOffAt') IS NULL"
+	}
+	for lo := 0; lo < len(ids); lo += tzOffStampChunk {
+		hi := min(lo+tzOffStampChunk, len(ids))
+		chunk := ids[lo:hi]
+		args := append([]any{now}, chunk...)
+		q := `UPDATE rolebot_state SET data = JSON_SET(data, '$.tzOffAt', ?)
+		       WHERE characterID IN (?` + strings.Repeat(",?", len(chunk)-1) + `) AND JSON_VALID(data)` + keep
+		if _, err := m.db.ExecContext(ctx, q, args...); err != nil {
+			rlogf("rolebots: timezones: saving log-off time for %d pilot(s): %v", len(chunk), err)
+		}
+	}
+}
+
+// tzBootResume credits the time away to pilots that came back on at boot without passing the
+// back branch of applyTimezones: off before the restart, inside their hours now. The boot load
+// carries state for the whole roster (tzBootGate). A pilot with no saved stamp was on when the
+// server stopped, and the downtime ledger covers that.
+func (m *Mod) tzBootResume(ctx context.Context, on []*botRun, now int64) {
+	for _, b := range on {
+		if b.State == nil || b.State.Data.TzOffAt <= 0 {
+			continue
+		}
+		gone := now - tzAwaySince(0, b.State.Data.TzOffAt, now)
+		tzResume(b, gone)
+		b.State.Data.TzOffAt = 0
+		if err := saveState(ctx, m.db, b.State); err != nil {
+			rlogf("rolebots: timezones: saving char=%d after its time away: %v", b.CharID, err)
+			continue
+		}
+		if gone > 0 {
+			m.logBot(b.CharID, logInfo, "presence", "logged in for its hours at boot (away %s)", tzDur(gone/60))
+		}
+	}
 }
 
 // tzBootGate logs off everyone outside their hours before the boot presence

@@ -293,6 +293,8 @@ func incidentSentence(kind, side, other, system string) string {
 		return "the war with " + other + " ended"
 	case incEnvoyKill:
 		return other + " killed our envoy on the road" + where
+	case incMateHarm:
+		return other + " struck a corporation of our alliance" + where
 	case incContest:
 		return "raced " + other + " for a deadspace site" + where
 	case incPact:

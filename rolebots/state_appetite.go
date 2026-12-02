@@ -29,6 +29,13 @@ type StickyState struct {
 	// retry. Carried by idleData because it is about the pilot's visit, not one trip.
 	HomeShoppedAt int64 `json:"homeShoppedAt,omitempty"`
 
+	// TzOffAt is when the pilot logged off for its hours (unix), 0 while it is on. The timezone gate
+	// keeps the same stamp in memory (tzOff), which a restart wipes and re-stamps at boot, so a pilot
+	// off since yesterday came back "away 40m" and the industry stall clock read the rest as hours
+	// without progress. tzResume credits the time away from the earlier of the two (timezone.go
+	// tzAwaySince). Carried by idleData: nothing the pilot does while off may drop it.
+	TzOffAt int64 `json:"tzOffAt,omitempty"`
+
 	// GangUnfitUntil excuses this pilot from gang claims (unix) after it turned up for a seat
 	// without the gear (gangSeatReady). The gang gate skips it until the memo lapses. Carried by
 	// idleData, or the excuse loops forever.

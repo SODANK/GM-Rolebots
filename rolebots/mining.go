@@ -266,6 +266,14 @@ func (m *Mod) resolveMiningDisposal(ctx context.Context, b *botRun) bool {
 			"selling this trip's ore toward its corporation's buyback — the corporation is building from it")
 		return false
 	}
+	// A pilot of a corporation that builds nothing feeds its alliance's builders instead: an
+	// alliance-mate's ore bid in reach takes the load (loyalSell weighs it at allianceLoyalShare).
+	if mate := m.allianceWantsMemberOre(ctx, b); mate != 0 {
+		d.MineDisposal = "sell"
+		m.logBot(b.CharID, logInfo, "mining",
+			"selling this trip's ore toward %s's buyback — an alliance-mate is building from it", corpNameOf(ctx, m.db, mate))
+		return false
+	}
 	// Otherwise the load goes where it is worth most to this pilot: its own refinery when
 	// its yield beats what the rock fetches, else the ore market.
 	worth, yield, why := m.miningRefineWorth(ctx, b, refineWorthEdge)

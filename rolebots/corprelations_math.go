@@ -38,7 +38,20 @@ const (
 	incPeace      = "peace"      // peace between us (mutual)
 	incPactBreak  = "pactbreak"  // they broke a pact with us
 	incFeud       = "feud"       // one of ours holds a personal feud with one of theirs (grace_ledger.go)
+	incMateHarm   = "mateharm"   // they hurt a corporation of our alliance (noteMateHarm)
 )
+
+// relMateShare is the share of a victim's hostile weight its alliance-mates take on their own
+// ledgers (incMateHarm); the mate's AllianceLoyalty weighs it again at fold.
+const relMateShare = 0.5
+
+// relMateHarmKinds are the hostile acts an alliance-mate takes as its own grievance: violence
+// and the loss of a tower. Shots that missed, crowding, bounties and wars are left to the
+// victim (a war on the alliance already reaches every member through relDiffWars).
+var relMateHarmKinds = map[string]bool{
+	incKill: true, incGank: true, incPod: true, incRobbery: true,
+	incSiege: true, incTowerKill: true, incEnvoyKill: true,
+}
 
 // Which side of an incident a ledger row records.
 const (
@@ -225,11 +238,28 @@ func relBaseWeight(kind, side string, isk float64, p relParams) float64 {
 	return w
 }
 
+// relBlocBlend is how far a fully loyal CEO's baseline moves onto its alliance's declared stance.
+const relBlocBlend = 0.6
+
+// relBlocBaseline pulls a baseline toward the standing the corporation's alliance declares about the
+// target (allianceRelStanding), by the CEO's AllianceLoyalty: the ledger decays toward the baseline,
+// so the members' own views drift toward the bloc's. Pure.
+func relBlocBaseline(baseline, bloc, loyalty float64) float64 {
+	if bloc == 0 {
+		return baseline
+	}
+	w := math.Max(0, math.Min(1, loyalty)) * relBlocBlend
+	return baseline + (bloc-baseline)*w
+}
+
 // relKindCharterMul is the charter weight a kind is multiplied by at fold.
 func relKindCharterMul(kind string, ch Charter) float64 {
 	switch kind {
 	case incKill, incGank, incPod, incAggress, incRobbery, incEnvoyKill:
 		return ch.GrievanceWeight
+	case incMateHarm:
+		// A mate's loss is ours as far as the CEO holds to the alliance.
+		return ch.GrievanceWeight * ch.AllianceLoyalty
 	case incCrowd, incContest:
 		return ch.CompeteWeight / 1.5 // 1.5 is the neutral CompeteWeight
 	}
@@ -249,8 +279,8 @@ func relImpulse(inc relIncident, ch Charter) float64 {
 // enough to break a standing pact: a hostile act of base weight at least
 // relPactBreakWeight on the VICTIM's ledger, or a war declaration.
 func relPactBreaks(inc relIncident) bool {
-	if inc.Side != relSideVictim {
-		return false
+	if inc.Side != relSideVictim || inc.Kind == incMateHarm {
+		return false // a mate's loss sours us, but our own word stands
 	}
 	if inc.Kind == incWarDec {
 		return true

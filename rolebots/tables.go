@@ -417,6 +417,14 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			PRIMARY KEY (systemID),
 			KEY idx_rbhub_score (score)
 		)`,
+		// The downtime ledger (downtime.go): one row per stretch the server was down, so project clocks count only the
+		// time it ran. Its own table, not a server setting: server_settings.value is VARCHAR(255) and the ledger outgrew
+		// it at its eighth window, after which every write failed under STRICT mode. Neither wipe touches it.
+		`CREATE TABLE IF NOT EXISTS rolebot_downtime (
+			fromAt BIGINT NOT NULL,
+			toAt   BIGINT NOT NULL,
+			PRIMARY KEY (fromAt)
+		)`,
 		// The economy epoch: one row, one seed (epoch.go) that the per-epoch stateless draws (fittaste.go) derive from.
 		// The economy wipe redraws it, the bot wipe does not, and nothing else writes it.
 		`CREATE TABLE IF NOT EXISTS rolebot_epoch (
@@ -1054,6 +1062,43 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			PRIMARY KEY (pledgeID),
 			KEY idx_rbasp_alliance (allianceID, status),
 			KEY idx_rbasp_builder (builderCorpID, status)
+		)`,
+		// The war fund (alliancewarfund.go): a war the executor's chest cannot front alone, raised among the
+		// members first (rolebot_alliance_ledger kind 'warfund', refID = fundID) and drawn down by the fee and
+		// the weekly bills once declared (spent).
+		`CREATE TABLE IF NOT EXISTS rolebot_alliance_warfund (
+			fundID         BIGINT NOT NULL AUTO_INCREMENT,
+			allianceID     BIGINT NOT NULL,
+			executorCorpID BIGINT NOT NULL,
+			targetID       BIGINT NOT NULL,
+			need           DOUBLE NOT NULL DEFAULT 0,
+			shortfall      DOUBLE NOT NULL DEFAULT 0,
+			spent          DOUBLE NOT NULL DEFAULT 0,
+			status         VARCHAR(8) NOT NULL DEFAULT 'open',
+			warID          BIGINT NOT NULL DEFAULT 0,
+			createdAt      BIGINT NOT NULL DEFAULT 0,
+			expiresAt      BIGINT NOT NULL DEFAULT 0,
+			closedAt       BIGINT NOT NULL DEFAULT 0,
+			note           VARCHAR(255) NOT NULL DEFAULT '',
+			PRIMARY KEY (fundID),
+			KEY idx_rbawf_alliance (allianceID, status),
+			KEY idx_rbawf_war (warID)
+		)`,
+		// The supply web (alliancesupply.go): one pact per supplying member, naming the builder whose factory
+		// its haulers feed and the share of value the builder pays on delivery.
+		`CREATE TABLE IF NOT EXISTS rolebot_alliance_supply (
+			supplierCorpID BIGINT NOT NULL,
+			allianceID     BIGINT NOT NULL,
+			buyerCorpID    BIGINT NOT NULL,
+			buyerStationID BIGINT NOT NULL DEFAULT 0,
+			priceFrac      DOUBLE NOT NULL DEFAULT 0,
+			status         VARCHAR(8) NOT NULL DEFAULT 'active',
+			misses         INT NOT NULL DEFAULT 0,
+			setAt          BIGINT NOT NULL DEFAULT 0,
+			reason         VARCHAR(255) NOT NULL DEFAULT '',
+			PRIMARY KEY (supplierCorpID),
+			KEY idx_rbasup_alliance (allianceID, status),
+			KEY idx_rbasup_buyer (buyerCorpID, status)
 		)`,
 		// Which alliances a bot CEO founded (alliancefound.go): the rows the founding cap counts; a dissolved alliance frees its slot.
 		`CREATE TABLE IF NOT EXISTS rolebot_founded_alliances (

@@ -13,6 +13,8 @@ package rolebots
 
 import (
 	"context"
+
+	evedb "gurimoon/db"
 )
 
 // ceoDiplomacy is the CEO doing its own diplomacy: the pass with no
@@ -68,6 +70,17 @@ func (m *Mod) diplomacyPass(ctx context.Context, c *corpCEO, ch Charter, b diplo
 		return err
 	}
 
+	// The alliance's declarations (alliancerel.go): each pulls this CEO's baseline toward the
+	// bloc's stance by its loyalty (relBlocBaseline).
+	blocRel := map[int64]int64{}
+	if selfFacts.AllianceID != 0 {
+		if rels, err := evedb.ListAllianceRelationships(ctx, m.db, selfFacts.AllianceID); err == nil {
+			for _, r := range rels {
+				blocRel[r.ToID] = r.Relationship
+			}
+		}
+	}
+
 	now := clock.Unix()
 	seen := map[int64]bool{}
 	for _, f := range targets {
@@ -88,6 +101,17 @@ func (m *Mod) diplomacyPass(ctx context.Context, c *corpCEO, ch Charter, b diplo
 			// The kin baseline: an alliance-mate is at least a friend for
 			// as long as the alliance stands.
 			baseline, reason = ch.FriendAt, "our alliance; "+reason
+		} else if !kin[f.CorpID] {
+			rel, ok := blocRel[f.CorpID]
+			if !ok && f.AllianceID != 0 {
+				rel, ok = blocRel[f.AllianceID]
+			}
+			if ok {
+				if v := allianceRelStanding(rel); v != 0 {
+					baseline = relBlocBaseline(baseline, v, ch.AllianceLoyalty)
+					reason = "our alliance names them " + evedb.AllianceRelationshipName(rel) + "; " + reason
+				}
+			}
 		}
 		s, has := rows[f.CorpID]
 		if !has {

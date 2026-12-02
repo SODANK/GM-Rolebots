@@ -306,3 +306,64 @@ func TestDigBlockedKeepsLongerRefusal(t *testing.T) {
 		t.Fatal("a short block cut a longer refusal short")
 	}
 }
+
+// The saved log-off stamp wins over the in-memory one a restart re-stamped; unset or future stamps are ignored.
+func TestTZAwaySinceTakesEarliestStamp(t *testing.T) {
+	const now = int64(2_000_000)
+	cases := []struct {
+		mem, saved, want int64
+	}{
+		{mem: now - 2400, saved: now - 20*3600, want: now - 20*3600}, // restart re-stamped memory at boot
+		{mem: now - 3600, saved: 0, want: now - 3600},                // no saved stamp: memory as before
+		{mem: 0, saved: now - 7200, want: now - 7200},                // boot resume: saved only
+		{mem: now - 3600, saved: now + 600, want: now - 3600},        // a future stamp is not believed
+		{mem: 0, saved: 0, want: now},                                // never away
+	}
+	for _, c := range cases {
+		if got := tzAwaySince(c.mem, c.saved, now); got != c.want {
+			t.Errorf("tzAwaySince(%d, %d) = %d, want %d", c.mem, c.saved, got, c.want)
+		}
+	}
+}
+
+// A normal bench stamps now; the boot re-bench keeps the stamp the pilot went off with.
+func TestTZOffStampKeepsPreRestartStampOnlyAtBoot(t *testing.T) {
+	const now = int64(2_000_000)
+	if got := tzOffStamp(now-50_000, now, true); got != now-50_000 {
+		t.Fatalf("boot re-bench dropped the pre-restart stamp: %d", got)
+	}
+	if got := tzOffStamp(0, now, true); got != now {
+		t.Fatalf("boot bench of a pilot that was on: %d, want now", got)
+	}
+	if got := tzOffStamp(now-50_000, now, false); got != now {
+		t.Fatalf("normal bench kept a stale stamp: %d, want now", got)
+	}
+}
+
+// The bug this guards: off for 20h, a restart 40m before its hours re-stamped the in-memory stamp, and the
+// login credited only 40m, so the stall clock abandoned the project at login.
+func TestTZResumeAcrossRestartKeepsProjectAlive(t *testing.T) {
+	const start = int64(1_000_000)
+	offAt := start + 3600      // worked an hour, then its hours ended
+	login := offAt + 20*3600   // back 20h later
+	bootStamp := login - 40*60 // a restart re-benched it 40m before login
+	b := &botRun{State: &SimState{Phase: string(TaskIndRefine), Data: StateData{
+		StickyState: StickyState{TzOffAt: offAt},
+		IndState:    IndState{IndTypeID: 621, IndStartedAt: start, IndProgressAt: offAt},
+	}}}
+	gone := login - tzAwaySince(bootStamp, b.State.Data.TzOffAt, login)
+	tzResume(b, gone)
+	if industryStalled(&b.State.Data, string(TaskIndRefine), login+60) {
+		t.Fatalf("project stalled at login after a restart: %s", industryStallWhy(&b.State.Data, login+60))
+	}
+}
+
+func TestParseLegacyDowntime(t *testing.T) {
+	wins, err := parseLegacyDowntime(`[{"f":100,"t":200},{"f":300,"t":450}]`)
+	if err != nil || len(wins) != 2 || wins[1] != (downWindow{From: 300, To: 450}) {
+		t.Fatalf("parseLegacyDowntime = %v, %v", wins, err)
+	}
+	if _, err := parseLegacyDowntime(`[{"f":1,`); err == nil {
+		t.Fatal("truncated legacy ledger parsed")
+	}
+}

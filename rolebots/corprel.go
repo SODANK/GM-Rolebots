@@ -521,6 +521,22 @@ func (m *Mod) relLoadWars(ctx context.Context, s *relSnapshot) error {
 	return nil
 }
 
+// relBindStance is how far an alliance's declaration binds a member corporation. A member with
+// no view of its own takes the alliance's. A mild view of its own (between StandingDisliked and
+// StandingLiked, exclusive) yields to the alliance: the bloc speaks for a member that has not
+// made up its mind. A strong view of its own (a pact, a grudge) stands. Pure.
+func relBindStance(own float64, hasOwn bool, bloc float64, hasBloc bool) (float64, bool) {
+	switch {
+	case !hasBloc:
+		return own, hasOwn
+	case !hasOwn:
+		return bloc, true
+	case own > StandingDisliked && own < StandingLiked:
+		return bloc, true
+	}
+	return own, true
+}
+
 // relResolveDeclarations turns owner-level declarations into corporation pairs.
 // Four lookups per pair in precedence order: corp about corp, corp about the other's
 // alliance, this corp's alliance about the other corp, alliance about alliance.
@@ -542,15 +558,9 @@ func relResolveDeclarations(s *relSnapshot, decl map[[2]int64]float64, mutual bo
 		return []int64{ownerID}
 	}
 
-	// resolve is the precedence ladder for one ordered corporation pair.
-	resolve := func(from, to int64) (float64, bool) {
-		fa, ta := s.ally[from], s.ally[to]
-		for _, k := range [][2]int64{
-			{from, to},
-			{from, ta},
-			{fa, to},
-			{fa, ta},
-		} {
+	// first is the first declaration found among keys, skipping empty and self keys.
+	first := func(keys ...[2]int64) (float64, bool) {
+		for _, k := range keys {
 			if k[0] == 0 || k[1] == 0 || k[0] == k[1] {
 				continue
 			}
@@ -559,6 +569,15 @@ func relResolveDeclarations(s *relSnapshot, decl map[[2]int64]float64, mutual bo
 			}
 		}
 		return 0, false
+	}
+	// resolve is the precedence ladder for one ordered corporation pair: the corporation's own
+	// view (about the corp, then its alliance) and its alliance's (the same two), bound by
+	// relBindStance.
+	resolve := func(from, to int64) (float64, bool) {
+		fa, ta := s.ally[from], s.ally[to]
+		own, hasOwn := first([2]int64{from, to}, [2]int64{from, ta})
+		bloc, hasBloc := first([2]int64{fa, to}, [2]int64{fa, ta})
+		return relBindStance(own, hasOwn, bloc, hasBloc)
 	}
 
 	// Candidate pairs: every corporation either side of every declaration.

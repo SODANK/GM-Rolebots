@@ -54,6 +54,9 @@ func (m *Mod) ceoBusiness(ctx context.Context, c *corpCEO, ch Charter) error {
 	if err := m.ceoMiningBuyback(ctx, c, ch); err != nil {
 		m.logBot(c.CharID, logError, "ceo", "mining buyback: %v", err)
 	}
+	// The alliance's builders before the market (alliancesupply.go): a supply leg's cargo is
+	// held back from the listing below.
+	m.allianceSupplyShip(ctx, c)
 	if err := m.ceoListCorpStock(ctx, c); err != nil {
 		return err
 	}
@@ -296,6 +299,17 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	// Stock on an open alliance supply leg waits for its hauler (alliancesupply.go).
+	if reserved := m.supplyReserved(ctx, c.CorpID); len(reserved) > 0 {
+		kept := lots[:0]
+		for _, l := range lots {
+			l.qty -= reserved[[2]int64{l.stationID, l.typeID}]
+			if l.qty > 0 {
+				kept = append(kept, l)
+			}
+		}
+		lots = kept
 	}
 	// The ore desk decides how much of each stack is kept for production
 	// (oredesk.go); a hold whose stack is gone is forgotten.

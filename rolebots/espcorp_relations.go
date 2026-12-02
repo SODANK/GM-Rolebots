@@ -340,7 +340,7 @@ func (m *Mod) ceoRelationsView(ctx context.Context, corpID int64, facts *CorpFac
 // relIncidentKinds is the filter list.
 func relIncidentKinds() []string {
 	return []string{incKill, incGank, incPod, incAggress, incRobbery, incBounty, incSiege, incTowerKill, incWarDec,
-		incWarRetract, incWarEnd, incCrowd, incContest, incEnvoyKill, incPact, incReparation, incPeace, incPactBreak}
+		incWarRetract, incWarEnd, incCrowd, incContest, incEnvoyKill, incMateHarm, incPact, incReparation, incPeace, incPactBreak}
 }
 
 // handleCorpRelationsPost is the card's two writes, dispatched from

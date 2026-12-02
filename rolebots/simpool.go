@@ -159,6 +159,10 @@ func (m *Mod) stepBot(ctx context.Context, b *botRun) {
 	if !m.refreshStaleRun(botCtx, b) {
 		return
 	}
+	// A pilot taking a turn is on, so a log-off stamp still on it is stale (it came back by a path
+	// that did not clear it); left, it would be read as the start of its next time away (timezone.go
+	// tzAwaySince). The turn's own save writes the clear.
+	b.State.Data.TzOffAt = 0
 	defer func() {
 		if r := recover(); r != nil {
 			m.logBot(b.CharID, logError, "sim",

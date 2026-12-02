@@ -458,44 +458,65 @@ func (m *Mod) buybackRows(ctx context.Context, corpID int64) []buybackRow {
 	return list
 }
 
-// corpBidStations is where the corporation is bidding for any of these types:
-// the stations a loyal miner prefers to sell at.
-func (m *Mod) corpBidStations(ctx context.Context, corpID int64, typeIDs []int64) map[int64]bool {
-	out := map[int64]bool{}
+// allianceLoyalShare is how much of a member's loyalty an alliance-mate's buyback earns: a miner
+// leans to its own corporation's bid, and half as far to a bid of another corporation of its alliance.
+const allianceLoyalShare = 0.5
+
+// corpBidStations is where the corporation, or a corporation of its alliance, is bidding for any of
+// these types: the stations a loyal miner prefers to sell at, each weighted by how loyal a sale there
+// is (1 for its own corporation's bid, allianceLoyalShare for an alliance-mate's).
+func (m *Mod) corpBidStations(ctx context.Context, corpID int64, typeIDs []int64) map[int64]float64 {
+	out := map[int64]float64{}
 	if corpID == 0 || len(typeIDs) == 0 {
 		return out
 	}
-	if !corpDeskRun(corpID) {
+	weight := map[int64]float64{}
+	if corpDeskRun(corpID) {
+		weight[corpID] = 1
+	}
+	for _, mate := range m.allianceMemberCorps(ctx, corpID) {
+		if corpDeskRun(mate) {
+			weight[mate] = allianceLoyalShare
+		}
+	}
+	if len(weight) == 0 {
 		return out
 	}
-	for _, t := range typeIDs {
-		ids, err := int64Column(ctx, m, `
-			SELECT r.stationID FROM rolebot_corp_orders r
-			  JOIN market_orders o ON o.orderID = r.orderID
-			 WHERE r.corporationID = ? AND r.bid = 1 AND r.typeID = ? AND o.orderState = 1 AND o.volRemaining > 0`,
-			corpID, t)
-		if err == nil {
-			for _, id := range ids {
-				out[id] = true
-			}
+	corps := make([]int64, 0, len(weight))
+	for id := range weight {
+		corps = append(corps, id)
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT DISTINCT r.corporationID, r.stationID FROM rolebot_corp_orders r
+		  JOIN market_orders o ON o.orderID = r.orderID
+		 WHERE r.corporationID IN (`+int64CSV(corps)+`) AND r.bid = 1 AND r.typeID IN (`+int64CSV(typeIDs)+`)
+		   AND o.orderState = 1 AND o.volRemaining > 0`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var corp, station int64
+		if rows.Scan(&corp, &station) == nil && weight[corp] > out[station] {
+			out[station] = weight[corp]
 		}
 	}
 	return out
 }
 
-// loyalSell is bestSell with the member's own corporation's bid valued up by
-// its obedience: a loyal member sells to its corporation at a small discount
-// against the open market, a mercenary only when the corporation pays best.
-func loyalSell(stops []marketStop, tn Tuning, corpStations map[int64]bool) *marketStop {
+// loyalSell is bestSell with the member's own corporation's bid, or an alliance-mate's, valued up by
+// its obedience times the station's loyalty weight (corpBidStations): a loyal member sells to its
+// corporation, then its alliance, at a small discount against the open market; a mercenary only
+// when they pay best.
+func loyalSell(stops []marketStop, tn Tuning, corpStations map[int64]float64) *marketStop {
 	if len(corpStations) == 0 {
 		return bestSell(stops, tn)
 	}
-	nudge := 1 + corpLoyalNudge*math.Max(0, tn.Obedience)
 	boosted := make([]marketStop, len(stops))
 	copy(boosted, stops)
 	for i := range boosted {
-		if corpStations[boosted[i].StationID] {
-			boosted[i].Price *= nudge
+		if w := corpStations[boosted[i].StationID]; w > 0 {
+			boosted[i].Price *= 1 + corpLoyalNudge*math.Max(0, tn.Obedience)*w
 		}
 	}
 	pick := bestSell(boosted, tn)
@@ -527,6 +548,55 @@ func (m *Mod) corpWantsMemberOre(ctx context.Context, corpID int64) bool {
 		  JOIN invGroups g ON g.groupID = t.groupID
 		 WHERE r.corporationID = ? AND r.bid = 1 AND g.categoryID = 25 AND o.orderState = 1`, corpID).Scan(&n)
 	return n > 0
+}
+
+// allianceWantsMemberOre is the alliance-mate whose ore buyback a miner of a corporation that builds
+// nothing (no industry desk) should feed: one bidding for ore within oreSellMaxJumps of the pilot.
+// 0 when none: the miner lists or refines as before.
+func (m *Mod) allianceWantsMemberOre(ctx context.Context, b *botRun) int64 {
+	facts, err := getAnyCorpFacts(ctx, m.db, b.CorpID)
+	if err != nil || facts.AllianceID == 0 || hasIndustryDesk(facts.Policy.Tags) {
+		return 0
+	}
+	mates := m.allianceMemberCorps(ctx, b.CorpID)
+	if len(mates) == 0 {
+		return 0
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT DISTINCT r.corporationID, s.solarSystemID FROM rolebot_corp_orders r
+		  JOIN market_orders o ON o.orderID = r.orderID
+		  JOIN staStations s ON s.stationID = r.stationID
+		  JOIN invTypes t ON t.typeID = r.typeID
+		  JOIN invGroups g ON g.groupID = t.groupID
+		 WHERE r.corporationID IN (`+int64CSV(mates)+`) AND r.bid = 1 AND g.categoryID = 25
+		   AND o.orderState = 1 AND o.volRemaining > 0
+		 ORDER BY r.corporationID`)
+	if err != nil {
+		return 0
+	}
+	type bidAt struct{ corp, sys int64 }
+	var bids []bidAt
+	for rows.Next() {
+		var x bidAt
+		if rows.Scan(&x.corp, &x.sys) == nil {
+			bids = append(bids, x)
+		}
+	}
+	rows.Close()
+	if len(bids) == 0 {
+		return 0
+	}
+	u, err := m.universe(ctx)
+	if err != nil || u == nil {
+		return 0
+	}
+	reach := bfsJumps(u, b.SystemID, oreSellMaxJumps)
+	for _, x := range bids {
+		if _, ok := reach[x.sys]; ok && corpDeskRun(x.corp) {
+			return x.corp
+		}
+	}
+	return 0
 }
 
 // ── the deputy's refinery chore ──────────────────────────────────────────────

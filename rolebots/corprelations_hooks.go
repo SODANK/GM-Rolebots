@@ -14,6 +14,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -106,7 +107,56 @@ func (m *Mod) noteCorpIncident(ctx context.Context, fromCorp, toCorp int64, kind
 		fromCorp, toCorp, kind, side, weight, isk, systemID, subjectID, dedupe, clock.Unix(),
 		truncate(detail, 255)); err != nil {
 		rlogf("rolebots: relations incident %s corp %d → %d: %v", kind, fromCorp, toCorp, err)
+		return
 	}
+	if side == relSideVictim && weight < 0 && relMateHarmKinds[kind] {
+		m.noteMateHarm(ctx, fromCorp, toCorp, kind, weight, isk, systemID, subjectID, dedupeKey, detail)
+	}
+}
+
+// noteMateHarm files the victim's loss on every alliance-mate's ledger as incMateHarm, at
+// relMateShare of its weight: the alliance remembers who hurt one of its own. A mate kin to the
+// aggressor files nothing (relKin); noteCorpIncident drops the unmanaged ones. The fan-out never
+// fires for incMateHarm itself.
+func (m *Mod) noteMateHarm(ctx context.Context, victimCorp, aggressorCorp int64, kind string,
+	weight, isk float64, systemID, subjectID int64, dedupeKey, detail string) {
+
+	mates := relMatesOf(loadRelSnapshot(), victimCorp)
+	if len(mates) == 0 {
+		return
+	}
+	key := ""
+	if dedupeKey != "" {
+		key = "m:" + dedupeKey
+	}
+	line := truncate(fmt.Sprintf("%s (%s): %s", corpNameOf(ctx, m.db, victimCorp), kind, detail), 255)
+	for _, mate := range mates {
+		if relKin(mate, aggressorCorp) {
+			continue
+		}
+		m.noteCorpIncident(ctx, mate, aggressorCorp, incMateHarm, relSideVictim,
+			weight*relMateShare, isk, systemID, subjectID, key, line)
+	}
+}
+
+// relMatesOf lists the other corporations of corpID's alliance in the snapshot, sorted; nil when
+// it is in none. Pure given the snapshot.
+func relMatesOf(s *relSnapshot, corpID int64) []int64 {
+	if s == nil {
+		return nil
+	}
+	aid := s.ally[corpID]
+	if aid == 0 {
+		return nil
+	}
+	var out []int64
+	for c, a := range s.ally {
+		if a == aid && c != corpID {
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // noteCorpIncidentBoth files the victim's row on victimCorp and the

@@ -24,7 +24,7 @@ func saleRules(r travelRules) travelRules {
 // count and returns the best buyer inside oreSellMaxJumps of them, or nil. It
 // only ever ADDS buyers: a stop the ladder already accepted never reaches it.
 func (m *Mod) sellWithinGates(ctx context.Context, b *botRun, look marketLook, scan marketScan,
-	corpBids map[int64]bool) *marketStop {
+	corpBids map[int64]float64) *marketStop {
 
 	if len(scan.Stops) == 0 {
 		return nil
@@ -38,7 +38,7 @@ func (m *Mod) sellWithinGates(ctx context.Context, b *botRun, look marketLook, s
 
 // pickWithinGates is the pure core of sellWithinGates: restate each stop's
 // distance as its gate cost and let loyalSell choose among those inside the cap.
-func pickWithinGates(stops []marketStop, gates map[int64]int, tn Tuning, corpBids map[int64]bool) *marketStop {
+func pickWithinGates(stops []marketStop, gates map[int64]int, tn Tuning, corpBids map[int64]float64) *marketStop {
 	near := make([]marketStop, 0, len(stops))
 	for _, s := range stops {
 		if j, ok := gates[s.SystemID]; ok && j <= oreSellMaxJumps {
