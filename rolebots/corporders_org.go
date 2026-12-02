@@ -128,7 +128,8 @@ func settingForms() []mgForm {
 				"for the hangars it owns.",
 			Write: writeHangarsForm, Parse: parseHangarsForm},
 		{Form: "oredrop", Icon: typeTile(17480), Title: "Fleet ore", Short: "where miners deliver",
-			Note:  "Where a mining fleet drops its ore: a corporation office, where each miner and hauler is paid for what was delivered, else each miner keeps its own.",
+			Note: "Where a mining fleet drops its ore. By default it all goes to the corporation hangar at the fleet-ore office " +
+				"(else headquarters) and each miner and hauler is paid for what was delivered. Choose no delivery to let each miner keep its own.",
 			Write: writeOreDropForm, Parse: parseOreDropForm},
 		{Form: "oredesk", Icon: uiTile("17_01"), Title: "Ore desk", Short: "keep it or sell it",
 			Note:  "How much of the corporation's ore is kept for production rather than sold.",
@@ -226,8 +227,20 @@ func parseBudgetForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComm
 // ── ore ─────────────────────────────────────────────────────────────────────
 
 func writeOreDropForm(p *mgPage, b *strings.Builder, _ corpArm) {
-	sel, _ := p.m.officeSelect(p.ctx, "station", p.corpID, p.cur("oredrop", "station", ""), "fleets keep their own ore")
-	b.WriteString(p.heldLine(cmdKindOreDrop) + p.open("oredrop") + `<font size=3>Fleet ore to: </font>` + sel +
+	def, st := "", p.m.chairOreStation(p.ctx, p.corpID)
+	if st != 0 {
+		def = strconv.FormatInt(st, 10)
+	}
+	sel, _ := p.m.officeSelect(p.ctx, "station", p.corpID, p.cur("oredrop", "station", def), "no delivery — each miner keeps its own ore")
+	now := p.heldLine(cmdKindOreDrop)
+	if now == "" {
+		if st != 0 {
+			now = p.pg.dim3("Now: fleet ore goes to the corporation hangar at "+esp.IGBText(p.m.stationLabel(p.ctx, st))+" (default)") + "<br>"
+		} else {
+			now = p.pg.dim3("Now: no corporation office to deliver to, so each miner keeps its own ore") + "<br>"
+		}
+	}
+	b.WriteString(now + p.open("oredrop") + `<font size=3>Fleet ore to: </font>` + sel +
 		holdField(p.cur("oredrop", "days", ""), "30") + `<br>` + p.submit("Preview drop-off"))
 }
 
@@ -243,7 +256,8 @@ func parseOreDropForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCom
 	}
 	cmd := corpCommand{Kind: cmdKindOreDrop, Payload: encodeCommandPayload(cmdOreDropPayload{StationID: st, HoldDays: d})}
 	return []corpCommand{cmd}, p.settingPreview("Fleet ore: <b>"+esp.IGBText(cmd.orgSummary(p.m, p.ctx))+"</b>.",
-		"A mining fleet's haulers deliver into the corporation hangar there; nothing, and each miner keeps its own rock."), ""
+		"A mining fleet's haulers deliver into the corporation hangar there and each member is paid for its share; "+
+			"no delivery, and each miner keeps its own rock until the hold runs out."), ""
 }
 
 func writeOreDeskForm(p *mgPage, b *strings.Builder, _ corpArm) {

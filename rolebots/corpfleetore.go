@@ -8,8 +8,10 @@ package rolebots
 // each member's share (miners and the hauler's cut) is credited as labour
 // (rolebot_corp_labour, corppayroll.go) at oreLabourFrac of refined value and the
 // weekly merit review turns it into pay, so cash moves only for what sold. A
-// non-member's share goes back to them. A human-chair corporation
-// (payrollManaged), one with no office, and ActIndMining keep the co-op hand-back.
+// non-member's share goes back to them. A human-chair corporation delivers the
+// same way by default and pays each share in cash (chairTakesOre); only its
+// order to keep ore with the miners, no office, or ActIndMining keep the co-op
+// hand-back.
 
 import (
 	"context"
@@ -91,22 +93,32 @@ func (m *Mod) corpOreRun(ctx context.Context, g *Gang) (corpID, stationID, offic
 	return corpID, stationID, officeID, true
 }
 
-// corpOreChairMinISK is what a human chair's wallet must hold above its reserve before its fleets
-// deliver to it: the miners are paid in cash as the load lands.
-const corpOreChairMinISK = 25e6
-
-// chairTakesOre reports whether a human chair's fleets deliver to the corporation: it has ordered a
-// drop-off, the order is in force, and there is money to pay for the ore.
+// chairTakesOre reports whether a human chair's fleets deliver to the corporation. By default they
+// do: the load goes to the corporation's fleet-ore office (else its headquarters office) and each
+// member is paid for its share as it lands, owed when the wallet runs short (corpowed.go). Only a
+// Fleet ore order in force that names no office keeps the co-op hand-back, each miner its own rock.
 func (m *Mod) chairTakesOre(ctx context.Context, corpID int64) bool {
 	if _, ok := humanChaired(corpID); !ok {
 		return false
 	}
-	c := m.humanHold(ctx, corpID, cmdKindOreDrop)
-	if c == nil {
-		return false
+	if c := m.humanHold(ctx, corpID, cmdKindOreDrop); c != nil {
+		if p, ok := c.oreDrop(); ok && p.StationID == 0 {
+			return false
+		}
 	}
-	p, ok := c.oreDrop()
-	return ok && p.StationID != 0 && m.chairFree(ctx, corpID) >= corpOreChairMinISK
+	return true
+}
+
+// chairOreStation is where a human chair's fleet ore lands right now, 0 when each miner keeps its own:
+// the order in force, else the default (corpDepositTarget).
+func (m *Mod) chairOreStation(ctx context.Context, corpID int64) int64 {
+	if c := m.humanHold(ctx, corpID, cmdKindOreDrop); c != nil {
+		if p, ok := c.oreDrop(); ok {
+			return p.StationID
+		}
+	}
+	_, st, _ := m.corpDepositTarget(ctx, corpID)
+	return st
 }
 
 // payOreLabour pays an ore drop's shares in cash: a human chair's corporation runs no payroll.

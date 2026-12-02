@@ -74,7 +74,7 @@ type cmdBudgetPayload struct {
 }
 
 type cmdOreDropPayload struct {
-	StationID int64 `json:"stationID"` // 0 = sell as usual
+	StationID int64 `json:"stationID"` // 0 = no delivery, each miner keeps its own
 	HoldDays  int   `json:"holdDays"`
 	Prev      int64 `json:"prev,omitempty"`
 	Saved     bool  `json:"saved,omitempty"`
@@ -232,7 +232,7 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 	case cmdKindOreDrop:
 		if p, ok := c.oreDrop(); ok {
 			if p.StationID == 0 {
-				return fmt.Sprintf("fleets sell their ore, held %d day(s)", p.HoldDays)
+				return fmt.Sprintf("no delivery, each miner keeps its own ore, held %d day(s)", p.HoldDays)
 			}
 			return fmt.Sprintf("fleet ore to %s, held %d day(s)", station(p.StationID), p.HoldDays)
 		}
