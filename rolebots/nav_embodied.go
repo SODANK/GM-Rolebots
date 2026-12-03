@@ -902,13 +902,7 @@ func (m *Mod) undockBoosterFX(eb *embodiedBot) {
 		marshal.PyString{Value: dogma.FXGUIDBoosterShort},
 		marshal.PyInt{Value: 0}, marshal.PyInt{Value: 1}, marshal.PyInt{Value: 0},
 	)
-	for _, mate := range eb.ss.GetBubbleConnectedPlayersExcept(eb.ent.ID) {
-		if mate.Conn == nil || !mate.KnowsBall(eb.ent.ID) {
-			continue
-		}
-		_ = mate.SendFXStamped(func(stamp uint32) error {
-			return destiny.SendActionListEvents(mate.Conn, m.nodeID, mate.AccountID, stamp,
-				nil, action)
-		})
-	}
+	// Queued: a bot's undock AddBalls is itself queued (rb:add), and a flash sent ahead of it named
+	// a ball the client did not hold yet and was dropped.
+	m.queueFXForBubble(eb.ss, eb.ent.ID, eb.ent.ID, 0, keyedAction{kind: "boost", action: action})
 }

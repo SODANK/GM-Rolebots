@@ -208,7 +208,7 @@ func (m *Mod) assessSightedGrid(ctx context.Context, eb *embodiedBot, l *combatL
 		if eb.ent != nil {
 			shipTypeID = eb.ent.Slim.TypeID
 		}
-		loaded, err := m.loadCombatLoadout(dbCtx, eb.charID, eb.shipID, shipTypeID)
+		loaded, err := m.loadCombatLoadoutEmbodied(dbCtx, eb.charID, eb.shipID, shipTypeID)
 		cancel()
 		if err != nil || loaded == nil {
 			return

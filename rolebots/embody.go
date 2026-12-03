@@ -378,6 +378,11 @@ type embodiedBot struct {
 	// last told; slimDirty marks a change still owed to one of them (slimrefresh.go). Under mu.
 	slimSent  slimIdentity
 	slimDirty bool
+
+	// hitNotedAt is when each pilot's hit last refreshed this bot's aggression (landDamage), so a
+	// volley refreshes it once rather than per round. Under mu; missile impacts land on their own
+	// goroutines.
+	hitNotedAt map[uint32]time.Time
 }
 
 var (
@@ -2019,6 +2024,40 @@ func (m *Mod) queueForBubble(ss *destiny.SolarSystem, sourceID, ballID uint32, a
 		}
 		// No flush here: the 5 Hz solar-system tick owns delivery, and a per-event flush in a per-recipient
 		// loop multiplies packets. The cost is at most 200 ms of latency.
+	}
+}
+
+// queueFXForBubble is queueForBubble for stamp-agnostic actions (OnSpecialFX, OnDamageStateChange):
+// what a player's ship puts on its bubble-mates' wire, from a bot. Each mate drains them on the
+// solar-system tick under its current stamp, so a volley from many bots costs one packet per
+// witness per tick instead of one synchronous write per bot per witness, and a newer action under
+// the same key (a stop after a start, a later damage state) replaces one not yet sent.
+//
+// A mate that does not hold ballID, or targetID when it is set, is skipped: an effect naming an
+// unknown ball is dropped by the client, and the registered effect catches a later witness up. A
+// mate whose AddBalls for either ball is still queued gets the action as a stamped entry instead,
+// so it rides the same flush right behind the add rather than ahead of it.
+func (m *Mod) queueFXForBubble(ss *destiny.SolarSystem, sourceID, ballID, targetID uint32, actions ...keyedAction) {
+	if ss == nil || len(actions) == 0 {
+		return
+	}
+	suffix := ":" + strconv.FormatUint(uint64(ballID), 10)
+	for _, mate := range ss.GetBubbleConnectedPlayersExcept(sourceID) {
+		if mate.Conn == nil || !mate.KnowsBall(ballID) {
+			continue
+		}
+		otherTarget := targetID != 0 && targetID != mate.ID && targetID != ballID
+		if otherTarget && !mate.KnowsBall(targetID) {
+			continue
+		}
+		behindAdd := mate.HasPendingAdd(ballID) || (otherTarget && mate.HasPendingAdd(targetID))
+		for _, ka := range actions {
+			if behindAdd {
+				mate.QueueAction(ka.kind+suffix, ballID, ka.action)
+			} else {
+				mate.QueueFXAction(ka.kind+suffix, ballID, ka.action)
+			}
+		}
 	}
 }
 

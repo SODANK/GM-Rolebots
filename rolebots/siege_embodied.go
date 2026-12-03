@@ -249,6 +249,7 @@ func (m *Mod) siegeFire(eb *embodiedBot, tower *destiny.Entity) {
 		for _, w := range old.weapons {
 			m.stopWeaponFire(eb, w)
 		}
+		m.settleCharges(old) // the fresh read must see the rounds this copy spent
 		siegeFXMu.Lock()
 	}
 	l, loading := fx.load, fx.loading
@@ -400,6 +401,7 @@ func (m *Mod) siegeFXStop(eb *embodiedBot) {
 	for _, w := range l.weapons {
 		m.stopWeaponFire(eb, w)
 	}
+	m.settleCharges(l)
 }
 
 // ── the batteries first ─────────────────────────────────────────────────────

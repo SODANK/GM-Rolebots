@@ -418,7 +418,7 @@ func (m *Mod) mineFX(eb *embodiedBot, miners []minerModule, targetID uint32, sta
 		targetRep = marshal.PyInt{Value: uint64(targetID)}
 	}
 
-	var actions []marshal.PyRep
+	var actions []keyedAction
 	for _, mod := range miners {
 		fxArgs := []marshal.PyRep{
 			marshal.PyInt{Value: uint64(eb.ent.Manager.EntityID)}, // entityID
@@ -438,22 +438,17 @@ func (m *Mod) mineFX(eb *embodiedBot, miners []minerModule, targetID uint32, sta
 				marshal.PyInt{Value: destiny.FXRepeatCount},
 			)
 		}
-		actions = append(actions, destiny.BuildSimpleAction("OnSpecialFX", fxArgs...))
+		actions = append(actions, keyedAction{
+			kind:   "mfx:" + strconv.FormatInt(mod.ItemID, 10),
+			action: destiny.BuildSimpleAction("OnSpecialFX", fxArgs...),
+		})
 	}
 	if len(actions) == 0 {
 		return
 	}
-	for _, mate := range eb.ss.GetBubbleConnectedPlayersExcept(eb.ent.ID) {
-		if mate.Conn == nil || !mate.KnowsBall(eb.ent.ID) {
-			continue
-		}
-		if err := mate.SendFXStamped(func(stamp uint32) error {
-			return destiny.SendActionListEvents(mate.Conn, m.nodeID, mate.AccountID, stamp,
-				nil, actions...)
-		}); err != nil {
-			rlogf("rolebots: mining FX to %s: %v", mate.Addr, err)
-		}
-	}
+	// Queued like a player's module FX; one key per laser, so a stop replaces a start still queued.
+	// The rock is a celestial every witness holds from SetState, so no target gate.
+	m.queueFXForBubble(eb.ss, eb.ent.ID, eb.ent.ID, 0, actions...)
 }
 
 // miningFXGUID resolves the beam the client draws: the dgmEffects row for

@@ -491,7 +491,7 @@ func (m *Mod) supportLoadoutIdle(eb *embodiedBot, l *combatLoadout) *combatLoado
 	}
 	dbCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	nl, err := m.loadCombatLoadout(dbCtx, eb.charID, eb.shipID, eb.ent.Slim.TypeID)
+	nl, err := m.loadCombatLoadoutEmbodied(dbCtx, eb.charID, eb.shipID, eb.ent.Slim.TypeID)
 	if err != nil {
 		return nil
 	}

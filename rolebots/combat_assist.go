@@ -237,6 +237,8 @@ func (m *Mod) assistPairs(eb *embodiedBot) []assistPair {
 	grid := gridIDs(eb)
 	seen := map[uint32]bool{}
 	var out []assistPair
+	var snap []*destiny.Entity
+	var snapByID map[uint32]*destiny.Entity
 	for _, vh := range victims {
 		if !grid[vh.victim.ID] {
 			continue
@@ -246,7 +248,15 @@ func (m *Mod) assistPairs(eb *embodiedBot) []assistPair {
 			continue
 		}
 		for _, h := range vh.hits {
-			id, ok := eb.attackerEntityID(h)
+			// One bubble snapshot for every victim's every hit (attackerIn), not one per hit.
+			if snap == nil {
+				snap = eb.ss.GetBubbleEntitiesExcept(eb.ent.ID)
+				snapByID = make(map[uint32]*destiny.Entity, len(snap))
+				for _, e := range snap {
+					snapByID[e.ID] = e
+				}
+			}
+			id, ok := attackerIn(h, snap, snapByID)
 			if !ok || id == 0 || id == eb.ent.ID || seen[id] {
 				continue
 			}

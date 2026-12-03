@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -125,6 +126,11 @@ type botWeapon struct {
 
 	nextFireAt time.Time
 	firingAt   uint32 // target the client currently has FX running against
+
+	// charge is the loaded ammunition as consumeCharge last read it, spent in memory and written
+	// back at most every chargePersistEvery and when the engagement ends (disengageAll). Nil until
+	// the first shot of an engagement and after the load runs out. Owned by the combat loop.
+	charge *chargeCache
 }
 
 // botEwarModule is one fitted electronic warfare module.
@@ -328,6 +334,30 @@ func (m *Mod) targetingSkillMult(ctx context.Context, charID, skillID, bonusAttr
 		return 1
 	}
 	return 1 + bonus/100*float64(lvl)
+}
+
+// jitterTick spreads a combat-loop sleep by ±20 %. Every guard on a grid ticks at the same period,
+// so a hostile appearing was answered by all of them inside the same second: the loadout reads,
+// the first aggression and the opening FX all landed together. Spread, they arrive over a second.
+func jitterTick(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
+}
+
+// embodiedLoadoutSlots caps how many projections read their combat loadout from the database at
+// once. Each read is twenty-odd queries; a pilot drawing a whole grid's guard at first contact
+// asked for all of them together. A bot waiting here starts its fight a moment later.
+var embodiedLoadoutSlots = make(chan struct{}, 6)
+
+// loadCombatLoadoutEmbodied is loadCombatLoadout for a projection on grid, behind
+// embodiedLoadoutSlots. The abstract tier and the planners call loadCombatLoadout directly.
+func (m *Mod) loadCombatLoadoutEmbodied(ctx context.Context, charID, shipID, shipTypeID int64) (*combatLoadout, error) {
+	select {
+	case embodiedLoadoutSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-embodiedLoadoutSlots }()
+	return m.loadCombatLoadout(ctx, charID, shipID, shipTypeID)
 }
 
 // loadCombatLoadout resolves everything on the hull the bot can fight with.
@@ -800,13 +830,27 @@ func (eb *embodiedBot) underAttack() []uint32 {
 	if eb.ent == nil {
 		return nil
 	}
+	if eb.ss == nil {
+		return nil
+	}
 	cutoff := time.Now().Unix() - combatAggroMemorySec
 	var out []uint32
+	// One bubble snapshot for every hit: this runs several times per combat tick per bot, and
+	// resolving each hit against a fresh copy of the grid made it grid size × hits each time.
+	var grid []*destiny.Entity
+	var byID map[uint32]*destiny.Entity
 	for _, h := range eb.ent.KillHitsSnapshot() {
 		if h.Time < cutoff {
 			continue
 		}
-		if id, ok := eb.attackerEntityID(h); ok {
+		if grid == nil {
+			grid = eb.ss.GetBubbleEntitiesExcept(eb.ent.ID)
+			byID = make(map[uint32]*destiny.Entity, len(grid))
+			for _, e := range grid {
+				byID[e.ID] = e
+			}
+		}
+		if id, ok := attackerIn(h, grid, byID); ok {
 			out = append(out, id)
 		}
 	}
@@ -818,10 +862,22 @@ func (eb *embodiedBot) attackerEntityID(h destiny.KillHit) (uint32, bool) {
 	if eb.ss == nil {
 		return 0, false
 	}
+	return attackerIn(h, eb.ss.GetBubbleEntitiesExcept(eb.ent.ID), nil)
+}
+
+// attackerIn is attackerEntityID against a grid snapshot already taken. byID, when not nil,
+// indexes grid by ball ID.
+func attackerIn(h destiny.KillHit, grid []*destiny.Entity, byID map[uint32]*destiny.Entity) (uint32, bool) {
 	// A hit from a ball names it (destiny.KillHit.EntityID): exact, even with three rats of one type on
 	// the grid. Gone or off this grid, it resolves to nothing; a lookalike must not stand in for it.
 	if h.EntityID != 0 {
-		for _, e := range eb.ss.GetBubbleEntitiesExcept(eb.ent.ID) {
+		if byID != nil {
+			if e, ok := byID[h.EntityID]; ok && !e.IsDestroyed() {
+				return e.ID, true
+			}
+			return 0, false
+		}
+		for _, e := range grid {
 			if e.ID == h.EntityID && !e.IsDestroyed() {
 				return e.ID, true
 			}
@@ -829,7 +885,7 @@ func (eb *embodiedBot) attackerEntityID(h destiny.KillHit) (uint32, bool) {
 		return 0, false
 	}
 	// Drone and mine hits name only an owner: match the ship back by type and pilot.
-	for _, e := range eb.ss.GetBubbleEntitiesExcept(eb.ent.ID) {
+	for _, e := range grid {
 		if e.Slim.TypeID == h.ShipTypeID && (h.IsNPC != e.IsPlayer) {
 			if h.CharID != 0 && e.Slim.CharID != h.CharID {
 				continue
@@ -1225,7 +1281,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 			// And past the grid: a corporation at war is in danger wherever
 			// its enemies are in the system, highsec included.
 			m.assessWarInSystem(ctx, eb, loadout)
-			if !embodySleep(ctx, combatGuardTick) {
+			if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 				return
 			}
 			continue
@@ -1238,7 +1294,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 			inWarp := eb.warping
 			eb.mu.Unlock()
 			if inWarp {
-				if !embodySleep(ctx, combatGuardTick) {
+				if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 					return
 				}
 				continue
@@ -1254,11 +1310,11 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 				if eb.ent != nil {
 					shipTypeID = eb.ent.Slim.TypeID
 				}
-				l, err := m.loadCombatLoadout(dbCtx, eb.charID, eb.shipID, shipTypeID)
+				l, err := m.loadCombatLoadoutEmbodied(dbCtx, eb.charID, eb.shipID, shipTypeID)
 				cancel()
 				if err != nil {
 					rlogf("rolebots: combat loadout %s: %v", eb.charName, err)
-					if !embodySleep(ctx, combatGuardTick) {
+					if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 						return
 					}
 					continue
@@ -1270,7 +1326,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 			if !loadout.armed() && electiveOnly(sighted) {
 				m.runRepCycles(eb, loadout)
 				m.assistHealApproach(eb, loadout)
-				if !embodySleep(ctx, combatGuardTick) {
+				if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 					return
 				}
 				continue
@@ -1293,7 +1349,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 							"staying out of it at %.0f%% hull, %.0f%% tank (%s)",
 							eb.hullFraction()*100, eb.tankFraction()*100, arm)
 					}
-					if !embodySleep(ctx, combatGuardTick) {
+					if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 						return
 					}
 					continue
@@ -1404,7 +1460,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 				// The escape rack, re-cycled every tick of the break-off, after fleeGrid (which decides the
 				// ship is leaving). A jam lapses on its own cycle and must be renewed.
 				m.runFlightEwar(eb, loadout, hostiles)
-				if !embodySleep(ctx, combatGuardTick) {
+				if !embodySleep(ctx, jitterTick(combatGuardTick)) {
 					return
 				}
 				continue
@@ -1451,7 +1507,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 		}
 		if target == 0 {
 			notes.sync(eb, lockedIDs(loadout, 0)...)
-			if !embodySleep(ctx, combatTick) {
+			if !embodySleep(ctx, jitterTick(combatTick)) {
 				return
 			}
 			continue
@@ -1495,7 +1551,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 		// A switched-away pilot hears otherlost here; the new one waits for the lock.
 		if wait := m.lockSeconds(loadout, tgt); time.Since(lockedAt).Seconds() < wait {
 			notes.sync(eb, lockedIDs(loadout, 0)...)
-			if !embodySleep(ctx, combatTick) {
+			if !embodySleep(ctx, jitterTick(combatTick)) {
 				return
 			}
 			continue
@@ -1516,7 +1572,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 		if eb.holdingFire() || eb.orderedTackleOnly() {
 			// Held fire holds the drones too.
 			m.dronesReturn(eb, grpCombatDrone)
-			if !embodySleep(ctx, combatTick) {
+			if !embodySleep(ctx, jitterTick(combatTick)) {
 				return
 			}
 			continue
@@ -1525,7 +1581,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 		// Terms: while a demand is live the guns stay cold (point on, a price in Local, the victim
 		// has a minute). A pirate that shot while it waited would be asking for money it can no longer take.
 		if eb.prey && m.piracyEngage(eb, loadout, tgt) {
-			if !embodySleep(ctx, combatTick) {
+			if !embodySleep(ctx, jitterTick(combatTick)) {
 				return
 			}
 			continue
@@ -1533,7 +1589,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 		// A checkpoint's toll is the same shape: point on, price in Local, guns cold whether or not
 		// it is paid (camp.go).
 		if eb.checkpoint && m.tollEngage(eb, loadout, tgt) {
-			if !embodySleep(ctx, combatTick) {
+			if !embodySleep(ctx, jitterTick(combatTick)) {
 				return
 			}
 			continue
@@ -1553,7 +1609,7 @@ func (m *Mod) embodyCombatLoop(ctx context.Context, eb *embodiedBot) {
 			eb.mu.Unlock()
 		}
 
-		if !embodySleep(ctx, combatTick) {
+		if !embodySleep(ctx, jitterTick(combatTick)) {
 			return
 		}
 	}
@@ -2141,6 +2197,25 @@ func gridClearSettles(engaged bool, npcKills int64, sightedHostiles int) bool {
 	return engaged && npcKills > 0 && sightedHostiles == 0
 }
 
+// hitNoteEvery is how often landDamage refreshes a bot's aggression against one pilot.
+const hitNoteEvery = time.Second
+
+// hitNoteDue reports whether a hit on targetID should refresh the bot's aggression now, and if so
+// records that it did.
+func (m *Mod) hitNoteDue(eb *embodiedBot, targetID uint32) bool {
+	now := time.Now()
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+	if last, ok := eb.hitNotedAt[targetID]; ok && now.Sub(last) < hitNoteEvery {
+		return false
+	}
+	if eb.hitNotedAt == nil {
+		eb.hitNotedAt = make(map[uint32]time.Time, 2)
+	}
+	eb.hitNotedAt[targetID] = now
+	return true
+}
+
 // landDamage is everything that follows a hit: the threat table, the HP sync,
 // the damage bar on every client watching, and the kill. Reports whether the
 // target died.
@@ -2175,8 +2250,11 @@ func (m *Mod) landDamage(eb *embodiedBot, target *destiny.Entity, applied float6
 	} else if target.IsPlayer {
 		target.RecordKillHit(eb.ent, weaponTypeID, applied, destroyed)
 		// The flag went up when the gun opened on the pilot (runWeaponCycles); this refreshes it, and covers a
-		// missile that was already in flight when the guns stood down.
-		m.notePilotAggression(eb, target)
+		// missile that was already in flight when the guns stood down. Once a second per pilot is enough
+		// for that: the timers it refreshes run in minutes, and each call walks the crime ladder.
+		if m.hitNoteDue(eb, target.ID) {
+			m.notePilotAggression(eb, target)
+		}
 	}
 
 	m.broadcastDamageState(eb, target)
@@ -2230,9 +2308,11 @@ func (m *Mod) landDamage(eb *embodiedBot, target *destiny.Entity, applied float6
 	return true
 }
 
-// broadcastDamageState pushes a target's new health to everyone on grid.
+// broadcastDamageState pushes a target's new health to everyone on grid. Queued per witness under
+// the same "dmg:<ball>" key the core's NPC and player paths use: the state is absolute, so the
+// last one per tick wins, and a volley costs one action per witness per tick, not a packet per hit.
 func (m *Mod) broadcastDamageState(eb *embodiedBot, target *destiny.Entity) {
-	if eb.ss == nil {
+	if eb.ss == nil || eb.ent == nil || target == nil {
 		return
 	}
 	ds := target.DamageStateFrac()
@@ -2240,48 +2320,111 @@ func (m *Mod) broadcastDamageState(eb *embodiedBot, target *destiny.Entity) {
 		marshal.PyInt{Value: uint64(target.ID)},
 		destiny.EncodeDamageState(ds),
 	)
-	for _, mate := range eb.ss.GetBubbleConnectedPlayersExcept(eb.ent.ID) {
-		if mate.Conn == nil || !mate.KnowsBall(target.ID) {
-			continue
-		}
-		_ = mate.SendFXStamped(func(stamp uint32) error {
-			return destiny.SendActionListEvents(mate.Conn, m.nodeID, mate.AccountID, stamp, nil, action)
-		})
-	}
+	m.queueFXForBubble(eb.ss, eb.ent.ID, target.ID, 0, keyedAction{kind: "dmg", action: action})
+}
+
+// chargePersistEvery bounds how stale the database's count of a firing gun's loaded rounds may get.
+// A player's charges are spent in memory by dogma and saved in batches; a bot's gun used to run three
+// or four queries per shot (a three-table join to find the round, the compatibility and group lookups,
+// then the decrement), which a grid of bots in one fight turned into hundreds of queries a second.
+const chargePersistEvery = 30 * time.Second
+
+// chargeCache is one gun's loaded ammunition for the length of an engagement.
+type chargeCache struct {
+	itemID, typeID int64
+	qty            int64
+	// fed means nothing is spent: no round loaded, a round this gun cannot fire, or a crystal
+	// (durableChargeGroups), which firing through does not deplete.
+	fed         bool
+	dirty       bool // qty differs from the database
+	persistedAt time.Time
 }
 
 // consumeCharge draws one unit of ammunition. Energy turrets burn no ammo
 // (their crystals do not deplete here), so a weapon with no loaded charge row
-// is treated as always fed.
+// is treated as always fed. The round is read once per engagement and spent in
+// memory; the database count follows within chargePersistEvery and exactly when
+// the load runs out or the fight ends.
 func (m *Mod) consumeCharge(eb *embodiedBot, w *botWeapon) bool {
+	c := w.charge
+	if c == nil {
+		c = m.loadChargeCache(eb, w)
+		if c == nil {
+			return true // lookup failed: fire, and look again next shot
+		}
+		w.charge = c
+	}
+	if c.fed {
+		return true
+	}
+	if c.qty <= 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := evedb.DeleteEntity(ctx, m.db, c.itemID); err != nil {
+			rlogf("rolebots: combat: delete spent charge %d: %v", c.itemID, err)
+		}
+		w.charge = nil // reloadGunFromHold puts a new stack in; the next shot reads it
+		return false
+	}
+	c.qty--
+	c.dirty = true
+	if time.Since(c.persistedAt) >= chargePersistEvery {
+		m.persistCharge(w)
+	}
+	return true
+}
+
+// loadChargeCache reads what consumeCharge spends: the loaded round, whether this gun can fire it,
+// and whether it is a crystal. Nil on a lookup error.
+func (m *Mod) loadChargeCache(eb *embodiedBot, w *botWeapon) *chargeCache {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	lc, err := evedb.GetLoadedCharge(ctx, m.db, eb.shipID, w.SlotFlag)
 	if err != nil {
 		rlogf("rolebots: combat: charge lookup ship=%d slot=%d: %v", eb.shipID, w.SlotFlag, err)
-		return true
+		return nil
 	}
 	if lc == nil || !m.chargeAccepts(ctx, lc.TypeID, w.TypeID) {
 		// No round, or one this gun cannot fire (buildWeapon fought without
 		// it): nothing is spent, and the gun is not silenced over it.
-		return true
+		return &chargeCache{fed: true}
 	}
 	// A crystal is not spent by firing through it (durableChargeGroups): a laser holds exactly
 	// one, so decrementing it like a round would delete it on the first shot.
 	if groupID, _, err := evedb.GetGroupAndCategory(ctx, m.db, lc.TypeID); err == nil && durableChargeGroups[groupID] {
-		return true
+		return &chargeCache{fed: true}
 	}
-	if lc.Quantity <= 1 {
-		if err := evedb.DeleteEntity(ctx, m.db, lc.ItemID); err != nil {
-			rlogf("rolebots: combat: delete spent charge %d: %v", lc.ItemID, err)
-		}
-		return false
+	return &chargeCache{itemID: lc.ItemID, typeID: lc.TypeID, qty: lc.Quantity, persistedAt: time.Now()}
+}
+
+// persistCharge writes a gun's spent-down round count back. Synchronous, so two writes for one stack
+// can never land out of order; rate-limited by the caller to one per chargePersistEvery while firing.
+func (m *Mod) persistCharge(w *botWeapon) {
+	c := w.charge
+	if c == nil || c.fed || !c.dirty {
+		return
 	}
-	if err := evedb.UpdateCargoItemQty(ctx, m.db, lc.ItemID, lc.Quantity-1); err != nil {
-		rlogf("rolebots: combat: decrement charge %d: %v", lc.ItemID, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := evedb.UpdateCargoItemQty(ctx, m.db, c.itemID, c.qty); err != nil {
+		rlogf("rolebots: combat: decrement charge %d: %v", c.itemID, err)
+		return // stays dirty: the next shot or the disengage retries
 	}
-	return true
+	c.dirty = false
+	c.persistedAt = time.Now()
+}
+
+// settleCharges writes every gun's round count back and drops the caches, so the next engagement
+// reads the hold as procurement, looting or a refit left it.
+func (m *Mod) settleCharges(l *combatLoadout) {
+	if l == nil {
+		return
+	}
+	for _, w := range l.weapons {
+		m.persistCharge(w)
+		w.charge = nil
+	}
 }
 
 // ── electronic warfare ──────────────────────────────────────────────────────
@@ -2665,6 +2808,7 @@ func (m *Mod) disengageAll(eb *embodiedBot, l *combatLoadout) {
 		return
 	}
 	m.stopAllFire(eb, l)
+	m.settleCharges(l)
 	for _, ew := range l.ewar {
 		m.dropEwar(eb, ew)
 	}
@@ -2775,19 +2919,12 @@ func (m *Mod) moduleFX(eb *embodiedBot, itemID, typeID int64, guid string,
 	}
 	action := destiny.BuildSimpleAction("OnSpecialFX", args...)
 
-	for _, mate := range eb.ss.GetBubbleConnectedPlayersExcept(eb.ent.ID) {
-		// Both balls, as the core and the POS guns require: an effect naming a target the client does
-		// not hold is dropped, and a later witness is caught up by the registered effect (ensureBallsKnown).
-		if mate.Conn == nil || !mate.KnowsBall(eb.ent.ID) ||
-			(targetID != 0 && mate.ID != targetID && !mate.KnowsBall(targetID)) {
-			continue
-		}
-		if err := mate.SendFXStamped(func(stamp uint32) error {
-			return destiny.SendActionListEvents(mate.Conn, m.nodeID, mate.AccountID, stamp, nil, action)
-		}); err != nil {
-			rlogf("rolebots: module FX to %s: %v", mate.Addr, err)
-		}
-	}
+	// Both balls, as the core and the POS guns require: an effect naming a target the client does
+	// not hold is dropped, and a later witness is caught up by the registered effect (ensureBallsKnown).
+	// Queued like a player's module FX; start and stop share the module's key, so a stop replaces a
+	// start still in the queue.
+	m.queueFXForBubble(eb.ss, eb.ent.ID, eb.ent.ID, targetID,
+		keyedAction{kind: "fx:" + strconv.FormatInt(itemID, 10), action: action})
 }
 
 // ── leaving ─────────────────────────────────────────────────────────────────
