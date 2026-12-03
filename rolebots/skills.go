@@ -183,6 +183,9 @@ const (
 	// Upgrades for an Infrastructure member, priced by the lift they add; no fit's score
 	// sees a hold that is only big enough.
 	goalLift = "lift"
+	// The hauler road (skills_hauler.go): racial Industrial I for any pilot that carries
+	// goods, so its trade fit is an industrial and not a frigate. Priced as a road.
+	goalHauler = "hauler"
 )
 
 // raceJove is chrRaces.raceID for the Jove.
@@ -213,7 +216,7 @@ func cheapGoal(kind string) bool {
 	switch kind {
 	case goalIndGate, goalIndLever, goalSupport, goalMarket, goalResearch, goalLab, goalLabSlot,
 		goalRefine, goalCommand, goalProcessing, goalDeepCore, goalIce, goalMineCruiser, goalLift,
-		goalImplant, goalProgram:
+		goalHauler, goalImplant, goalProgram:
 		return true
 	}
 	return false
@@ -860,6 +863,9 @@ func (p *skillPlanner) evaluate(g *skillGoal) {
 	case goalLift:
 		p.evaluateLift(g)
 		return
+	case goalHauler:
+		p.evaluateHauler(g)
+		return
 	}
 	sheet := p.sheetWith(g.chain)
 	total := 0.0
@@ -1312,6 +1318,13 @@ func (p *skillPlanner) goals() []*skillGoal {
 			}
 		}
 	}
+	// The hauler road, ahead of the fit goals: a fit goal for the same Industrial level would
+	// claim it first and price it at nothing when no industrial is in the pool yet.
+	for _, hg := range p.haulerGoals() {
+		if g := add(hg.typeID, hg.level, goalHauler, hg.why); g != nil {
+			g.leadsTo = hg.leadsTo
+		}
+	}
 	// What the ships want. The gate level and the satisfied level are separate goals: the
 	// gate is the cheap step that puts a module back on the ship and should win alone.
 	for _, fb := range p.fits {
@@ -1495,7 +1508,7 @@ func (p *skillPlanner) plan() []skillStep {
 				continue // no seller, or the money is spoken for: try later
 			}
 			if g.Kind != goalJove && g.Kind != goalDeepCore && g.Kind != goalIce && g.Kind != goalMineCruiser &&
-				g.Kind != goalProgram && !openingLadderGoal(g) &&
+				g.Kind != goalHauler && g.Kind != goalProgram && !openingLadderGoal(g) &&
 				(p.overStepCap(chain) || p.overGroupCap(g, chain)) {
 				continue
 			}

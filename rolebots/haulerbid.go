@@ -1,9 +1,9 @@
 package rolebots
 
-// A trader with money to burn bids for a hauler.
+// A trader or builder with money to burn bids for a hauler.
 //
 // The fit selector only offers hulls somebody sells, and nothing lists an
-// industrial. So a trader rich enough to replace the hull several times over, with
+// industrial. So a trader or builder (industryPlan) rich enough to replace the hull several times over, with
 // no industrial and none on sale in reach, leaves one standing bid for the biggest
 // industrial it can fly, at its bill of materials plus a builder's margin. The
 // build book's bid tier (buildbook.go bidCandidates) shows it to industrialists; a
@@ -108,6 +108,11 @@ func (m *Mod) maybeBidForHauler(ctx context.Context, b *botRun) {
 	if b.StationID == 0 || !haulerBidDue(b.CharID, clock.Unix()) {
 		return
 	}
+	// Logged under whichever planner asked: a builder's bid belongs in its industry log.
+	cat := "trade"
+	if b.State != nil && b.State.Activity != "" {
+		cat = b.State.Activity
+	}
 	industrial := map[int64]bool{}
 	for _, g := range industrialGroupIDs {
 		industrial[g] = true
@@ -135,7 +140,7 @@ func (m *Mod) maybeBidForHauler(ctx context.Context, b *botRun) {
 	if ownsHauler {
 		if openBid != 0 {
 			if out, cerr := evedb.CancelMarketOrder(ctx, m.db, b.CharID, openBid); cerr == nil && out != nil {
-				m.logBot(b.CharID, logInfo, "trade",
+				m.logBot(b.CharID, logInfo, cat,
 					"has an industrial now — cancelled its standing bid for another (type %d)", openType)
 			}
 		}
@@ -176,16 +181,16 @@ func (m *Mod) maybeBidForHauler(ctx context.Context, b *botRun) {
 		return
 	}
 	if out.ErrorMsg != "" {
-		m.logBot(b.CharID, logWarn, "trade", "hauler bid refused (%s) — %s at %.0f", out.ErrorMsg, pick.Name, price)
+		m.logBot(b.CharID, logWarn, cat, "hauler bid refused (%s) — %s at %.0f", out.ErrorMsg, pick.Name, price)
 		return
 	}
 	if out.FilledQty > 0 {
-		m.logBot(b.CharID, logInfo, "trade",
+		m.logBot(b.CharID, logInfo, cat,
 			"bought a %s outright at its hauler bid — it is in the hangar at %s", pick.Name, m.stationLabel(ctx, b.StationID))
 		return
 	}
 	m.bookBrokerFee(ctx, b, out.RestingOrderID, pick.TypeID, pick.Name, price, 1)
-	m.logBot(b.CharID, logInfo, "trade",
+	m.logBot(b.CharID, logInfo, cat,
 		"bidding %.0f ISK for a %s (%.0f m3 hold, ~%.0f ISK to build) at %s — money to burn and a frigate's hold; "+
 			"nobody in reach sells an industrial, so it is asking the builders for one",
 		price, pick.Name, pick.CargoM3, pick.BuildCost, m.stationLabel(ctx, b.StationID))

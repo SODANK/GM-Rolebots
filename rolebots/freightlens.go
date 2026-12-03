@@ -3,6 +3,8 @@ package rolebots
 import (
 	"context"
 	"sync"
+
+	"gurimoon/seclaw"
 )
 
 // The fit lens an Infrastructure-arm pilot hauls under. A corporation's starbase kit
@@ -73,4 +75,77 @@ func (m *Mod) freightLensFor(ctx context.Context, charID int64) bool {
 
 func init() {
 	registerCharForget("freightLensCache", func(id int64) { freightLensCache.Delete(id) })
+}
+
+// ── the high-sec hauler ─────────────────────────────────────────────────────
+//
+// The trade lens spends warpCoreWishes(lo) lows on stabilisers, up to two, which costs a
+// Hoarder or a Sigil about 28% of its hold. A stabiliser answers a warp scrambler, and
+// in high-sec nobody holds a hauler: a gank kills it inside CONCORD's window
+// (piracy_prey.go mayStrike), where a stabiliser buys nothing. So a pilot that keeps to
+// high-sec flies its trade fit with every low an expander (safeHaulWishes). An outlaw,
+// a pilot whose comfort line is below high-sec, one homed outside it, or one seated as a
+// fleet's hauler keeps its stabilisers.
+
+const safeHaulTTLSec = 10 * 60
+
+type safeHaulEntry struct {
+	safe bool
+	at   int64
+}
+
+var safeHaulCache sync.Map // charID -> safeHaulEntry
+
+// keepsToHighsecVerdict is the rule with its inputs read. Pure.
+func keepsToHighsecVerdict(secStatus, comfortFloor, homeSec float64) bool {
+	return secStatus > seclaw.OutlawStatus && comfortFloor >= highsecLine && homeSec >= highsecLine
+}
+
+// keepsToHighsec reports whether this pilot's hauling stays in high-sec: its record,
+// its own comfort line (Tuning.PersonalSecFloor) and its home (the clone station).
+// Cached per pilot; a failed read answers false, which keeps the stabilisers.
+func (m *Mod) keepsToHighsec(ctx context.Context, charID int64) bool {
+	now := clock.Unix()
+	if v, ok := safeHaulCache.Load(charID); ok {
+		if e := v.(safeHaulEntry); now-e.at < safeHaulTTLSec {
+			return e.safe
+		}
+	}
+	safe := false
+	if b, err := m.loadRun(ctx, charID); err == nil && b != nil {
+		if sys := m.stationSystemOf(ctx, m.homeStationFor(ctx, charID)); sys != 0 {
+			safe = keepsToHighsecVerdict(b.SecStatus, b.Tune.PersonalSecFloor, m.systemSecurity(ctx, sys))
+		}
+	}
+	safeHaulCache.Store(charID, safeHaulEntry{safe: safe, at: now})
+	return safe
+}
+
+// safeHaulWishes turns a trade wish list's stabiliser wishes into expander wishes, slot
+// for slot, so the lows are all hold. Pure; the input is not modified.
+func safeHaulWishes(ws []slotWish) []slotWish {
+	out := make([]slotWish, 0, len(ws))
+	extra := 0
+	for _, w := range ws {
+		if len(w.Roles) == 1 && w.Roles[0] == roleWarpCore {
+			extra += w.Count
+			continue
+		}
+		out = append(out, w)
+	}
+	if extra == 0 {
+		return out
+	}
+	for i := range out {
+		if out[i].Band == flagLoFirst && len(out[i].Roles) == 1 && out[i].Roles[0] == roleCargo {
+			out[i].Count += extra
+			return out
+		}
+	}
+	// No expander wish to widen: put one in front, where the stabilisers were.
+	return append([]slotWish{{Band: flagLoFirst, Roles: []modRole{roleCargo}, Count: extra}}, out...)
+}
+
+func init() {
+	registerCharForget("safeHaulCache", func(id int64) { safeHaulCache.Delete(id) })
 }

@@ -244,6 +244,9 @@ func (m *Mod) industryPlan(ctx context.Context, b *botRun) error {
 	if err != nil || !ready {
 		return err
 	}
+	// A builder carries its whole bill home, so a frigate's hold is many trips per project. Same hook as the
+	// trader's (haulerbid.go): a station action that does not consume the turn.
+	m.maybeBidForHauler(ctx, b)
 	return m.industryStartProject(ctx, b)
 }
 

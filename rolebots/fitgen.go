@@ -1587,7 +1587,11 @@ func (m *Mod) generateFitForOnce(ctx context.Context, charID int64, job string, 
 		}
 		place(bandWishes(wishListFor(h, job, lean, intent), flagHiFirst, false))
 	} else {
-		place(wishList(h, job, leanUnknown))
+		wishes := wishList(h, job, leanUnknown)
+		if job == JobTrade && taste.safeHaul {
+			wishes = safeHaulWishes(wishes)
+		}
+		place(wishes)
 	}
 
 	holdCPU, holdPG = 0, 0
@@ -2092,6 +2096,11 @@ func (m *Mod) generateFits(ctx context.Context, charID int64, job string, limit 
 		if !isHaulerRole(s.Role) {
 			taste.style = seatIntent(s.Style)
 		}
+	}
+	// A high-sec hauler's lows are all hold (safeHaulWishes). A fleet's seated hauler keeps its stabilisers:
+	// the fleet goes where the fight is.
+	if job == JobTrade && !isHaulerRole(seat.Role) {
+		taste.safeHaul = m.keepsToHighsec(ctx, charID)
 	}
 	// And its buying power, bucketed (fitBudgetFor) and read off spendable, since procurement pays out
 	// of spendable (broke.go). A failed read stays price-blind: ignorance is not poverty.

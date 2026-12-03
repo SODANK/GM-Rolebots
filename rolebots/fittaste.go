@@ -29,6 +29,9 @@ type fitTaste struct {
 	// style is the pilot's engagement intent this epoch (fitstyle.go). engageAuto, the
 	// zero value, changes nothing.
 	style engageStyle
+	// safeHaul is a trade fit for a pilot that keeps to high-sec (freightlens.go): every
+	// low an expander, no stabilisers. False, the zero value, changes nothing.
+	safeHaul bool
 }
 
 // fitTasteFor draws one pilot's taste. Pure over the epoch seed and the character, so

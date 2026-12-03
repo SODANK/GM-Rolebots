@@ -837,6 +837,7 @@ var skillKindLabels = []struct {
 	{goalDeepCore, "Deep core mining", "Mining V, Astrogeology V, then Deep Core Mining for Mercoxit"},
 	{goalIce, "Barges & ice", "a mining barge, then Ice Harvesting, then a bigger harvest"},
 	{goalMineCruiser, "Mining cruisers", "racial Cruiser skill for an Osprey or Scythe, then its levels"},
+	{goalHauler, "Haulers", "racial Industrial I, so a pilot that carries goods flies an industrial"},
 	{goalLift, "Heavy lifts", "racial Industrial, General Freight and Hull Upgrades for Infrastructure members"},
 	{"", "Not recorded", "old plans, gone after one replan"},
 }
@@ -857,6 +858,7 @@ const skillKindCase = `CASE
 	WHEN p.why IN ('the road to a mining cruiser',
 	               'a bigger yield out of its mining cruiser') THEN 'minecruiser'
 	WHEN p.why = 'lifts its corporation''s heavy starbase pieces' THEN 'lift'
+	WHEN p.why = 'the road to its empire''s industrial' THEN 'hauler'
 	WHEN p.why IN ('the road to a mining barge, and the ice beyond it',
 	               'towers burn what ice refines into',
 	               'a bigger harvest out of its barge') THEN 'ice'
