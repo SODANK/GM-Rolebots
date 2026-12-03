@@ -120,6 +120,12 @@ func (m *Mod) handleCorpsAlliances(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			redirect(w, r, self, "saved", "")
+		case "lock":
+			if err := m.setAllianceLock(ctx, r.FormValue("on") == "1"); err != nil {
+				redirect(w, r, self, "", err.Error())
+				return
+			}
+			redirect(w, r, self, "saved", "")
 		case "foundmax":
 			n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("value")))
 			if err != nil {
@@ -160,6 +166,7 @@ func (m *Mod) handleCorpsAlliances(w http.ResponseWriter, r *http.Request) {
 		"Tab":       "alliances",
 		"Msg":       r.URL.Query().Get("msg"),
 		"Err":       r.URL.Query().Get("err"),
+		"LockOn":    allianceLockOn(),
 		"FoundOn":   allianceFoundOn(),
 		"FoundMax":  allianceFoundMax(),
 		"FoundLive": m.liveFoundedAlliances(ctx),
@@ -547,11 +554,17 @@ const tmplAlliances = corpTabs + `{{define "content"}}` + castTabsStyle + rbCard
 </style>
 
 <div class="card">
-  <h3>Founding</h3>
+  <h3>Founding &amp; membership</h3>
   <p style="font-size:12px;color:#6b7280;margin-top:-4px">
-    Bot CEOs always take part in alliances. The one choice here is whether a bot leader may found one.
+    Bot CEOs always take part in alliances. The choices here are whether a bot leader may found one, and whether bot members may walk out.
   </p>
   <table class="rb-table" style="max-width:760px">
+    <tr><td>Member lock — bot member corporations never leave their alliance on their own (executor kicks still apply)</td>
+      <td style="width:90px;text-align:right">
+        <form method="post" style="display:inline"><input type="hidden" name="action" value="lock">
+          {{if .LockOn}}<input type="hidden" name="on" value="0"><button class="btn btn-sm">on → off</button>
+          {{else}}<input type="hidden" name="on" value="1"><button class="btn btn-sm btn-primary">off → on</button>{{end}}
+        </form></td></tr>
     <tr><td>Bot founding — a leader may found an alliance ({{.FoundFee}} ISK from the founder's wallet)</td>
       <td style="width:90px;text-align:right">
         <form method="post" style="display:inline"><input type="hidden" name="action" value="found">

@@ -2,8 +2,9 @@ package rolebots
 
 // The sov-tower pledge: the alliance pays for one member's tower in a system it means to hold.
 //
-// allianceSovPledge (the executor) picks a free target with a usable moon and a builder
-// (pickSovPledgeBuilder), prices a Small tower (towerBuildCost) and raises the builder's shortfall as
+// allianceSovPledge (the executor) keeps up to sovPledgeMaxOpen going: each picks a free target and a
+// builder (pickSovPledgeBuilder), prices a Small mining tower on its best usable moon or, with none, a
+// claim fortress (fortressSize, towerBuildCost), and raises the builder's shortfall as
 // 'sovtower' tithe rows payable to it (sovPledgeShares). The builder holds the money under a
 // sovPledgeCommit that towerFreeCapital adds back; considerNewTower plants it in the pledged system,
 // one over the cap; planTower links the plan (linkSovPledge); settleSovPledges closes it.
@@ -36,6 +37,9 @@ const (
 	sovPledgeTTLSec = 14 * 86400
 	// sovPledgeRetrySec is how long the executor rests after a pass that found nothing to pledge.
 	sovPledgeRetrySec = 6 * 3600
+	// sovPledgeMaxOpen is how many pledges an alliance keeps going at once (open or planned), each in
+	// its own system with its own builder.
+	sovPledgeMaxOpen = 3
 )
 
 // sovPledgeTried is when each alliance last looked for a pledge and found none (allianceID to unix).
@@ -146,16 +150,22 @@ type sovPledgeCand struct {
 	CorpID int64
 	Free   float64
 	Jumps  int // from its nearest office to the system
+	// Building: a tower of its own is still planned or staging, and it brings one together at a
+	// time (considerNewTower), so the pledge would wait behind it.
+	Building bool
 }
 
-// pickSovPledgeBuilder is the member with the most free capital, then the fewest jumps, then the lowest
-// corpID; 0 with none. Pure.
+// pickSovPledgeBuilder is the member not already bringing a tower together, then with the most free
+// capital, then the fewest jumps, then the lowest corpID; 0 with none. Pure.
 func pickSovPledgeBuilder(cands []sovPledgeCand) int64 {
 	if len(cands) == 0 {
 		return 0
 	}
 	cs := append([]sovPledgeCand(nil), cands...)
 	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].Building != cs[j].Building {
+			return !cs[i].Building
+		}
 		if cs[i].Free != cs[j].Free {
 			return cs[i].Free > cs[j].Free
 		}
@@ -207,15 +217,25 @@ func sovPledgeShares(members []allianceMemberFacts, builder int64, shortfall flo
 }
 
 // allianceSovPledge is the executor's pledge pass: it settles the alliance's pledges, then raises a new
-// one when none is open and a target can take a tower.
+// one while fewer than sovPledgeMaxOpen are going and a free target can take a tower: a Small mining
+// tower on the best surveyed moon there, or, where no moon is worth mining, a fortress that claims the
+// system by standing in it.
 func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, seat *allianceSeat, members []allianceMemberFacts) error {
 	m.settleSovPledges(ctx, seat)
-	var open int
-	_ = m.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM rolebot_alliance_sovpledge WHERE allianceID = ? AND status IN (?, ?)`,
-		seat.AllianceID, sovPledgeOpen, sovPledgePlanned).Scan(&open)
-	if open > 0 {
+	going, _ := int64Column(ctx, m, `
+		SELECT systemID FROM rolebot_alliance_sovpledge WHERE allianceID = ? AND status IN (?, ?)`,
+		seat.AllianceID, sovPledgeOpen, sovPledgePlanned)
+	if len(going) >= sovPledgeMaxOpen {
 		return nil
+	}
+	// A member already building one pledged tower is not named for another.
+	busy := map[int64]bool{}
+	if ids, err := int64Column(ctx, m, `
+		SELECT builderCorpID FROM rolebot_alliance_sovpledge WHERE allianceID = ? AND status = ?`,
+		seat.AllianceID, sovPledgeOpen); err == nil {
+		for _, id := range ids {
+			busy[id] = true
+		}
 	}
 	now := clock.Unix()
 	if v, ok := sovPledgeTried.Load(seat.AllianceID); ok && now-v.(int64) < sovPledgeRetrySec {
@@ -236,6 +256,14 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 		for _, s := range append(taken, owned...) {
 			delete(targets, s)
 		}
+	}
+	// Nor does one another pledge already covers, or one the alliance holds.
+	for _, s := range going {
+		delete(targets, s)
+	}
+	held := m.allianceHeldSystems(ctx, seat.AllianceID)
+	for s := range held {
+		delete(targets, s)
 	}
 	if len(targets) == 0 {
 		return nil
@@ -262,8 +290,17 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 			moon = mi
 		}
 	}
-	if moon == nil {
-		return nil // the surveys have not found one yet (considerNewTower keeps them going)
+	purpose, sysID := purposeMining, int64(0)
+	if moon != nil {
+		sysID = moon.SystemID
+	} else {
+		// No moon worth mining in any free target: a fortress claims the best-scored one that still
+		// has a free moon to stand on (sovClaimSet's rule, alliance-wide).
+		purpose = purposeFortress
+		sysID = m.bestClaimTarget(ctx, seat.AllianceID, targets, occupied)
+		if sysID == 0 {
+			return nil
+		}
 	}
 	u, err := m.universe(ctx)
 	if err != nil || u == nil {
@@ -277,8 +314,18 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 	ctxOf := map[int64]builderCtx{}
 	var cands []sovPledgeCand
 	for _, f := range members {
-		if f.HumanCEO {
+		if f.HumanCEO || busy[f.CorpID] {
 			continue
+		}
+		plans, _ := m.corpTowerPlans(ctx, f.CorpID, true)
+		if _, n := capTowers(plans); purpose == purposeFortress && n >= sovFortressMax {
+			continue // a fortress stands outside the cap, sovFortressMax to a corporation (considerNewTower)
+		}
+		building := false
+		for _, p := range plans {
+			if p.Status == towerPlanned || p.Status == towerStaging {
+				building = true
+			}
 		}
 		bc, err := getCEO(ctx, m.db, f.CorpID)
 		if err != nil || bc == nil {
@@ -310,7 +357,7 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 			continue
 		}
 		reach, _ := m.corpPlatformReach(ctx, f.CorpID, bhq, u, unlimitedJumps)
-		j, ok := reach[moon.SystemID]
+		j, ok := reach[sysID]
 		if !ok {
 			continue
 		}
@@ -318,7 +365,7 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 		if err != nil {
 			continue
 		}
-		cands = append(cands, sovPledgeCand{CorpID: f.CorpID, Free: free, Jumps: j})
+		cands = append(cands, sovPledgeCand{CorpID: f.CorpID, Free: free, Jumps: j, Building: building})
 		ctxOf[f.CorpID] = builderCtx{bc, bch, facts}
 	}
 	builder := pickSovPledgeBuilder(cands)
@@ -332,22 +379,29 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 			free = cd.Free
 		}
 	}
-	// A Small mining tower on the moon, as planTower would build it, with its margin.
-	ids := make([]int64, 0, len(moon.Materials))
-	for _, mm := range moon.Materials {
-		ids = append(ids, mm.TypeID)
-	}
-	unit := map[int64]float64{}
-	if vals, err := evedb.TypeValues(ctx, m.db, ids); err == nil {
-		for _, id := range ids {
-			unit[id] = vals[id].Value
-		}
-	}
-	race := pickTowerRace(m.charRace(ctx, b.ceo.CharID), b.ch.Xenophobia, m.isotopeCostNear(ctx, moon.SystemID))
+	// The tower as planTower would build it, with its margin: a Small mining tower on the moon, or a
+	// fortress at fortressSize (the moon is the builder's pick, siteCandidates).
+	race := pickTowerRace(m.charRace(ctx, b.ceo.CharID), b.ch.Xenophobia, m.isotopeCostNear(ctx, sysID))
 	tags := b.facts.Policy.Tags
-	_, _, kit, keep, err := m.towerBuildCost(ctx, layoutInput{Purpose: purposeMining, Size: towerSmall, Race: race,
-		Materials: materialsByValue(moon.Materials, unit), Tags: tags,
-		Arrays: m.purposeArrays(ctx, builder, purposeMining, tags), Seed: moon.MoonID}, moon.SystemID, builder)
+	in := layoutInput{Purpose: purposeFortress, Size: fortressSize, Race: race, Tags: tags, Seed: sysID}
+	moonID, where, what := int64(0), systemNameOf(ctx, m, sysID), sizeLabel(fortressSize)+" fortress"
+	if moon != nil {
+		ids := make([]int64, 0, len(moon.Materials))
+		for _, mm := range moon.Materials {
+			ids = append(ids, mm.TypeID)
+		}
+		unit := map[int64]float64{}
+		if vals, err := evedb.TypeValues(ctx, m.db, ids); err == nil {
+			for _, id := range ids {
+				unit[id] = vals[id].Value
+			}
+		}
+		in = layoutInput{Purpose: purposeMining, Size: towerSmall, Race: race,
+			Materials: materialsByValue(moon.Materials, unit), Tags: tags,
+			Arrays: m.purposeArrays(ctx, builder, purposeMining, tags), Seed: moon.MoonID}
+		moonID, where, what = moon.MoonID, moonNameOf(ctx, m, moon.MoonID), "Small tower"
+	}
+	_, _, kit, keep, err := m.towerBuildCost(ctx, in, sysID, builder)
 	if err != nil {
 		return err
 	}
@@ -357,13 +411,13 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 	if shortfall > 0 && len(shares) == 0 {
 		return nil // nobody else to pay: the builder saves on its own
 	}
-	sys := systemNameOf(ctx, m, moon.SystemID)
+	sys := systemNameOf(ctx, m, sysID)
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO rolebot_alliance_sovpledge
 		  (allianceID, builderCorpID, systemID, moonID, total, shortfall, status, createdAt, expiresAt, note)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		seat.AllianceID, builder, moon.SystemID, moon.MoonID, total, shortfall, sovPledgeOpen, now, now+sovPledgeTTLSec,
-		truncate(fmt.Sprintf("a Small tower at %s for %s", moonNameOf(ctx, m, moon.MoonID), ownerNameOf(ctx, m.db, builder)), 255))
+		seat.AllianceID, builder, sysID, moonID, total, shortfall, sovPledgeOpen, now, now+sovPledgeTTLSec,
+		truncate(fmt.Sprintf("a %s at %s for %s", what, where, ownerNameOf(ctx, m.db, builder)), 255))
 	if err != nil {
 		return fmt.Errorf("sov pledge: %w", err)
 	}
@@ -379,14 +433,35 @@ func (m *Mod) allianceSovPledge(ctx context.Context, c *corpCEO, ch Charter, sea
 		line = fmt.Sprintf("names %s to build the alliance's tower at %s (%s, which it can pay itself)",
 			ownerNameOf(ctx, m.db, builder), sys, iskString(total))
 	}
-	m.ceoLog(ctx, c, powerAlliance, "sovpledge", moon.SystemID, shortfall, "%s", line)
-	m.allianceBook(ctx, seat.AllianceID, c.CorpID, "sovpledge", moon.SystemID, shortfall, "%s", line)
+	m.ceoLog(ctx, c, powerAlliance, "sovpledge", sysID, shortfall, "%s", line)
+	m.allianceBook(ctx, seat.AllianceID, c.CorpID, "sovpledge", sysID, shortfall, "%s", line)
 	m.allianceBulletin(ctx, seat.AllianceID, c.CharID, fmt.Sprintf("%s: a tower for %s", seat.Name, sys),
-		fmt.Sprintf("The executor asks the members to fund a tower at %s, built by %s. Each member's share is in the alliance ledger and falls due within a week. A tower online there counts for the alliance's claim.",
-			moonNameOf(ctx, m, moon.MoonID), ownerNameOf(ctx, m.db, builder)))
+		fmt.Sprintf("The executor asks the members to fund a %s at %s, built by %s. Each member's share is in the alliance ledger and falls due within a week. A tower online there counts for the alliance's claim.",
+			what, where, ownerNameOf(ctx, m.db, builder)))
 	markPosWork(builder)
 	wakeCEO(builder)
 	return nil
+}
+
+// bestClaimTarget is the free target a claim fortress is pledged for: the best-scored of the
+// alliance's targets in free that is contestable 0.0 and has a moon nobody has towered; 0 with none.
+func (m *Mod) bestClaimTarget(ctx context.Context, allianceID int64, free, occupied map[int64]bool) int64 {
+	ids, _ := int64Column(ctx, m, `
+		SELECT systemID FROM rolebot_alliance_targets
+		 WHERE allianceID = ? AND kind IN ('sov', 'stake') ORDER BY score DESC, systemID`, allianceID)
+	contestable := m.sovContestableFn(ctx)
+	for _, sys := range ids {
+		if !free[sys] || !contestable(sys) {
+			continue
+		}
+		moons, _ := int64Column(ctx, m, `SELECT itemID FROM mapDenormalize WHERE groupID = 8 AND solarSystemID = ?`, sys)
+		for _, moon := range moons {
+			if !occupied[moon] {
+				return sys
+			}
+		}
+	}
+	return 0
 }
 
 // settleSovPledges closes what is finished: a planned pledge whose tower stands (done) or whose plan died

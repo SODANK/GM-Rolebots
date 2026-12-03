@@ -497,7 +497,9 @@ func tagAppeal(purpose string, tags []string) float64 {
 			v += w
 		}
 	}
-	if purpose == purposeMining && v == 0 {
+	// Moon mining, and the fortress that holds the alliance's sov, are every corporation's
+	// business: a floor for those with no tag for them.
+	if (purpose == purposeMining || purpose == purposeFortress) && v == 0 {
 		return 0.35
 	}
 	return v

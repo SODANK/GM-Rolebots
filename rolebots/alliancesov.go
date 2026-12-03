@@ -480,3 +480,98 @@ func (m *Mod) onSovChange(ctx context.Context, ch evedb.SovChange) {
 		}
 	}
 }
+
+// ── claiming with fortresses ────────────────────────────────────────────────
+
+const (
+	// sovFortressMax is how many fortresses a corporation runs outside its tower cap
+	// (considerNewTower): claims on its alliance's unheld targets and holds on its sov.
+	sovFortressMax = 3
+	// sovClaimNeed is a claim fortress's need (purposeSignals): above a hold fortress (0.9), so a
+	// corporation at its cap claims before it holds, and below a good moon, so one with room still
+	// mines first (a mining tower in a target claims it too).
+	sovClaimNeed = 1.2
+	// fortressSize is the tower a fortress is planned as, stepping down to Small when the
+	// corporation cannot carry it (planTower) — a Medium carries six batteries to a Small's four.
+	fortressSize = towerMedium
+)
+
+// sovClaimSet is where a fortress may claim for the alliance, pure: its named targets that it does
+// not hold, contestable 0.0, with no member tower standing or planned there and no pledge naming
+// another builder. A claim needs no moon worth mining: the fortress holds the system by standing.
+func sovClaimSet(targets, held, towered, pledgedOther map[int64]bool, contestable func(sys int64) bool) map[int64]bool {
+	var out map[int64]bool
+	for sys := range targets {
+		if held[sys] || towered[sys] || pledgedOther[sys] || !contestable(sys) {
+			continue
+		}
+		if out == nil {
+			out = map[int64]bool{}
+		}
+		out[sys] = true
+	}
+	return out
+}
+
+// allianceToweredSystems is every system where a member of the alliance has a tower plan that is
+// not gone, or a starbase in space.
+func (m *Mod) allianceToweredSystems(ctx context.Context, allianceID int64) map[int64]bool {
+	out := map[int64]bool{}
+	if allianceID == 0 {
+		return out
+	}
+	planned, _ := int64Column(ctx, m, `
+		SELECT DISTINCT t.systemID FROM rolebot_corp_towers t JOIN corporation c ON c.corporationID = t.corporationID
+		 WHERE c.allianceID = ? AND t.status <> 'gone'`, allianceID)
+	standing, _ := int64Column(ctx, m, `
+		SELECT DISTINCT s.solarSystemID FROM starbase s JOIN corporation c ON c.corporationID = s.ownerCorpID
+		 WHERE c.allianceID = ?`, allianceID)
+	for _, s := range append(planned, standing...) {
+		out[s] = true
+	}
+	return out
+}
+
+// sovContestableFn is the majority rule's system test over the live map, for the pure helpers.
+func (m *Mod) sovContestableFn(ctx context.Context) func(sys int64) bool {
+	u, err := m.universe(ctx)
+	if err != nil || u == nil {
+		return func(int64) bool { return false }
+	}
+	npcNull, _ := m.npcNullSystems(ctx)
+	return func(sys int64) bool { return sovContestable(u.meta[sys].Security, npcNull[sys]) }
+}
+
+// sovClaimSystems is where this corporation may plant a claim fortress (sovClaimSet). A pledge
+// naming it as builder leaves its system open to it.
+func (m *Mod) sovClaimSystems(ctx context.Context, corpID int64) map[int64]bool {
+	allianceID := m.corpAllianceID(ctx, corpID)
+	if allianceID == 0 {
+		return nil
+	}
+	targets := m.allianceFrontierSystems(ctx, allianceID)
+	if len(targets) == 0 {
+		return nil
+	}
+	pledgedOther := map[int64]bool{}
+	ids, _ := int64Column(ctx, m, `
+		SELECT systemID FROM rolebot_alliance_sovpledge
+		 WHERE allianceID = ? AND builderCorpID <> ? AND status IN (?, ?)`,
+		allianceID, corpID, sovPledgeOpen, sovPledgePlanned)
+	for _, s := range ids {
+		pledgedOther[s] = true
+	}
+	return sovClaimSet(targets, m.allianceHeldSystems(ctx, allianceID), m.allianceToweredSystems(ctx, allianceID),
+		pledgedOther, m.sovContestableFn(ctx))
+}
+
+// fortressClaimHolds is whether a fortress standing in sys still has a point as a claim: its
+// alliance holds the system or still names it a target (reviewTowers). The hold rule
+// (sovHoldSystems) is the other way a fortress keeps its place.
+func (m *Mod) fortressClaimHolds(ctx context.Context, corpID, sys int64) bool {
+	allianceID := m.corpAllianceID(ctx, corpID)
+	if allianceID == 0 {
+		return false
+	}
+	return m.allianceHeldSystems(ctx, allianceID)[sys] || m.allianceFrontierSystems(ctx, allianceID)[sys]
+}

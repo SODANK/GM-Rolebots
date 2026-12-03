@@ -229,3 +229,80 @@ func TestLoyalSellAllianceWeight(t *testing.T) {
 		t.Errorf("own bid lost to 115: %+v", got)
 	}
 }
+
+// Sov expansion: claim fortresses, the cap, the stricter review and pledge builders.
+
+func TestSovClaimSet(t *testing.T) {
+	targets := map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
+	held := map[int64]bool{1: true}
+	towered := map[int64]bool{2: true}
+	pledgedOther := map[int64]bool{3: true}
+	contestable := func(sys int64) bool { return sys != 4 } // 4: NPC null
+	got := sovClaimSet(targets, held, towered, pledgedOther, contestable)
+	if len(got) != 2 || !got[5] || !got[6] {
+		t.Fatalf("claim set = %v, want {5, 6}", got)
+	}
+	if sovClaimSet(map[int64]bool{1: true}, held, nil, nil, contestable) != nil {
+		t.Fatal("nothing to claim should be nil")
+	}
+}
+
+func TestCapTowersLeavesFortressesOut(t *testing.T) {
+	plans := []*towerPlan{
+		{Purpose: purposeMining, Status: towerRunning},
+		{Purpose: purposeMining, Status: towerGone},
+		{Purpose: purposeFortress, Status: towerRunning},
+		{Purpose: purposeFortress, Status: towerPlanned},
+		{Purpose: purposeRefinery, Status: towerRigging},
+	}
+	capped, forts := capTowers(plans)
+	if capped != 2 || forts != 2 {
+		t.Fatalf("capTowers = %d, %d; want 2, 2", capped, forts)
+	}
+}
+
+func TestDeadWeightTower(t *testing.T) {
+	cases := []struct {
+		name                string
+		wanted, contestable bool
+		net, fuel           float64
+		want                bool
+	}{
+		{"slot not wanted", false, false, 0, 100, false},
+		{"stands in claimable 0.0", true, true, 0, 100, false},
+		{"marginal in empire", true, false, 50, 100, true},
+		{"earns its fuel twice over", true, false, 100, 100, false},
+		{"no fuel price", true, false, 0, 0, false},
+	}
+	for _, c := range cases {
+		if got := deadWeightTower(c.wanted, c.contestable, c.net, c.fuel); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFortressAppealFloor(t *testing.T) {
+	if v := tagAppeal(purposeFortress, []string{"trade"}); math.Abs(v-0.35) > 1e-9 {
+		t.Fatalf("untagged fortress appeal = %v, want 0.35", v)
+	}
+	if v := tagAppeal(purposeFortress, []string{"combat"}); v != 1 {
+		t.Fatalf("combat fortress appeal = %v, want 1", v)
+	}
+	if v := tagAppeal(purposeLab, []string{"trade"}); v != 0 {
+		t.Fatalf("lab appeal for a trader = %v, want 0", v)
+	}
+}
+
+func TestPickSovPledgeBuilderPrefersIdle(t *testing.T) {
+	got := pickSovPledgeBuilder([]sovPledgeCand{
+		{CorpID: 1, Free: 3e9, Jumps: 1, Building: true},
+		{CorpID: 2, Free: 2e8, Jumps: 4},
+		{CorpID: 3, Free: 1e8, Jumps: 1},
+	})
+	if got != 2 {
+		t.Fatalf("builder = %d, want 2 (richest of those not building)", got)
+	}
+	if got := pickSovPledgeBuilder([]sovPledgeCand{{CorpID: 1, Free: 3e9, Building: true}}); got != 1 {
+		t.Fatalf("a lone busy member is still named, got %d", got)
+	}
+}

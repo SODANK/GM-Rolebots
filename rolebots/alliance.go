@@ -246,9 +246,13 @@ func (m *Mod) allianceVote(ctx context.Context, c *corpCEO, ch Charter, seat *al
 	return nil
 }
 
-// allianceConsiderLeaving walks out when allianceLeaveVerdict says so.
+// allianceConsiderLeaving walks out when allianceLeaveVerdict says so, unless the member lock is on
+// (settingAllianceLock).
 func (m *Mod) allianceConsiderLeaving(ctx context.Context, c *corpCEO, ch Charter, seat *allianceSeat, members []allianceMemberFacts) (bool, error) {
-	v := allianceMemberView{IsExecutor: seat.IsExecutor, Now: clock.Unix()}
+	if allianceLockOn() {
+		return false, nil
+	}
+	v :=allianceMemberView{IsExecutor: seat.IsExecutor, Now: clock.Unix()}
 	if seat.ExecutorCorpID != 0 && seat.ExecutorCorpID != c.CorpID {
 		v.ExecStandingToUs = relCorpStanding(seat.ExecutorCorpID, c.CorpID)
 		// When the executor's ledger turned: its row on us carries its last tier change. A human executor has

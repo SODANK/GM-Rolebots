@@ -3,8 +3,8 @@ package rolebots
 // The alliance settings (alliance.go and its files).
 //
 // The alliance layer is always on: dues, votes, applications, diplomacy, sovereignty, fleets, command,
-// the frontier and forward offices have no switch. The one switch is founding (settingAllianceFound,
-// default off) and its cap. Same idiom as warsettings.go: a const key, an atomic cache for the hot path,
+// the frontier and forward offices have no switch. The switches are founding (settingAllianceFound,
+// default off) and its cap, and the member lock (settingAllianceLock, default on). Same idiom as warsettings.go: a const key, an atomic cache for the hot path,
 // a boot loader that is never fatal, and a setter that writes the setting before it updates the cache.
 
 import (
@@ -28,6 +28,9 @@ const (
 	// ally for seeking an alliance (allianceSeek) and for a founding cluster (allianceConsiderFounding).
 	// Corporation diplomacy keeps its own StandingDevoted line. Read live through db.CachedSettingFloat.
 	settingAllianceSeekAllyAt = "rolebots.alliance.seekAllyAt"
+	// settingAllianceLock keeps bot member corporations in their alliance: with it on, a member CEO never
+	// walks out (allianceConsiderLeaving). The executor's kicks are untouched. Default on.
+	settingAllianceLock = "rolebots.alliance.lockMembers"
 )
 
 const (
@@ -46,15 +49,25 @@ func allianceSeekAllyAt() float64 {
 var (
 	allianceFoundV    atomic.Bool
 	allianceFoundMaxV atomic.Int64
+	allianceLockV     atomic.Bool
 )
 
-func init() { allianceFoundMaxV.Store(allianceFoundMaxDefault) }
+func init() {
+	allianceFoundMaxV.Store(allianceFoundMaxDefault)
+	allianceLockV.Store(true)
+}
 
 func allianceFoundOn() bool { return allianceFoundV.Load() }
 func allianceFoundMax() int { return int(allianceFoundMaxV.Load()) }
+func allianceLockOn() bool  { return allianceLockV.Load() }
 
-// loadAllianceSettings reads the founding switch and the cap. Never fatal.
+// loadAllianceSettings reads the founding switch, the cap and the member lock. Never fatal.
 func (m *Mod) loadAllianceSettings(ctx context.Context) {
+	if v, ok, err := evedb.GetServerSetting(ctx, m.db, settingAllianceLock); err != nil {
+		rlogf("rolebots: read %s: %v (leaving it on)", settingAllianceLock, err)
+	} else if ok {
+		allianceLockV.Store(strings.TrimSpace(v) != "0")
+	}
 	if v, ok, err := evedb.GetServerSetting(ctx, m.db, settingAllianceFound); err != nil {
 		rlogf("rolebots: read %s: %v (leaving it off)", settingAllianceFound, err)
 	} else if ok {
@@ -77,6 +90,19 @@ func (m *Mod) setAllianceFound(ctx context.Context, on bool) error {
 		return fmt.Errorf("setAllianceFound: %w", err)
 	}
 	allianceFoundV.Store(on)
+	return nil
+}
+
+// setAllianceLock persists the member lock.
+func (m *Mod) setAllianceLock(ctx context.Context, on bool) error {
+	val := "0"
+	if on {
+		val = "1"
+	}
+	if err := evedb.SetServerSetting(ctx, m.db, settingAllianceLock, val); err != nil {
+		return fmt.Errorf("setAllianceLock: %w", err)
+	}
+	allianceLockV.Store(on)
 	return nil
 }
 

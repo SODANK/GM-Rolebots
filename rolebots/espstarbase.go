@@ -25,7 +25,10 @@ type towerRow struct {
 	TowerID  int64
 	CorpID   int64
 	CorpName string
-	Purpose  string
+	// AllianceTicker and AllianceName are the corporation's alliance, empty when it is in none.
+	AllianceTicker string
+	AllianceName   string
+	Purpose        string
 	// PurposeBase is the purpose label without the reactions shape, the filter's value.
 	PurposeBase string
 	Size        string
@@ -106,6 +109,22 @@ type legViewRow struct {
 
 type siegeViewRow struct {
 	System, Region, Attacker, Defender, Phase, Exit, Result string
+	// Each side's alliance ticker and name, empty when the corporation is in none.
+	AttackerTicker, AttackerAlliance string
+	DefenderTicker, DefenderAlliance string
+}
+
+// corpAllianceTag is the corporation's alliance ticker and name, both empty
+// when it is in none (or the alliance is deleted).
+func (m *Mod) corpAllianceTag(ctx context.Context, corpID int64) (ticker, name string) {
+	if corpID == 0 {
+		return "", ""
+	}
+	_ = m.db.QueryRowContext(ctx, `
+		SELECT a.shortName, a.allianceName FROM corporation c
+		  JOIN alliances a ON a.allianceID = c.allianceID AND a.deleted = 0
+		 WHERE c.corporationID = ?`, corpID).Scan(&ticker, &name)
+	return ticker, name
 }
 
 // ceoStarbaseView is the CEO page's card.
@@ -223,6 +242,7 @@ func (m *Mod) towerRowFor(ctx context.Context, p *towerPlan) towerRow {
 		System: systemNameOf(ctx, m, p.SystemID), Status: p.Status, Note: p.Note, FuelSort: -1, SrSort: -1}
 	r.PurposeBase = r.Purpose
 	r.MoonShort = strings.TrimPrefix(r.Moon, r.System+" ")
+	r.AllianceTicker, r.AllianceName = m.corpAllianceTag(ctx, p.CorpID)
 	if reg := m.systemRegion(ctx, p.SystemID); reg != 0 {
 		r.Region = regionNameOf(ctx, m, reg)
 	}
@@ -302,7 +322,7 @@ func (m *Mod) towerRowFor(ctx context.Context, p *towerPlan) towerRow {
 	}
 	r.Flags = towerFlags(r, reinforced)
 	r.Attention = len(r.Flags) > 0
-	r.Search = strings.ToLower(strings.Join([]string{r.CorpName, r.Region, r.System, r.Moon, r.Purpose,
+	r.Search = strings.ToLower(strings.Join([]string{r.CorpName, r.AllianceTicker, r.AllianceName, r.Region, r.System, r.Moon, r.Purpose,
 		r.Size, r.Race, r.Fueler, r.Reaction}, " "))
 	return r
 }
@@ -592,8 +612,10 @@ func (m *Mod) siegeViewRowOf(ctx context.Context, s *siegeRow) siegeViewRow {
 	if reg := m.systemRegion(ctx, s.SystemID); reg != 0 {
 		row.Region = regionNameOf(ctx, m, reg)
 	}
+	row.DefenderTicker, row.DefenderAlliance = m.corpAllianceTag(ctx, s.DefenderCorpID)
 	if s.AttackerCorpID != 0 {
 		row.Attacker = corpNameOf(ctx, m.db, s.AttackerCorpID)
+		row.AttackerTicker, row.AttackerAlliance = m.corpAllianceTag(ctx, s.AttackerCorpID)
 	} else {
 		row.Attacker = "unknown"
 	}
@@ -621,7 +643,10 @@ const tmplCEOStarbase = `
   {{if .Board.Rows}}{{template "rb_towertable" .Board}}{{else}}<p>No towers planned or standing.</p>{{end}}
   {{if .Sieges}}<h4>Sieges</h4>
   <table class="tbl" style="font-size:12px"><tr><th>Region</th><th>System</th><th>Attacker</th><th>Defender</th><th>Phase</th><th>Exit</th></tr>
-    {{range .Sieges}}<tr><td>{{.Region}}</td><td>{{.System}}</td><td>{{.Attacker}}</td><td>{{.Defender}}</td><td>{{.Phase}}</td><td>{{.Exit}}</td></tr>{{end}}
+    {{range .Sieges}}<tr><td>{{.Region}}</td><td>{{.System}}</td>
+      <td>{{.Attacker}}{{if .AttackerTicker}} <span style="color:#9ca3af" title="{{.AttackerAlliance}}">[{{.AttackerTicker}}]</span>{{end}}</td>
+      <td>{{.Defender}}{{if .DefenderTicker}} <span style="color:#9ca3af" title="{{.DefenderAlliance}}">[{{.DefenderTicker}}]</span>{{end}}</td>
+      <td>{{.Phase}}</td><td>{{.Exit}}</td></tr>{{end}}
   </table>{{end}}
   {{if .Reqs}}<h4>Requisitions</h4>
   <table class="tbl" style="font-size:12px"><tr><th>What</th><th>To</th><th>For</th><th>Status</th><th>Budget left</th><th>Due in</th></tr>
@@ -672,7 +697,7 @@ table.sbx .bad { color:#ef4444; }
 .sbx-meter > i { display:block; height:100%; background:var(--accent); border-radius:3px; }
 </style>
 {{if .Bar}}<div class="sbx-bar" data-for="{{.ID}}">
-  <input type="text" data-f="q" placeholder="filter: corporation, region, system, moon, fueler" autocomplete="off">
+  <input type="text" data-f="q" placeholder="filter: corporation, alliance, region, system, moon, fueler" autocomplete="off">
   <select data-f="region"><option value="">every region</option>{{range .Regions}}<option value="{{.Name}}">{{.Name}} ({{.N}})</option>{{end}}</select>
   <select data-f="purpose"><option value="">every purpose</option>{{range .Purposes}}<option>{{.}}</option>{{end}}</select>
   <select data-f="status"><option value="">every plan state</option>{{range .Statuses}}<option>{{.}}</option>{{end}}</select>
@@ -693,7 +718,7 @@ table.sbx .bad { color:#ef4444; }
   data-k-tower="{{.Purpose}} {{.Size}}" data-k-plan="{{.Status}}" data-k-state="{{.State}}" data-k-fuel="{{if ge .FuelSort 0}}{{.FuelSort}}{{end}}"
   data-k-sr="{{if ge .SrSort 0}}{{.SrSort}}{{end}}" data-k-built="{{.Built}}" data-k-pnl="{{.PnLISK}}">
 <tr class="sbx-main"><td>&#9656;</td>
-  {{if $.ShowCorp}}<td><a href="/rolebots/corp/{{.CorpID}}"><span class="clip">{{.CorpName}}</span></a></td>{{end}}
+  {{if $.ShowCorp}}<td><a href="/rolebots/corp/{{.CorpID}}"><span class="clip">{{.CorpName}}</span></a>{{if .AllianceTicker}} <span class="sub" title="{{.AllianceName}}">[{{.AllianceTicker}}]</span>{{end}}</td>{{end}}
   <td>{{.Region}}</td><td>{{.System}}</td>
   <td class="num">{{if .Security}}<span class="sec-{{.SecBand}}">{{.Security}}</span>{{end}}</td>
   <td><span class="clip" title="{{.Moon}}">{{.MoonShort}}</span></td>
@@ -944,7 +969,10 @@ const tmplStarbases = `{{define "content"}}
   <h3>Sieges</h3>
   {{if .SiegeRows}}
   <table class="tbl" style="font-size:12px"><tr><th>Region</th><th>System</th><th>Attacker</th><th>Defender</th><th>Phase</th><th>Exit</th></tr>
-    {{range .SiegeRows}}<tr><td>{{.Region}}</td><td>{{.System}}</td><td>{{.Attacker}}</td><td>{{.Defender}}</td><td>{{.Phase}}</td><td>{{.Exit}}</td></tr>{{end}}
+    {{range .SiegeRows}}<tr><td>{{.Region}}</td><td>{{.System}}</td>
+      <td>{{.Attacker}}{{if .AttackerTicker}} <span style="color:#9ca3af" title="{{.AttackerAlliance}}">[{{.AttackerTicker}}]</span>{{end}}</td>
+      <td>{{.Defender}}{{if .DefenderTicker}} <span style="color:#9ca3af" title="{{.DefenderAlliance}}">[{{.DefenderTicker}}]</span>{{end}}</td>
+      <td>{{.Phase}}</td><td>{{.Exit}}</td></tr>{{end}}
   </table>
   {{else}}<p>No siege under way.</p>{{end}}
 </div>

@@ -101,6 +101,10 @@ func (m *Mod) towerPnL(ctx context.Context, planID, since int64) (net float64, l
 // reviewTowers is the weekly look at every running tower.
 func (m *Mod) reviewTowers(ctx context.Context, c *corpCEO, ch Charter, plans []*towerPlan) {
 	now := clock.Unix()
+	// Read once, and only when a review falls due: whether a cap slot is wanted for the alliance's
+	// sov (sovSlotWanted) and the majority rule's system test.
+	var slotWanted, slotRead bool
+	var contestable func(sys int64) bool
 	for _, p := range plans {
 		if p.Status != towerRunning || now-p.ReviewAt < towerReviewEverySec {
 			continue
@@ -115,13 +119,26 @@ func (m *Mod) reviewTowers(ctx context.Context, c *corpCEO, ch Charter, plans []
 		}
 		net, _ := m.towerPnL(ctx, p.PlanID, now-towerReviewEverySec)
 		bad := net < 0
+		why := "it stopped paying for itself"
 		switch p.Purpose {
 		case purposeDepot:
 			bad = net < -m.weeklyFuelCost(ctx, p)*0.5
 		case purposeFortress:
-			// A fortress is judged by the sovereignty it holds down, not by ISK: bad once its system is no
-			// longer a sov hold (the alliance left, the other towers went, or it was never 0.0).
-			bad = !m.sovHoldSystems(ctx, c.CorpID, plans, p.PlanID)[p.SystemID]
+			// A fortress is judged by the sovereignty it holds down, not by ISK: bad once its system is
+			// neither a sov hold (the other towers went, or it was never 0.0) nor a claim the alliance
+			// holds or still names (the alliance left, or dropped the target).
+			bad = !m.sovHoldSystems(ctx, c.CorpID, plans, p.PlanID)[p.SystemID] &&
+				!m.fortressClaimHolds(ctx, c.CorpID, p.SystemID)
+			why = "its system no longer needs holding for the alliance"
+		case purposeMining, purposeReactions:
+			if !slotRead {
+				slotWanted, slotRead = m.sovSlotWanted(ctx, c.CorpID, plans), true
+				contestable = m.sovContestableFn(ctx)
+			}
+			if !bad && deadWeightTower(slotWanted, contestable(p.SystemID), net, m.weeklyFuelCost(ctx, p)) {
+				bad = true
+				why = "it earns too little for a slot its alliance's sovereignty wants"
+			}
 		}
 		if p.Losses >= 2 {
 			bad = true
@@ -136,7 +153,7 @@ func (m *Mod) reviewTowers(ctx context.Context, c *corpCEO, ch Charter, plans []
 			"reviewed its %s tower at %s: %s this week%s", purposeLabel[p.Purpose], moonNameOf(ctx, m, p.MoonID),
 			iskString(net), map[bool]string{true: fmt.Sprintf(" — bad review %d of %d", p.BadReviews, towerBadReviewsMax), false: ""}[bad])
 		if p.BadReviews >= towerBadReviewsMax {
-			if err := m.startTeardown(ctx, c, p, "it stopped paying for itself"); err != nil {
+			if err := m.startTeardown(ctx, c, p, why); err != nil {
 				m.logBot(c.CharID, logError, "ceo", "teardown: %v", err)
 			}
 			continue
@@ -145,6 +162,43 @@ func (m *Mod) reviewTowers(ctx context.Context, c *corpCEO, ch Charter, plans []
 	}
 	// A corporation that cannot fuel its towers tears the weakest down.
 	m.fuelAffordabilityCheck(ctx, c, ch, plans)
+}
+
+// deadWeightFuelMul is what an earner outside contestable space must net in a week, in weeks of
+// its own fuel, to keep a cap slot its alliance's sov wants (deadWeightTower).
+const deadWeightFuelMul = 1.0
+
+// deadWeightTower is the stricter review of a mining or reactions tower standing where sov is never
+// held (empire, NPC 0.0) while its corporation's cap is full and its alliance has systems to take:
+// it must net deadWeightFuelMul weeks of its fuel, not merely break even, or it gives the slot up. Pure.
+func deadWeightTower(slotWanted, contestable bool, net, weeklyFuel float64) bool {
+	if !slotWanted || contestable || weeklyFuel <= 0 {
+		return false
+	}
+	return net < weeklyFuel*deadWeightFuelMul
+}
+
+// sovSlotWanted is whether the corporation's alliance names systems it does not hold yet while the
+// corporation runs as many capped towers as it may (corpTowerLimit).
+func (m *Mod) sovSlotWanted(ctx context.Context, corpID int64, plans []*towerPlan) bool {
+	allianceID := m.corpAllianceID(ctx, corpID)
+	if allianceID == 0 {
+		return false
+	}
+	held := m.allianceHeldSystems(ctx, allianceID)
+	unheld := false
+	for sys := range m.allianceFrontierSystems(ctx, allianceID) {
+		if !held[sys] {
+			unheld = true
+			break
+		}
+	}
+	if !unheld {
+		return false
+	}
+	limit, _ := m.corpTowerLimit(ctx, corpID, plans, m.openSovPledgeFor(ctx, corpID) != nil)
+	capped, _ := capTowers(plans)
+	return limit > 0 && capped >= limit
 }
 
 // weeklyFuelCost is a tower's week of fuel at value.

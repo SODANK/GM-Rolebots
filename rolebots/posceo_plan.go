@@ -50,6 +50,80 @@ func (m *Mod) heldSystemsWithTower(ctx context.Context, allianceID int64, plans 
 	return len(seen)
 }
 
+// corpTowerLimit is how many towers (fortresses aside, capTowers) the corporation may run, and its
+// eligible members: maxTowersFor, the sov-living extra and, with an open pledge, one over the cap
+// in the pledged system (alliancesovpledge.go).
+func (m *Mod) corpTowerLimit(ctx context.Context, corpID int64, plans []*towerPlan, pledged bool) (limit, eligible int) {
+	members, _ := m.corpMembers(ctx, corpID, 0)
+	for _, cm := range members {
+		if cm.Eligible() {
+			eligible++
+		}
+	}
+	limit = maxTowersFor(eligible)
+	// Living in the alliance's sov takes more towers than a branch in empire does.
+	limit += sovLivingTowers(limit, m.heldSystemsWithTower(ctx, m.corpAllianceID(ctx, corpID), plans))
+	if pledged && limit > 0 {
+		limit++
+	}
+	return limit, eligible
+}
+
+// capTowers counts the corporation's active plans against its cap, and its fortresses apart: a
+// fortress holds the alliance's sov and stands outside the cap (sovFortressMax). Pure.
+func capTowers(plans []*towerPlan) (capped, fortresses int) {
+	for _, p := range plans {
+		if !p.active() {
+			continue
+		}
+		if p.Purpose == purposeFortress {
+			fortresses++
+		} else {
+			capped++
+		}
+	}
+	return capped, fortresses
+}
+
+// signalsFor keeps the signals of one purpose. Pure.
+func signalsFor(sigs []purposeSignal, purpose string) []purposeSignal {
+	var out []purposeSignal
+	for _, s := range sigs {
+		if s.Purpose == purpose {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// targetsUnsurveyed is whether a system the alliance names but does not hold still has moons that
+// neither the corporation nor its friends have surveyed, and no survey order of the corporation's
+// is out on it.
+func (m *Mod) targetsUnsurveyed(ctx context.Context, corpID, allianceID int64, pull map[int64]bool) bool {
+	held := m.allianceHeldSystems(ctx, allianceID)
+	var open []int64
+	for sys := range pull {
+		if !held[sys] {
+			open = append(open, sys)
+		}
+	}
+	if len(open) == 0 {
+		return false
+	}
+	var n int
+	_ = m.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM (
+		  SELECT d.solarSystemID, COUNT(*) AS moons FROM mapDenormalize d
+		   WHERE d.groupID = 8 AND d.solarSystemID IN (`+int64CSV(open)+`) GROUP BY d.solarSystemID) t
+		 WHERE t.moons > (SELECT COUNT(DISTINCT i.moonID) FROM rolebot_corp_moon_intel i
+		                   WHERE i.systemID = t.solarSystemID AND i.surveyedAt >= ?
+		                     AND i.corporationID IN (`+int64CSV(intelFriendsOf(corpID))+`))
+		   AND NOT EXISTS (SELECT 1 FROM rolebot_corp_survey s
+		                    WHERE s.corporationID = ? AND s.systemID = t.solarSystemID AND s.status IN ('open', 'claimed'))`,
+		clock.Unix()-surveyIntelKeep, corpID).Scan(&n)
+	return n > 0
+}
+
 // considerNewTower plans the next tower when the corporation has room, the appetite, a case
 // for a purpose, a site and the money. The outcome line says what it decided and why: the
 // think drops it, the Starbases board's "consider now" shows it.
@@ -57,41 +131,32 @@ func (m *Mod) considerNewTower(ctx context.Context, c *corpCEO, ch Charter, fact
 	if ch.PosAppetite < 0.4 {
 		return fmt.Sprintf("no appetite for towers (%.2f, the line is 0.40)", ch.PosAppetite), nil
 	}
-	members, _ := m.corpMembers(ctx, c.CorpID, 0)
-	eligible := 0
-	for _, cm := range members {
-		if cm.Eligible() {
-			eligible++
-		}
-	}
-	// A tower its alliance pledged to fund (alliancesovpledge.go) may go one over the cap, in the
-	// pledged system only.
 	pledge := m.openSovPledgeFor(ctx, c.CorpID)
-	limit := maxTowersFor(eligible)
-	// Living in the alliance's sov takes more towers than a branch in empire does.
-	limit += sovLivingTowers(limit, m.heldSystemsWithTower(ctx, m.corpAllianceID(ctx, c.CorpID), plans))
-	if pledge != nil && limit > 0 {
-		limit++
-	}
+	limit, eligible := m.corpTowerLimit(ctx, c.CorpID, plans, pledge != nil)
+	allianceID := m.corpAllianceID(ctx, c.CorpID)
 	// The room gates are kept as a reason rather than returned at once: a member scouting for its
 	// alliance (scout) still surveys the alliance's systems below, then stops.
 	blocked := ""
-	active := 0
+	active, fortresses := capTowers(plans)
 	for _, p := range plans {
-		if p.active() {
-			active++
-			if blocked == "" && (p.Status == towerPlanned || p.Status == towerStaging) {
-				// One tower coming together at a time.
-				blocked = fmt.Sprintf("its %s tower at %s is still being %s; one tower comes together at a time",
-					purposeLabel[p.Purpose], moonNameOf(ctx, m, p.MoonID), p.Status)
-			}
+		if p.active() && blocked == "" && (p.Status == towerPlanned || p.Status == towerStaging) {
+			// One tower coming together at a time.
+			blocked = fmt.Sprintf("its %s tower at %s is still being %s; one tower comes together at a time",
+				purposeLabel[p.Purpose], moonNameOf(ctx, m, p.MoonID), p.Status)
 		}
 	}
+	// A fortress stands outside the cap (sovFortressMax of them): a corporation at its cap still
+	// claims and holds its alliance's sov, and plans nothing else.
+	fortressOnly, capWhy := false, ""
 	if blocked == "" && active >= limit {
-		blocked = fmt.Sprintf("it runs %d tower(s), as many as its %d eligible member(s) can hold", active, eligible)
+		capWhy = fmt.Sprintf("it runs %d tower(s), as many as its %d eligible member(s) can hold", active, eligible)
+		if allianceID != 0 && limit > 0 && fortresses < sovFortressMax {
+			fortressOnly = true
+		} else {
+			blocked = capWhy
+		}
 	}
 	ambitious, _ := m.frontierAmbition(ctx, c, ch)
-	allianceID := m.corpAllianceID(ctx, c.CorpID)
 	pull := m.allianceFrontierSystems(ctx, allianceID)
 	scout := ambitious && allianceID != 0 && len(pull) > 0
 	if blocked != "" && !scout {
@@ -153,7 +218,7 @@ func (m *Mod) considerNewTower(ctx context.Context, c *corpCEO, ch Charter, fact
 	occupied := m.occupiedMoons(ctx)
 	// Keep surveying until there are moons a tower could go on, not merely moons known: most
 	// known moons are unusable R4s. Only a corporation that could plant now pays for that round.
-	if blocked == "" && capitalWhy == "" && usableMoonCount(intel, occupied, floor) < surveyWantUsable {
+	if blocked == "" && !fortressOnly && capitalWhy == "" && usableMoonCount(intel, occupied, floor) < surveyWantUsable {
 		if _, err := m.postSurveysWith(ctx, c, ch, hq, surveyOpts{Pull: pull}); err != nil {
 			return "", err
 		}
@@ -162,9 +227,10 @@ func (m *Mod) considerNewTower(ctx context.Context, c *corpCEO, ch Charter, fact
 	// A corporation reaching for unclaimed 0.0 keeps frontier orders out until it knows enough
 	// moons there, whatever it knows nearer home (frontier.go): nearby NPC-null moons would
 	// otherwise fill the list and the surveyors would never fly out. A scout also keeps them out
-	// while no usable moon is known in its alliance's own systems.
+	// while no usable moon is known in its alliance's own systems, or while any target it does not
+	// hold is still unsurveyed: one good moon in one target does not end the hunt in the rest.
 	if ambitious && (usableFrontierCount(intel, occupied, floor, frontier) < frontierWantUsable ||
-		(scout && usableFrontierCount(intel, occupied, floor, pull) == 0)) {
+		(scout && (usableFrontierCount(intel, occupied, floor, pull) == 0 || m.targetsUnsurveyed(ctx, c.CorpID, allianceID, pull)))) {
 		if _, err := m.postSurveysWith(ctx, c, ch, hq, surveyOpts{FrontierOnly: true, Pull: pull}); err != nil {
 			return "", err
 		}
@@ -179,6 +245,12 @@ func (m *Mod) considerNewTower(ctx context.Context, c *corpCEO, ch Charter, fact
 	}
 
 	sigs := m.purposeSignals(ctx, c, facts, plans, intel, floor)
+	if fortressOnly {
+		sigs = signalsFor(sigs, purposeFortress)
+		if len(sigs) == 0 {
+			return capWhy, nil
+		}
+	}
 	if len(sigs) == 0 {
 		return fmt.Sprintf("nothing argues for a tower: no moon in reach earns %s an hour, and no trade, war, "+
 			"factory, lab or reaction case", iskString(floor)), nil
@@ -1006,8 +1078,24 @@ func (m *Mod) purposeSignals(ctx context.Context, c *corpCEO, facts *CorpFacts, 
 		}
 		out = append(out, purposeSignal{Purpose: purposeLab, Need: need, Why: why})
 	}
-	// Fortress: only to hold down sovereignty, a contestable 0.0 system where the corporation
-	// and its alliance already run towers (fortressSystems). No alliance means no sov, so never.
+	// Fortress, to claim: an alliance target nobody holds and no member has towered yet
+	// (sovClaimSet). It needs no moon worth mining; it takes the system by standing in it, armed.
+	if have[purposeFortress] < sovFortressMax {
+		if claim := m.sovClaimSystems(ctx, c.CorpID); len(claim) > 0 {
+			names := make([]string, 0, len(claim))
+			for sys := range claim {
+				names = append(names, m.systemNameCached(ctx, sys))
+			}
+			sort.Strings(names)
+			if len(names) > 4 {
+				names = append(names[:4], fmt.Sprintf("%d more", len(claim)-4))
+			}
+			out = append(out, purposeSignal{Purpose: purposeFortress, Need: sovClaimNeed, Systems: claim,
+				Why: "claiming sovereignty for its alliance in " + strings.Join(names, ", ")})
+		}
+	}
+	// Fortress, to hold: a contestable 0.0 system where the corporation and its alliance already
+	// run towers (fortressSystems). No alliance means no sov, so never.
 	if have[purposeFortress] == 0 {
 		if sov := m.sovHoldSystems(ctx, c.CorpID, plans, 0); len(sov) > 0 {
 			names := make([]string, 0, len(sov))
@@ -1194,6 +1282,9 @@ func (m *Mod) planTower(ctx context.Context, c *corpCEO, ch Charter, facts *Corp
 		if sig.Purpose == purposeRefinery {
 			size = refinerySize(sig.Need)
 		}
+		if sig.Purpose == purposeFortress {
+			size = fortressSize
+		}
 	}
 	race := pickTowerRace(m.charRace(ctx, c.CharID), ch.Xenophobia, m.isotopeCostNear(ctx, site.SystemID))
 	free, err := m.towerFreeCapital(ctx, c.CorpID, ch)
@@ -1205,7 +1296,8 @@ func (m *Mod) planTower(ctx context.Context, c *corpCEO, ch Charter, facts *Corp
 	preferred := size
 	sizes := []string{size}
 	switch sig.Purpose {
-	case purposeMining:
+	case purposeMining, purposeFortress:
+		// A fortress steps down too: a Small one holding the system beats a Medium one saved for.
 		sizes = towerSizesFrom(size)
 	case purposeRefinery:
 		// Never Small: a Small tower's 1,375 CPU cannot power a Medium
@@ -1254,8 +1346,12 @@ func (m *Mod) planTower(ctx context.Context, c *corpCEO, ch Charter, facts *Corp
 	_ = m.openCommit(ctx, c.CorpID, towerSaveCommit, p.PlanID, keep)
 	why := sig.Why
 	if size != preferred {
-		why += fmt.Sprintf("; a %s tower for now, as it cannot yet afford the %s the moon is worth",
-			sizeLabel(size), sizeLabel(preferred))
+		worth := "the moon is worth"
+		if sig.Purpose == purposeFortress {
+			worth = "a fortress wants"
+		}
+		why += fmt.Sprintf("; a %s tower for now, as it cannot yet afford the %s %s",
+			sizeLabel(size), sizeLabel(preferred), worth)
 	}
 	done := fmt.Sprintf("planned a %s %s %s tower at %s (%s, %d structures; %s to build and keep fuelled), supplied from %s %d jump(s) away — %s",
 		sizeLabel(size), raceLabel(race), purposeLabel[sig.Purpose], moonNameOf(ctx, m, site.MoonID),
