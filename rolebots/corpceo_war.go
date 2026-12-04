@@ -1040,9 +1040,10 @@ const warHoldMul = 0.35
 
 // warHoldTerm is the abstract tier's undock hold: a pilot of a corporation at
 // war, in a system a war enemy works or lives in, prefers work done from a
-// station. A multiplier on the draw, never a refusal.
+// station. A multiplier on the draw, never a refusal. A trade run counts: its cargo crosses the
+// same gates a courier's does (exposure.go).
 func warHoldTerm(corpID, sysID int64, slug string) float64 {
-	if slug != ActMining && slug != ActCourier {
+	if slug != ActMining && slug != ActCourier && slug != ActTrade {
 		return 1
 	}
 	if !relWarEnemySystem(corpID, sysID) {

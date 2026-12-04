@@ -305,8 +305,14 @@ type TaskDef struct {
 	Detail func(m *Mod, ctx context.Context, st *SimState) string
 	// Posture drives the embodied projection.
 	Posture Posture
-	// Exposed says whether a bot doing this in unwatched space can be jumped by NPCs.
+	// Exposed says whether a bot doing this in unwatched space can be jumped by NPC rats, which live on
+	// belts and sites. It says nothing about other pilots: every bot in space is prey to those
+	// (exposure.go) unless Sheltered. validateTaskRegistry makes every in-space posture choose:
+	// Exposed, or a reason in npcSafeReason.
 	Exposed bool
+	// Sheltered says a bot doing this in space sits inside a force field that admits it (its
+	// corporation's tower), the one place in space another pilot cannot reach it (exposure.go).
+	Sheltered bool
 	// Loots says whether a bot doing this stops to open what it kills (beltloot.go). It differs from
 	// Exposed: a miner that beats off a spawn does not loot, since its hold is full of rock. Only tasks
 	// that look for kills and can dispose of the proceeds set it.
@@ -352,6 +358,47 @@ func postureFor(phase string) Posture {
 		return d.Posture
 	}
 	return PostureIdle
+}
+
+// npcSafeReason names every phase that puts a ship in space somewhere rats do not reach, with why.
+// A new in-space phase must either be Exposed or be listed here (npcExposureProblem), so a task
+// cannot dodge the belt encounter roll by leaving a flag off. Bot-versus-bot exposure is not
+// decided here: every ship in space is prey to pilots (exposure.go).
+var npcSafeReason = map[TaskKind]string{
+	TaskTravel:          "between gates; rats live on belts",
+	TaskTravelDock:      "on a station's door, under its guns",
+	TaskProcureDropShip: "a trip home; travel rules",
+	TaskPiracyLieLow:    "off-grid, nowhere near a belt",
+	TaskGangWait:        "holding on a gate or a station, not a belt",
+	TaskGangGankStage:   "staged on a gate one jump out",
+	TaskGangFormUp:      "formed up off the staging station",
+	TaskTowerJob:        "inside its corporation's force field",
+	TaskTowerRefine:     "inside its corporation's force field",
+	TaskPosHaul:         "at a tower or a structure, not a belt",
+	TaskPosSurvey:       "scanning moons, not belts",
+	TaskConscriptForm:   "with a player's fleet, which a player is watching",
+	TaskConscriptEscort: "with a player's fleet, which a player is watching",
+	TaskConscriptFight:  "with a player's fleet, which a player is watching",
+	TaskConscriptHold:   "with a player's fleet, which a player is watching",
+}
+
+// npcExposureProblem is the registry check for one task's exposure flags: "" when they are coherent.
+func npcExposureProblem(d TaskDef) string {
+	switch d.Posture {
+	case PostureDocked, PostureIdle:
+		if d.Sheltered {
+			return fmt.Sprintf("%q is Sheltered but docked — shelter is only for a ship in space", d.Kind)
+		}
+		return ""
+	}
+	if d.Exposed && npcSafeReason[d.Kind] != "" {
+		return fmt.Sprintf("%q is Exposed and also listed in npcSafeReason — pick one", d.Kind)
+	}
+	if !d.Exposed && npcSafeReason[d.Kind] == "" {
+		return fmt.Sprintf("%q puts a ship in space but is neither Exposed nor in npcSafeReason — "+
+			"say whether rats reach it", d.Kind)
+	}
+	return ""
 }
 
 // exposedPhase reports whether a bot in this phase is exposed to NPC
@@ -408,6 +455,9 @@ func validateTaskRegistry() error {
 		}
 		if def.Step == nil {
 			problems = append(problems, fmt.Sprintf("%q has no Step — a bot entering it would stall", kind))
+		}
+		if p := npcExposureProblem(def); p != "" {
+			problems = append(problems, p)
 		}
 	}
 	if len(problems) > 0 {
@@ -677,7 +727,7 @@ func init() {
 		{TaskCourierDeliver, "Delivering the courier crate at the drop station"},
 	} {
 		registerTask(TaskDef{
-			Kind: p.kind, Label: p.label, Posture: PostureDocked,
+			Kind: p.kind, Label: p.label, Posture: PostureDocked, Detail: detailCourier,
 			Step: (*Mod).courierStep,
 		})
 	}
@@ -734,8 +784,10 @@ func init() {
 		Step: (*Mod).gangStep,
 	})
 	registerTask(TaskDef{
+		// On the miners' belt, so the miners' rats reach it; the patrol's cover spares it as it
+		// spares them (abstractCombatPass).
 		Kind: TaskGangHaulLoad, Label: "Gang op — emptying the cans",
-		Posture: PostureHold, Step: (*Mod).gangStep,
+		Posture: PostureHold, Exposed: true, Step: (*Mod).gangStep,
 	})
 	registerTask(TaskDef{
 		Kind: TaskGangHaulDrop, Label: "Gang op — dropping the haul off",

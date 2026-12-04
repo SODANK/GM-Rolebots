@@ -35,9 +35,8 @@ var (
 	targetCensusV  *targetCensus
 )
 
-// targetCensusNow reads the exposed roster in one query. The phase list comes
-// from the task registry, as exposedBotsBySystem's does, so a task registered
-// as exposed is prey the moment it exists.
+// targetCensusNow reads the exposed roster in one query: every bot in space and
+// not sheltered (exposure.go), as exposedBotsBySystem counts them.
 func (m *Mod) targetCensusNow(ctx context.Context) *targetCensus {
 	now := clock.Unix()
 	targetCensusMu.Lock()
@@ -49,26 +48,14 @@ func (m *Mod) targetCensusNow(ctx context.Context) *targetCensus {
 	targetCensusMu.Unlock()
 
 	c := &targetCensus{at: now, bySys: map[int64][]censusTarget{}}
-	var phases []string
-	for kind, def := range taskRegistry {
-		if def.Exposed {
-			phases = append(phases, string(kind))
-		}
-	}
-	if len(phases) == 0 {
-		return c
-	}
-	args := make([]interface{}, len(phases))
-	for i, p := range phases {
-		args[i] = p
-	}
+	where, args := pvpExposedWhere()
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT c.solarSystemID, c.corporationID, COALESCE(c.securityRating, 0), COALESCE(c.bounty, 0),
 		       CAST(COALESCE(JSON_VALUE(s.data, '$.piracyHeatUntil'), '0') AS SIGNED)
 		FROM rolebot_state s
 		JOIN rolebot_characters rb ON rb.characterID = s.characterID AND rb.enabled = 1
 		JOIN character_ c ON c.characterID = s.characterID
-		WHERE s.phase IN (`+placeholders(len(phases))+`) AND COALESCE(c.stationID, 0) = 0`, args...)
+		WHERE `+where, args...)
 	if err != nil {
 		// An empty census sends nobody anywhere, which is the direction a failed
 		// read should fail in: the trips fall back to the belt sweep.

@@ -27,19 +27,8 @@ var gankAbstractRefused sync.Map // key [2]int64{gangID, victimID}, value unix s
 // gankOnce runs one gank fleet's turn in an unwatched camp system. scoutCharID
 // is the scout the predation pass found there.
 func (m *Mod) gankOnce(ctx context.Context, scoutCharID, sysID int64, g *Gang) bool {
-	if g == nil || !gankOn() {
-		return false
-	}
-	gs := &g.State
-	if gs.GankCall != nil || gs.PirSystemID != sysID {
-		return false
-	}
-	scout := m.pvpCombatantFor(ctx, scoutCharID, RoleScout)
-	if scout == nil {
-		return false
-	}
-	strikers := m.gankStagedStrikers(ctx, g)
-	if len(strikers) == 0 {
+	scout, strikers, ok := m.gankSide(ctx, scoutCharID, sysID, g)
+	if !ok {
 		return false
 	}
 	pirates := append([]*pvpCombatant{scout}, strikers...)
@@ -47,6 +36,34 @@ func (m *Mod) gankOnce(ctx context.Context, scoutCharID, sysID int64, g *Gang) b
 	if victimID == 0 {
 		return false
 	}
+	return m.gankStrike(ctx, scoutCharID, sysID, g, scout, strikers, victimID)
+}
+
+// gankSide is a gank fleet's line in an unwatched camp system: the scout found there and the
+// strikers staged. ok is false when the op is off, already striking, elsewhere, or has nobody staged.
+func (m *Mod) gankSide(ctx context.Context, scoutCharID, sysID int64, g *Gang) (
+	scout *pvpCombatant, strikers []*pvpCombatant, ok bool) {
+	if g == nil || !gankOn() {
+		return nil, nil, false
+	}
+	gs := &g.State
+	if gs.GankCall != nil || gs.PirSystemID != sysID {
+		return nil, nil, false
+	}
+	scout = m.pvpCombatantFor(ctx, scoutCharID, RoleScout)
+	if scout == nil {
+		return nil, nil, false
+	}
+	strikers = m.gankStagedStrikers(ctx, g)
+	return scout, strikers, len(strikers) > 0
+}
+
+// gankStrike is the gank on one chosen mark: the scout reads its hold, the call is made or let
+// go, and a landed strike is filed. The snapshot pass (gankOnce) and the gate intercept
+// (transit_intercept.go) both land here. True when the strike went in.
+func (m *Mod) gankStrike(ctx context.Context, scoutCharID, sysID int64, g *Gang,
+	scout *pvpCombatant, strikers []*pvpCombatant, victimID int64) bool {
+	gs := &g.State
 	victim := m.pvpCombatantFor(ctx, victimID, RoleCombat)
 	if victim == nil {
 		return false
@@ -59,13 +76,10 @@ func (m *Mod) gankOnce(ctx context.Context, scoutCharID, sysID int64, g *Gang) b
 			return false
 		}
 	}
-	items, err := evedb.GetShipCargoByShip(ctx, m.db, victim.ShipID)
+	// The scan reads a courier's package for the goods it stands for (courier_risk.go).
+	cargo, err := m.shipCargoScan(ctx, victim.ShipID)
 	if err != nil {
 		return false
-	}
-	cargo := make([]gankCargoItem, 0, len(items))
-	for _, it := range items {
-		cargo = append(cargo, gankCargoItem{TypeID: it.TypeID, Qty: it.Quantity})
 	}
 	prices, _ := evedb.TypeValues(ctx, m.db, gankTypeIDs(cargo))
 	value := gankCargoValue(cargo, prices)

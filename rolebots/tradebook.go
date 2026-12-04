@@ -30,6 +30,7 @@ const (
 	tradeKindPrice  = "price"  // repriced a resting order
 	tradeKindHaul   = "haul"   // a completed run, both legs, with its margin
 	tradeKindFee    = "fee"    // broker fee paid to leave an order resting
+	tradeKindLoss   = "loss"   // a run's goods destroyed with the ship carrying them
 )
 
 const (
@@ -145,7 +146,35 @@ func (m *Mod) countTrade(e tradeEntry) {
 			d.FeesPaid += e.Value
 			d.Profit += e.Profit
 		})
+	case tradeKindLoss:
+		bumpStats(e.CharID, func(d *statDelta) { d.Profit += e.Profit })
 	}
+}
+
+// bookTradeLoss writes off a live run's goods when the ship carrying them dies (loseHull): the
+// units of the run's type still in the hold, at what they cost. The run itself ends with the
+// reset; without this line the money spent on it would vanish from the books.
+func (m *Mod) bookTradeLoss(ctx context.Context, charID, shipID, sysID int64) {
+	st, err := loadState(ctx, m.db, charID)
+	if err != nil || st == nil || st.Data.TradeTypeID == 0 || st.Data.TradeUnitCost <= 0 || shipID == 0 {
+		return
+	}
+	d := st.Data
+	var qty int64
+	if err := m.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) FROM entity
+		WHERE locationID = ? AND flag = 5 AND typeID = ?`, shipID, d.TradeTypeID).Scan(&qty); err != nil || qty <= 0 {
+		return
+	}
+	value := d.TradeUnitCost * float64(qty)
+	m.bookTrade(ctx, tradeEntry{
+		CharID: charID, Kind: tradeKindLoss, TypeID: d.TradeTypeID, TypeName: m.typeNameOr(ctx, d.TradeTypeID),
+		Qty: qty, Price: d.TradeUnitCost, Value: value, Profit: -value, System: sysID,
+		FromSys: m.stationSystemOf(ctx, d.TradeBuyStationID),
+		Note:    "destroyed in transit",
+	})
+	m.logBot(charID, logInfo, "trade", "lost %d × %s with the ship — %s written off",
+		qty, m.typeNameOr(ctx, d.TradeTypeID), iskWords(value))
 }
 
 // pruneTradeBook drops entries past the retention window, called from the order sweep. It deletes in chunks,

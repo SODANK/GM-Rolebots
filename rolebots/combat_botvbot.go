@@ -99,6 +99,8 @@ func (m *Mod) startBotPvP() {
 }
 
 func (m *Mod) botPvPPass(ctx context.Context) {
+	// The gate camps the crossing travelers ask about (transit_intercept.go).
+	m.rebuildCampIndex(ctx)
 	m.piratePredationPass(ctx)
 	// The lawful sibling of the predation pass (combat_engage.go): without it a combat patrol
 	// in unwatched space never starts anything with a rival fleet.
@@ -924,18 +926,42 @@ func (m *Mod) piratePredationPass(ctx context.Context) {
 // predateOnce runs one pirate group's ambush attempt in one system.
 // Reports whether an engagement actually happened.
 func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gang) bool {
-	lb, err := m.loadRun(ctx, leaderCharID)
-	if err != nil {
+	lb, pirates := m.pirateSide(ctx, leaderCharID, sysID, g)
+	if lb == nil {
 		return false
 	}
 
-	// The pirate side: the leader plus its pack-mates standing in the same
-	// system with hulls under them.
+	// The prey: a bot in space in the same system that is not ours, not corp family and
+	// not under this pass's amnesty. Outside policed space a site runner is the pick (raid.go).
+	siteBias := raidOn() && secBand(m.systemSecurity(ctx, sysID)) != BandPoliced
+	victimID, siteVictim := m.pickAbstractPrey(ctx, sysID, pirates, siteBias)
+	if victimID == 0 {
+		return false
+	}
+	// The ambush roll: how often prowling corners somebody, scaled by the leader's hunger for
+	// trouble; a pilot pinned in a deadspace pocket is easier to corner.
+	chance := botPvPAmbushBase * (lb.Tune.PatrolEncounterChance / abstractPatrolEncounterChance)
+	if siteVictim {
+		chance *= dialRaidAmbushMul.Get()
+	}
+	if rand.Float64() >= chance {
+		return false
+	}
+	return m.ambush(ctx, lb, pirates, sysID, g, victimID)
+}
+
+// pirateSide is a pirate group's side of an ambush: the leader plus its pack-mates standing in
+// the same system with hulls under them. lb is nil when the leader has no measurable ship.
+func (m *Mod) pirateSide(ctx context.Context, leaderCharID, sysID int64, g *Gang) (*botRun, []*pvpCombatant) {
+	lb, err := m.loadRun(ctx, leaderCharID)
+	if err != nil {
+		return nil, nil
+	}
 	var pirates []*pvpCombatant
 	if lead := m.pvpCombatantFor(ctx, leaderCharID, RoleCombat); lead != nil {
 		pirates = append(pirates, lead)
 	} else {
-		return false
+		return nil, nil
 	}
 	if g != nil {
 		members, err := gangMembers(ctx, m.db, g.GangID)
@@ -952,24 +978,15 @@ func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gan
 			}
 		}
 	}
+	return lb, pirates
+}
 
-	// The prey: a working, exposed bot in the same system that is not ours, not corp family and
-	// not under this pass's amnesty. Outside policed space a site runner is the pick (raid.go).
-	siteBias := raidOn() && secBand(m.systemSecurity(ctx, sysID)) != BandPoliced
-	victimID, siteVictim := m.pickAbstractPrey(ctx, sysID, pirates, siteBias)
-	if victimID == 0 {
-		return false
-	}
-	// The ambush roll: how often prowling corners somebody, scaled by the leader's hunger for
-	// trouble; a pilot pinned in a deadspace pocket is easier to corner.
-	chance := botPvPAmbushBase * (lb.Tune.PatrolEncounterChance / abstractPatrolEncounterChance)
-	if siteVictim {
-		chance *= dialRaidAmbushMul.Get()
-	}
-	if rand.Float64() >= chance {
-		return false
-	}
-
+// ambush is a pirate group's engagement with one chosen victim, once the group has cornered it:
+// the demand, the chase, the dead filed. The snapshot pass (predateOnce) and the gate intercept
+// (transit_intercept.go) both land here. Reports whether an engagement happened.
+func (m *Mod) ambush(ctx context.Context, lb *botRun, pirates []*pvpCombatant, sysID int64, g *Gang,
+	victimID int64) bool {
+	leaderCharID := lb.CharID
 	vb, err := m.loadRun(ctx, victimID)
 	if err != nil {
 		return false
@@ -1124,82 +1141,60 @@ func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gan
 	return true
 }
 
-// pickAbstractPrey finds one working bot worth robbing in the system: exposed, hull under
-// it, not in the pirates' gang or corporation, not under amnesty. Random among candidates so
+// pickAbstractPrey finds one bot worth robbing in the system: in space in any phase that is
+// not sheltered (exposure.go), not in the pirates' gang or corporation, not under amnesty
+// (preyAcceptable). Random among candidates so
 // a busy belt spreads the pain. siteBias weighs a site runner up (raid.go); siteVictim
 // reports that the pick was one.
 func (m *Mod) pickAbstractPrey(ctx context.Context, sysID int64, pirates []*pvpCombatant,
 	siteBias bool) (pick int64, siteVictim bool) {
-	pirateChars := map[int64]bool{}
 	pirateCorps := map[int64]bool{}
 	for _, p := range pirates {
 		if p != nil {
-			pirateChars[p.CharID] = true
 			pirateCorps[p.CorpID] = true
 		}
 	}
-	var phases []string
-	for kind, def := range taskRegistry {
-		if def.Exposed {
-			phases = append(phases, string(kind))
-		}
-	}
-	args := []interface{}{}
-	for _, p := range phases {
-		args = append(args, p)
-	}
+	// Everyone in space, whatever the phase (exposure.go): the miner on the belt and the
+	// hauler crossing to the next gate alike.
+	where, args := pvpExposedWhere()
 	args = append(args, sysID)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT s.characterID, c.corporationID, s.phase
 		FROM rolebot_state s
 		JOIN rolebot_characters rb ON rb.characterID = s.characterID AND rb.enabled = 1
 		JOIN character_ c ON c.characterID = s.characterID
-		WHERE s.phase IN (`+placeholders(len(phases))+`)
-		  AND c.solarSystemID = ? AND COALESCE(c.stationID, 0) = 0
+		WHERE `+where+` AND c.solarSystemID = ?
 		ORDER BY RAND()`, args...)
 	if err != nil {
 		return 0, false
 	}
 	defer rows.Close()
-	// Weighted reservoir over every acceptable victim: uniform among strangers, but a victim
-	// from a corporation the pack's own has marked (preyMarkWeight) is several times likelier.
-	total := 0.0
+	type cand struct {
+		charID, corpID int64
+		phase          string
+	}
+	var cands []cand
 	for rows.Next() {
-		var charID, corpID int64
-		var phase string
-		// A logged-off ship is not in space to be caught.
-		if rows.Scan(&charID, &corpID, &phase) != nil || popIsOffline(charID) {
-			continue
+		var c cand
+		if rows.Scan(&c.charID, &c.corpID, &c.phase) == nil {
+			cands = append(cands, c)
 		}
-		if pirateChars[charID] || pirateCorps[corpID] || underAmnesty(charID) {
-			continue
-		}
-		// Kin: the same alliance or the same employer faction (kinship.go). Asked of every pirate
-		// in the pack, so one Guristas pilot in the gang spares a Guristas colleague.
-		kin := false
-		for _, p := range pirates {
-			if p != nil && m.kinToPilot(ctx, p.Self, charID) {
-				kin = true
-				break
-			}
-		}
-		if kin {
-			continue
-		}
-		// Somebody the pack thinks well of is not prey (wouldRob, piracy_prey.go); one pack member's
-		// friendship is enough. A friend is spared, a stranger of an opposed flag is not (standings.go).
-		spared := false
-		for _, p := range pirates {
-			if p != nil && m.standingToPilot(ctx, p.Self, charID) >= StandingLiked {
-				spared = true
-				break
-			}
-		}
-		if spared {
+	}
+	rows.Close()
+	// Weighted reservoir over every acceptable victim: uniform among strangers, but a victim
+	// from a corporation the pack's own has marked (preyMarkWeight) is several times likelier,
+	// and one crossing the system is harder to land on than one parked working (preyVisibility).
+	total := 0.0
+	for _, c := range cands {
+		charID, corpID, phase := c.charID, c.corpID, c.phase
+		if !m.preyAcceptable(ctx, pirates, charID, corpID) {
 			continue
 		}
 		rw := raidPreyWeight(siteBias, phase)
-		w := preyMarkWeight(pirateCorps, corpID) * rw
+		w := preyMarkWeight(pirateCorps, corpID) * rw * preyVisibility(phase)
+		if w <= 0 {
+			continue
+		}
 		total += w
 		if rand.Float64()*total < w {
 			pick, siteVictim = charID, rw > 1

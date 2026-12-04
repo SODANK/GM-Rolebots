@@ -63,60 +63,16 @@ func courierOpportunity(m *Mod, ctx context.Context, b *botRun) (float64, string
 	if len(contracts) == 0 {
 		return 0, "no contracts available"
 	}
-
-	// Read the bot's balance and cargo capacity.
-	var balance float64
-	m.db.QueryRowContext(ctx,
-		`SELECT balance FROM character_ WHERE characterID = ?`,
-		b.CharID).Scan(&balance)
-	spend := spendable(balance)
-
-	cargoM3 := m.shipCargoCapacity(ctx, b)
-	if cargoM3 <= 0 {
-		// Estimate when the ship is not boarded.
-		cargoM3 = 5000
+	// The same pick the planner makes (courierBest), so "worth doing" here is a contract the
+	// planner will then find.
+	best, why, err := m.courierBest(ctx, b, contracts)
+	if err != nil {
+		return 0, "no route data"
 	}
-
-	minISK := courierAcceptMinISKPerJump
-	if vs, ok, _ := evedb.GetServerSetting(ctx, m.db, "courier.acceptMinISKPerJump"); ok {
-		if v, err := strconv.ParseFloat(vs, 64); err == nil && v > 0 {
-			minISK = v
-		}
+	if best == nil {
+		return 0, "no contracts worth taking (" + why + ")"
 	}
-
-	best := 0.0
-	var nSelf, nVol, nCollat, nRoute, nPay int
-	for _, c := range contracts {
-		if c.IssuerID == b.CharID {
-			nSelf++
-			continue
-		}
-		if c.Volume > cargoM3 {
-			nVol++
-			continue
-		}
-		if c.Collateral > spend {
-			nCollat++
-			continue
-		}
-		jumps := m.courierJumpsBetween(ctx, b, c.PickupStationID, c.DropStationID)
-		if jumps <= 0 || jumps > courierMaxJumps {
-			nRoute++
-			continue
-		}
-		iskPerJump := c.TotalReward / float64(jumps)
-		if iskPerJump < minISK {
-			nPay++
-			continue
-		}
-		if iskPerJump > best {
-			best = iskPerJump
-		}
-	}
-	if best <= 0 {
-		return 0, fmt.Sprintf("no contracts worth taking (%d collat/%d vol/%d route/%d pay)", nCollat, nVol, nRoute, nPay)
-	}
-	return 1.0 + best/100000, fmt.Sprintf("%.0f ISK/jump best contract", best)
+	return 1.0 + best.score/100000, fmt.Sprintf("%.0f ISK/jump best contract", best.score)
 }
 
 // ── planner ───────────────────────────────────────────────────────────────
@@ -127,8 +83,9 @@ func (m *Mod) courierAcceptPlan(ctx context.Context, b *botRun) error {
 	st := b.State
 	st.Activity = ActCourier
 
-	// A trade ship is required.
-	ready, err := m.ensureActivityShip(ctx, b, ActTrade)
+	// A hauler is required: the trader's fit (jobFor), flown as a courier, so a fetch or a purchase
+	// resumes courier work rather than trading.
+	ready, err := m.ensureActivityShip(ctx, b, ActCourier)
 	if err != nil {
 		return err
 	}
@@ -140,76 +97,12 @@ func (m *Mod) courierAcceptPlan(ctx context.Context, b *botRun) error {
 	if err != nil {
 		return fmt.Errorf("listing courier contracts: %w", err)
 	}
-
-	var balance float64
-	m.db.QueryRowContext(ctx,
-		`SELECT balance FROM character_ WHERE characterID = ?`,
-		b.CharID).Scan(&balance)
-	spend := spendable(balance)
-
-	cargoM3 := m.shipCargoCapacity(ctx, b)
-	if cargoM3 <= 0 {
-		cargoM3 = 5000
-	}
-
-	minISK := courierAcceptMinISKPerJump
-	if vs, ok, _ := evedb.GetServerSetting(ctx, m.db, "courier.acceptMinISKPerJump"); ok {
-		if v, err := strconv.ParseFloat(vs, 64); err == nil && v > 0 {
-			minISK = v
-		}
-	}
-
-	type candidate struct {
-		listing    evedb.CourierListing
-		jumps      int
-		iskPerJump float64
-	}
-	var best *candidate
-
-	// Skip contracts other pilots are already flying for: the accept happens at the pickup
-	// station, so all but the first pilot would arrive to find it taken.
-	claimed := m.claimedCouriers(ctx, b.CharID)
-	// The pilot's own horizon (reach) is the reachability test and gives the length of the
-	// leg to the pickup, which the score includes.
-	reach, err := m.reachFrom(ctx, b.SystemID, rulesForBot(b))
+	best, why, err := m.courierBest(ctx, b, contracts)
 	if err != nil {
 		return err
 	}
-	stationSys := m.courierStationSystems(ctx, contracts)
-
-	for _, c := range contracts {
-		if c.IssuerID == b.CharID {
-			continue
-		}
-		if claimed[c.MissionID] != 0 {
-			continue
-		}
-		if c.Volume > cargoM3 {
-			continue
-		}
-		if c.Collateral > spend {
-			continue
-		}
-		pickupJumps, ok := reach[stationSys[c.PickupStationID]]
-		if !ok {
-			continue
-		}
-		// The route (a Dijkstra per call) runs only for what survived the cheap gates above.
-		jumps := m.courierJumpsBetween(ctx, b, c.PickupStationID, c.DropStationID)
-		if jumps <= 0 || jumps > courierMaxJumps {
-			continue
-		}
-		iskPerJump := c.TotalReward / float64(jumps+pickupJumps)
-		if iskPerJump < minISK {
-			continue
-		}
-		if best == nil || iskPerJump > best.iskPerJump {
-			best = &candidate{listing: c, jumps: jumps, iskPerJump: iskPerJump}
-		}
-	}
-
 	if best == nil {
-		return fmt.Errorf("%w: no courier contracts pass the filters", errNoFitAvailable)
+		return fmt.Errorf("%w: no courier contracts pass the filters (%s)", errNoFitAvailable, why)
 	}
 
 	// Record the contract being pursued.
@@ -221,9 +114,9 @@ func (m *Mod) courierAcceptPlan(ctx context.Context, b *botRun) error {
 	st.Data.CourierVolumeM3 = best.listing.Volume
 
 	m.logBot(b.CharID, logInfo, "courier",
-		"accepting contract %d: %.0f ISK reward, %.0f ISK collateral, %.0f m³, %d jumps (%.0f ISK/jump)",
+		"accepting contract %d: %.0f ISK reward, %.0f ISK collateral, %.0f m³, %d jumps (%.0f ISK/jump after a %.0f%% loss risk)",
 		best.listing.MissionID, best.listing.TotalReward, best.listing.Collateral,
-		best.listing.Volume, best.jumps, best.iskPerJump)
+		best.listing.Volume, best.jumps, best.score, best.risk*100)
 
 	// Resolve the pickup station's system.
 	pickupSysID := m.stationSystemOf(ctx, best.listing.PickupStationID)
@@ -263,16 +156,12 @@ func (m *Mod) courierStep(ctx context.Context, b *botRun) (bool, error) {
 		}
 
 		d.CourierCrateID = crateID
-		// The package travels with the bot: delivery checks that it is at the drop station.
-		// Selection already capped the contract's volume at this hull's hold.
-		if err := m.moveItemToCargo(ctx, b, crateID); err != nil {
-			m.logBot(b.CharID, logError, "courier",
-				"accepted contract %d but could not load package %d: %v", d.CourierMissionID, crateID, err)
-		}
+		d.CourierLoadTries = 0
 		m.logBot(b.CharID, logInfo, "courier",
-			"accepted contract %d, crate %d — hauling to drop", d.CourierMissionID, crateID)
+			"accepted contract %d, crate %d — loading for the drop", d.CourierMissionID, crateID)
 
-		// Dwell briefly, then travel to the drop station.
+		// Dwell briefly, then load and travel to the drop station (TaskCourierHaul). The load is
+		// checked there, so a package that will not go into the hold is never flown without.
 		st.Phase = string(TaskCourierHaul)
 		d.LegEndsAt = now + 15 // 15s dwell at pickup
 		return true, saveState(ctx, m.db, st)
@@ -281,6 +170,27 @@ func (m *Mod) courierStep(ctx context.Context, b *botRun) (bool, error) {
 		// Waiting at pickup before departure.
 		if now < d.LegEndsAt {
 			return false, nil
+		}
+		// The package goes in the hold first: delivery checks it is at the drop station, so a
+		// trip without it is a trip for nothing.
+		if !m.courierCrateAboard(ctx, b, d.CourierCrateID) {
+			if err := m.courierLoadCrate(ctx, b, d.CourierCrateID); err != nil {
+				d.CourierLoadTries++
+				if d.CourierLoadTries >= courierMaxLoadTries {
+					m.logBot(b.CharID, logError, "courier",
+						"could not load package %d for contract %d after %d tries (%v) — giving the contract up",
+						d.CourierCrateID, d.CourierMissionID, d.CourierLoadTries, err)
+					if ferr := evedb.FailCourierMission(ctx, m.db, d.CourierMissionID); ferr != nil {
+						rlogf("rolebots: give up courier mission=%d: %v", d.CourierMissionID, ferr)
+					}
+					m.clearCourierState(st)
+					return true, saveState(ctx, m.db, st)
+				}
+				m.logBot(b.CharID, logWarn, "courier",
+					"package %d would not load (%v) — trying again shortly", d.CourierCrateID, err)
+				d.LegEndsAt = now + 60
+				return false, saveState(ctx, m.db, st)
+			}
 		}
 		// Travel to the drop station.
 		dropSysID := m.stationSystemOf(ctx, d.CourierDropStation)
@@ -381,20 +291,286 @@ func (m *Mod) courierStationSystems(ctx context.Context, contracts []evedb.Couri
 	return out
 }
 
-// courierJumpsBetween returns the jump count between two stations using the
-// bot's own travel rules. A Dijkstra per call: run it only for contracts
-// that have passed every cheap gate.
-func (m *Mod) courierJumpsBetween(ctx context.Context, b *botRun, fromStation, toStation int64) int {
+// courierRoute returns the systems from one station's system to another's under the bot's own
+// travel rules, hauler's danger price included (travelRulesFor), so a contract is judged on the
+// road the bot would really fly. nil with ok for a same-system contract; ok false when there is
+// no road. A Dijkstra per call: run it only for contracts that have passed every cheap gate.
+func (m *Mod) courierRoute(ctx context.Context, b *botRun, fromStation, toStation int64) (path []int64, ok bool) {
 	fromSys, toSys := m.stationSystemOf(ctx, fromStation), m.stationSystemOf(ctx, toStation)
 	if fromSys == 0 || toSys == 0 {
-		return -1
+		return nil, false
 	}
 	if fromSys == toSys {
+		return nil, true
+	}
+	r := m.travelRulesFor(ctx, b)
+	m.primeGateDanger(ctx, r)
+	path, err := m.route(ctx, fromSys, toSys, r)
+	if err != nil || len(path) == 0 {
+		return nil, false
+	}
+	return path, true
+}
+
+// ── the pick ──────────────────────────────────────────────────────────────
+
+// courierLossPerDanger is the chance of losing the cargo per unit of a lane's recorded
+// violence (laneDanger), and courierMaxLoss caps a route's total: a courier prices the gates
+// it must cross against the collateral it would forfeit there.
+const (
+	courierLossPerDanger = 0.03
+	courierMaxLoss       = 0.6
+	// courierExpirySlackSec is the margin a pick keeps under the contract's deadline.
+	courierExpirySlackSec = 15 * 60
+)
+
+// courierPick is one contract the pilot could fly, scored.
+type courierPick struct {
+	listing evedb.CourierListing
+	jumps   int     // pickup to drop
+	risk    float64 // chance of losing the cargo on the way (courierRouteRisk)
+	score   float64 // expected ISK per jump, the leg to the pickup included
+}
+
+// courierRouteRisk is the chance of losing the cargo along path, from the week's gate kills
+// (laneDanger). Pure apart from the gate-kill cache the route search primed.
+func courierRouteRisk(from int64, path []int64) float64 {
+	risk := 0.0
+	prev := from
+	for _, sys := range path {
+		risk += courierLossPerDanger * gateDangerBetween(prev, sys)
+		prev = sys
+	}
+	if risk > courierMaxLoss {
+		risk = courierMaxLoss
+	}
+	return risk
+}
+
+// courierScore is a contract's expected ISK per jump: the reward less the collateral the route
+// may cost, over every jump flown, the leg to the pickup included. A same-system contract counts
+// one leg, so it is worth doing for what it pays. Pure.
+func courierScore(reward, collateral, risk float64, jumps, pickupJumps int) float64 {
+	legs := jumps + pickupJumps
+	if legs < 1 {
+		legs = 1
+	}
+	return (reward*(1-risk) - collateral*risk) / float64(legs)
+}
+
+// courierInTime reports whether a trip of legs jumps lands before the contract expires, with
+// slack. A contract with no deadline is always in time. Pure.
+func courierInTime(now, expires int64, legs int, alignSec float64) bool {
+	if expires <= 0 {
+		return true
+	}
+	if alignSec <= 0 {
+		alignSec = alignUnknownSec
+	}
+	perLeg := float64(jumpLegMaxSec) + alignSec*alignLegFactor
+	return now+int64(float64(legs)*perLeg)+courierExpirySlackSec <= expires
+}
+
+// courierBest is the contract this pilot would take now, or nil with a tally of why none
+// passed. courierOpportunity and courierAcceptPlan both ask it, so the probe never promises a
+// contract the planner then cannot find.
+func (m *Mod) courierBest(ctx context.Context, b *botRun, contracts []evedb.CourierListing) (*courierPick, string, error) {
+	var balance float64
+	m.db.QueryRowContext(ctx,
+		`SELECT balance FROM character_ WHERE characterID = ?`,
+		b.CharID).Scan(&balance)
+	spend := spendable(balance)
+
+	cargoM3 := m.shipCargoCapacity(ctx, b)
+	if cargoM3 <= 0 {
+		cargoM3 = 5000 // not boarded: an estimate
+	}
+	minISK := courierAcceptMinISKPerJump
+	if vs, ok, _ := evedb.GetServerSetting(ctx, m.db, "courier.acceptMinISKPerJump"); ok {
+		if v, err := strconv.ParseFloat(vs, 64); err == nil && v > 0 {
+			minISK = v
+		}
+	}
+	// Skip contracts other pilots are already flying for: the accept happens at the pickup
+	// station, so all but the first pilot would arrive to find it taken.
+	claimed := m.claimedCouriers(ctx, b.CharID)
+	// The pilot's own horizon (reach) is the reachability test and gives the length of the
+	// leg to the pickup, which the score includes.
+	reach, err := m.reachFrom(ctx, b.SystemID, rulesForBot(b))
+	if err != nil {
+		return nil, "", err
+	}
+	stationSys := m.courierStationSystems(ctx, contracts)
+	alignSec := 0.0
+	if b.ShipID != 0 {
+		alignSec = m.shipAlignSec(ctx, b.ShipID)
+	}
+	now := clock.Unix()
+
+	var best *courierPick
+	var nSelf, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay int
+	for _, c := range contracts {
+		switch {
+		case c.IssuerID == b.CharID:
+			nSelf++
+			continue
+		case claimed[c.MissionID] != 0:
+			nClaim++
+			continue
+		case c.Volume > cargoM3:
+			nVol++
+			continue
+		case c.Collateral > spend:
+			nCollat++
+			continue
+		}
+		pickupSys := stationSys[c.PickupStationID]
+		pickupJumps, ok := reach[pickupSys]
+		if !ok {
+			nReach++
+			continue
+		}
+		path, ok := m.courierRoute(ctx, b, c.PickupStationID, c.DropStationID)
+		if !ok || len(path) > courierMaxJumps {
+			nRoute++
+			continue
+		}
+		if !courierInTime(now, c.DateExpires, len(path)+pickupJumps, alignSec) {
+			nLate++
+			continue
+		}
+		risk := courierRouteRisk(pickupSys, path)
+		score := courierScore(c.TotalReward, c.Collateral, risk, len(path), pickupJumps)
+		if score < minISK {
+			nPay++
+			continue
+		}
+		if best == nil || score > best.score {
+			best = &courierPick{listing: c, jumps: len(path), risk: risk, score: score}
+		}
+	}
+	why := fmt.Sprintf("%d own/%d claimed/%d vol/%d collat/%d reach/%d route/%d late/%d pay",
+		nSelf, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay)
+	return best, why, nil
+}
+
+// ── the package ───────────────────────────────────────────────────────────
+
+// courierMaxLoadTries is how many times a pilot tries to get a package into its hold before it
+// gives the contract up rather than fly without it.
+const courierMaxLoadTries = 3
+
+// courierCrateAboard reports whether the package rides in the pilot's ship.
+func (m *Mod) courierCrateAboard(ctx context.Context, b *botRun, crateID int64) bool {
+	if crateID == 0 || b.ShipID == 0 {
+		return false
+	}
+	var loc int64
+	err := m.db.QueryRowContext(ctx, `SELECT locationID FROM entity WHERE itemID = ?`, crateID).Scan(&loc)
+	return err == nil && loc == b.ShipID
+}
+
+// courierLoadCrate moves the package into the pilot's hold from where it stands in this station:
+// its hangar, or the hold of another of its ships docked here. An error when it did not land.
+func (m *Mod) courierLoadCrate(ctx context.Context, b *botRun, crateID int64) error {
+	if b.ShipID == 0 || b.StationID == 0 {
+		return fmt.Errorf("not docked in a ship")
+	}
+	if st := m.courierCrateStation(ctx, crateID); st != b.StationID {
+		return fmt.Errorf("the package is not at this station")
+	}
+	if err := m.moveItemToCargo(ctx, b, crateID); err != nil {
+		return err
+	}
+	if !m.courierCrateAboard(ctx, b, crateID) {
+		return fmt.Errorf("the package did not move")
+	}
+	return nil
+}
+
+// courierCrateStation is the station the package sits in: its hangar location, or the station
+// the ship holding it is docked at. 0 when it is in space or gone.
+func (m *Mod) courierCrateStation(ctx context.Context, crateID int64) int64 {
+	var loc int64
+	if err := m.db.QueryRowContext(ctx, `SELECT locationID FROM entity WHERE itemID = ?`, crateID).Scan(&loc); err != nil {
 		return 0
 	}
-	path, err := m.route(ctx, fromSys, toSys, rulesForBot(b))
-	if err != nil || len(path) == 0 {
-		return -1
+	if inStationBand(loc) {
+		return loc
 	}
-	return len(path)
+	var parent int64
+	if err := m.db.QueryRowContext(ctx, `SELECT locationID FROM entity WHERE itemID = ?`, loc).Scan(&parent); err != nil {
+		return 0
+	}
+	if inStationBand(parent) {
+		return parent
+	}
+	return 0
+}
+
+// courierResumeDue picks a contract this pilot holds back up after its trip was dropped: a ship
+// lost (loseHull), a ship fetched or bought, a halt released. The courier state survives the
+// reset on purpose (idleData) because the collateral is still on the line. Accepted with the
+// package at hand: back to hauling it. Not accepted yet, or settled: the state is dropped and
+// the pilot plans afresh.
+func (m *Mod) courierResumeDue(ctx context.Context, b *botRun) (bool, error) {
+	st := b.State
+	d := &st.Data
+	if d.CourierMissionID == 0 {
+		return false, nil
+	}
+	var state int
+	var acceptorID, crateID, dropStation int64
+	err := m.db.QueryRowContext(ctx, `
+		SELECT state, COALESCE(acceptorID, 0), COALESCE(craterID, 0), dropStationID
+		FROM couriermissions WHERE missionID = ?`, d.CourierMissionID).Scan(&state, &acceptorID, &crateID, &dropStation)
+	if err != nil || state != evedb.CourierStateAccepted || acceptorID != b.CharID {
+		// Never accepted (the pick was dropped on the way), or done with: nothing to carry.
+		d.CourierState = CourierState{}
+		return false, saveState(ctx, m.db, st)
+	}
+	at := m.courierCrateStation(ctx, crateID)
+	aboard := m.courierCrateAboard(ctx, b, crateID)
+	if !aboard && at == 0 {
+		// Accepted, but the package is neither in a station nor in this ship: it went with a
+		// hull this module did not see die. The contract is lost; settle it now.
+		m.logBot(b.CharID, logError, "courier",
+			"the package for contract %d is gone — failing the contract", d.CourierMissionID)
+		if ferr := evedb.FailCourierMission(ctx, m.db, d.CourierMissionID); ferr != nil {
+			rlogf("rolebots: fail lost courier mission=%d: %v", d.CourierMissionID, ferr)
+		}
+		m.clearCourierState(st)
+		return true, saveState(ctx, m.db, st)
+	}
+	// A hauler under it first: the package is no use in a pod.
+	st.Activity = ActCourier
+	ready, err := m.ensureActivityShip(ctx, b, ActCourier)
+	if err != nil || !ready {
+		return true, err
+	}
+	d.CourierCrateID = crateID
+	d.CourierDropStation = dropStation
+	m.logBot(b.CharID, logInfo, "courier", "picking contract %d back up", d.CourierMissionID)
+	if m.courierCrateAboard(ctx, b, crateID) {
+		return true, m.beginTravel(ctx, b, m.stationSystemOf(ctx, dropStation), dropStation,
+			string(TaskCourierDeliver))
+	}
+	// Fetch the package from where it waits; the haul step loads it and sets off.
+	d.LegEndsAt = 0
+	return true, m.beginTravel(ctx, b, m.stationSystemOf(ctx, at), at, string(TaskCourierHaul))
+}
+
+// inStationBand reports whether an itemID is a station's: the band every station ID falls in. Pure.
+func inStationBand(id int64) bool { return id >= stationBandFirst && id < stationBandPastLast }
+
+// detailCourier is the panel's line for a courier task: the contract, what it pays and what it
+// stakes, and where the package goes.
+func detailCourier(m *Mod, ctx context.Context, st *SimState) string {
+	d := st.Data
+	if d.CourierMissionID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("contract %d to %s — %s reward, %s collateral at stake",
+		d.CourierMissionID, m.nameOfStation(ctx, d.CourierDropStation),
+		iskWords(d.CourierReward), iskWords(d.CourierCollateral))
 }

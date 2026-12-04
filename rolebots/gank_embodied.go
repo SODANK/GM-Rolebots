@@ -145,13 +145,10 @@ func (m *Mod) gankScoutTick(ctx context.Context, eb *embodiedBot) {
 		eb.gank.scanned[e.ID] = now
 		// The scan, on the wire and in the ledger.
 		m.moduleFX(eb, sc.itemID, sc.typeID, sc.guid, e.ID, true, sc.cycleMs, false)
-		items, err := evedb.GetShipCargoByShip(dbCtx, m.db, e.Slim.ItemID)
+		// A courier package is priced for the goods behind it (courier_risk.go).
+		cargo, err := m.shipCargoScan(dbCtx, e.Slim.ItemID)
 		if err != nil {
 			continue
-		}
-		cargo := make([]gankCargoItem, 0, len(items))
-		for _, it := range items {
-			cargo = append(cargo, gankCargoItem{TypeID: it.TypeID, Qty: it.Quantity})
 		}
 		prices, _ := evedb.TypeValues(dbCtx, m.db, gankTypeIDs(cargo))
 		value := gankCargoValue(cargo, prices)

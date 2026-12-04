@@ -152,9 +152,10 @@ func (m *Mod) abstractCombatPass(ctx context.Context, b *botRun) {
 		chance = b.Tune.PatrolEncounterChance
 	}
 	switch b.State.Phase {
-	case "gang.mine":
+	case "gang.mine", string(TaskGangHaulLoad):
 		// A miner whose gang has a live patrol in the op system works under cover: the patrol soaks
-		// the spawns. The patrol bots run their own, hotter risk above.
+		// the spawns. The hauler emptying their cans is on the same belt under the same guns.
+		// The patrol bots run their own, hotter risk above.
 		if m.gangPatrolCovers(ctx, b.State.Data.GangID, b.SystemID) {
 			return
 		}
@@ -240,7 +241,8 @@ func (m *Mod) exposedInSpace(b *botRun) bool {
 		return false
 	}
 	// Rats live on belts, so only tasks that park a ship on one are exposed (TaskDef.Exposed in
-	// task.go). A hauler loading cans is not: the patrol is what makes that safe.
+	// task.go). A hauler loading cans is: the patrol's cover above is what makes that safe.
+	// Other pilots are another matter: they reach anyone in space (exposure.go).
 	return exposedPhase(b.State.Phase)
 }
 

@@ -82,6 +82,11 @@ var planLadder = []preempt{
 	// the envoy seat carries it. A map read for everyone else.
 	{name: "envoy", cat: "corp", msg: "carrying a letter", fn: (*Mod).envoyErrandDue},
 
+	// A courier contract it holds (courier_accept.go): the collateral stays on the line through a
+	// lost ship or a ship swap, so the package is picked back up before anything else is planned.
+	// One integer comparison for everyone without one.
+	{name: "courier-resume", cat: "courier", msg: "picking a courier contract back up", fn: (*Mod).courierResumeDue},
+
 	// A player's fleet outranks the gang gate, so this sits above it but below the
 	// collections. A conscript with no standing order still lands here: its default duty is
 	// to stay with the fleet, not to fall through to planSolo.

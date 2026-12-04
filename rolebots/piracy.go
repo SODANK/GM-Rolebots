@@ -365,30 +365,18 @@ const (
 	piracyRoughWorth = 2.0
 )
 
-// exposedBotsBySystem counts the roster's working, space-exposed bots per
-// system: the prey map the hunting-ground score reads. One grouped query per
-// site pick; the phase list comes from the task registry, so a new exposed task
-// is prey once registered.
+// exposedBotsBySystem counts the roster's bots in space per system, whatever
+// they are doing (exposure.go): the prey map the hunting-ground score reads. A
+// system on a busy lane scores for its traffic as a belt scores for its miners.
+// One grouped query per site pick.
 func (m *Mod) exposedBotsBySystem(ctx context.Context) map[int64]int {
-	var phases []string
-	for kind, def := range taskRegistry {
-		if def.Exposed {
-			phases = append(phases, string(kind))
-		}
-	}
-	if len(phases) == 0 {
-		return nil
-	}
-	args := make([]interface{}, len(phases))
-	for i, p := range phases {
-		args[i] = p
-	}
+	where, args := pvpExposedWhere()
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT c.solarSystemID, COUNT(*)
 		FROM rolebot_state s
 		JOIN rolebot_characters rb ON rb.characterID = s.characterID AND rb.enabled = 1
 		JOIN character_ c ON c.characterID = s.characterID
-		WHERE s.phase IN (`+placeholders(len(phases))+`) AND COALESCE(c.stationID, 0) = 0
+		WHERE `+where+`
 		GROUP BY c.solarSystemID`, args...)
 	if err != nil {
 		return nil

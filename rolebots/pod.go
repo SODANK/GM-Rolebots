@@ -271,6 +271,13 @@ func (m *Mod) loseHull(ctx context.Context, charID int64, charName string,
 	// SRP claim (corparmory_issue.go).
 	m.noteKitLost(ctx, shipID)
 
+	// A courier's goods die with it (courier_risk.go): out of escrow into the hold, so the wreck
+	// roll and the killmail below treat them as cargo. The contracts fail after the reset.
+	courierLoads := m.courierLoadsAboard(ctx, shipID)
+	m.courierSpillIntoHold(ctx, charID, shipID, courierLoads)
+	// A trader's run dies too: its cost goes in the books as a loss (tradebook.go).
+	m.bookTradeLoss(ctx, charID, shipID, systemID)
+
 	// Forget the wreck on every fit this pilot held it under, so the
 	// procurement FSM sees "no ship" instead of a dead itemID.
 	if _, err := m.db.ExecContext(ctx, `
@@ -307,6 +314,7 @@ func (m *Mod) loseHull(ctx context.Context, charID int64, charName string,
 		// No pod means no ship at all: send the pilot home rather than leave a character entity
 		// pointing at a deleted hull.
 		m.respawnAtHome(ctx, charID, charName, false)
+		m.courierFailLost(ctx, charID, courierLoads)
 		return 0
 	}
 	if err := evedb.UpdateEntityPosition(ctx, m.db, capsuleID, x, y, z); err != nil {
@@ -321,6 +329,7 @@ func (m *Mod) loseHull(ctx context.Context, charID int64, charName string,
 	if err := resetBot(ctx, m.db, charID); err != nil {
 		rlogf("rolebots: reset after ship loss: %v", err)
 	}
+	m.courierFailLost(ctx, charID, courierLoads)
 	return capsuleID
 }
 

@@ -60,7 +60,8 @@ func jobFor(activity string) string {
 	case ActMining, ActIce:
 		// Ice is a mining trip.
 		return JobMining
-	case ActTrade:
+	case ActTrade, ActCourier:
+		// A courier flies the trader's hauler: the job is the hold, not the market.
 		return JobTrade
 	case ActPiracy:
 		return JobPiracy

@@ -12,4 +12,7 @@ type CourierState struct {
 	CourierCollateral    float64 `json:"courierCollateral,omitempty"`
 	CourierVolumeM3      float64 `json:"courierVolumeM3,omitempty"`
 	CourierCrateID       int64   `json:"courierCrateID,omitempty"`
+	// CourierLoadTries counts failed attempts to get the package into the hold at pickup
+	// (courierStep): past courierMaxLoadTries the contract is given up rather than flown empty.
+	CourierLoadTries int `json:"courierLoadTries,omitempty"`
 }

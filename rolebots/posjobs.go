@@ -30,7 +30,7 @@ const (
 func init() {
 	registerTask(TaskDef{
 		Kind: TaskTowerJob, Label: "Installing a job at its corporation's tower",
-		Posture: PostureHold, Step: (*Mod).towerJobStep,
+		Posture: PostureHold, Sheltered: true, Step: (*Mod).towerJobStep,
 	})
 }
 

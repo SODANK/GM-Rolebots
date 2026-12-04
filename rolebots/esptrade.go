@@ -966,7 +966,7 @@ func (m *Mod) handleTradeFeed(w http.ResponseWriter, r *http.Request) {
 			{tradeKindBuy, "bought"}, {tradeKindSell, "sold"}, {tradeKindList, "listed"},
 			{tradeKindFill, "filled"}, {tradeKindPrice, "repriced"},
 			{tradeKindCancel, "pulled"}, {tradeKindHaul, "runs"},
-			{tradeKindFee, "broker fees"},
+			{tradeKindFee, "broker fees"}, {tradeKindLoss, "lost"},
 		},
 	})
 }

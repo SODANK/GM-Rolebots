@@ -218,6 +218,8 @@ func (m *Mod) ransomScan(ctx context.Context, eb *embodiedBot, victim *destiny.E
 	if err != nil {
 		return 0, 0, false
 	}
+	// A courier package is not cargo a victim can hand over (courier_risk.go).
+	items = takeableCargo(items)
 	cargo := make([]gankCargoItem, 0, len(items))
 	for _, it := range items {
 		cargo = append(cargo, gankCargoItem{TypeID: it.TypeID, Qty: it.Quantity})
@@ -360,7 +362,8 @@ func (m *Mod) jettisonAllCargo(ctx context.Context, charID, shipID, systemID int
 		return err
 	}
 	_, err = m.db.ExecContext(ctx,
-		`UPDATE entity SET locationID = ?, flag = 0 WHERE locationID = ? AND flag = 5`, canID, shipID)
+		`UPDATE entity SET locationID = ?, flag = 0 WHERE locationID = ? AND flag = 5 AND typeID <> ?`,
+		canID, shipID, evedb.TypePlasticWrap)
 	return err
 }
 
@@ -373,6 +376,8 @@ func (m *Mod) abstractCargoDemand(ctx context.Context, lb, vb *botRun, victim *p
 		return false
 	}
 	items, err := evedb.GetShipCargoByShip(ctx, m.db, victim.ShipID)
+	// A courier package stays aboard: handing it over strands the contract (courier_risk.go).
+	items = takeableCargo(items)
 	if err != nil || len(items) == 0 {
 		return false
 	}
@@ -395,8 +400,8 @@ func (m *Mod) abstractCargoDemand(ctx context.Context, lb, vb *botRun, victim *p
 		return false
 	}
 	if _, err := m.db.ExecContext(ctx,
-		`UPDATE entity SET locationID = ?, ownerID = ? WHERE locationID = ? AND flag = 5`,
-		lb.ShipID, lb.CharID, victim.ShipID); err != nil {
+		`UPDATE entity SET locationID = ?, ownerID = ? WHERE locationID = ? AND flag = 5 AND typeID <> ?`,
+		lb.ShipID, lb.CharID, victim.ShipID, evedb.TypePlasticWrap); err != nil {
 		return false
 	}
 	for _, it := range items {
@@ -725,6 +730,19 @@ func (m *Mod) closeToll(eb *embodiedBot, rs *ransomState, paid bool) {
 // checkpoint fleet with nothing to engage holds one neutral bot for a toll;
 // it pays if it can and is released either way. True when a hold happened.
 func (m *Mod) checkpointTollAbstract(ctx context.Context, lb *botRun, sysID int64, g *Gang, ours []*pvpCombatant, doc Doctrine) bool {
+	if !m.checkpointTolls(ctx, sysID, g, doc) {
+		return false
+	}
+	victimID, _ := m.pickAbstractPrey(ctx, sysID, ours, false)
+	if victimID == 0 {
+		return false
+	}
+	return m.checkpointTollOn(ctx, lb, sysID, g, ours, victimID)
+}
+
+// checkpointTolls reports whether this fleet takes tolls here at all: a Mercenary checkpoint,
+// with tolls on, outside policed space.
+func (m *Mod) checkpointTolls(ctx context.Context, sysID int64, g *Gang, doc Doctrine) bool {
 	if g == nil || g.State.Focus != gangFocusCheckpoint || !checkpointTollOn() || doc != DoctrineMercenary {
 		return false
 	}
@@ -732,13 +750,13 @@ func (m *Mod) checkpointTollAbstract(ctx context.Context, lb *botRun, sysID int6
 	if u, err := m.universe(ctx); err == nil {
 		sec = u.meta[sysID].Security
 	}
-	if secBand(sec) == BandPoliced {
-		return false
-	}
-	victimID, _ := m.pickAbstractPrey(ctx, sysID, ours, false)
-	if victimID == 0 {
-		return false
-	}
+	return secBand(sec) != BandPoliced
+}
+
+// checkpointTollOn holds one chosen ship for the toll: it pays if it can and is released either
+// way. The snapshot pass and the gate intercept (transit_intercept.go) both land here.
+func (m *Mod) checkpointTollOn(ctx context.Context, lb *botRun, sysID int64, g *Gang, ours []*pvpCombatant,
+	victimID int64) bool {
 	vb, err := m.loadRun(ctx, victimID)
 	if err != nil {
 		return false

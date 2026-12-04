@@ -381,27 +381,16 @@ func (m *Mod) pickEngageTargets(ctx context.Context, lb *botRun, doc Doctrine,
 		}
 	}
 
-	phases := []string{}
-	for kind, def := range taskRegistry {
-		if def.Exposed {
-			phases = append(phases, string(kind))
-		}
-	}
-	if len(phases) == 0 {
-		return nil
-	}
-	args := make([]interface{}, 0, len(phases)+1)
-	for _, p := range phases {
-		args = append(args, p)
-	}
+	// Anyone in space (exposure.go): a war target crossing the system is as shootable as one
+	// working a belt in it.
+	where, args := pvpExposedWhere()
 	args = append(args, sysID)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT s.characterID, c.corporationID, COALESCE(c.securityRating, 0), COALESCE(c.bounty, 0)
 		FROM rolebot_state s
 		JOIN rolebot_characters rb ON rb.characterID = s.characterID AND rb.enabled = 1
 		JOIN character_ c ON c.characterID = s.characterID
-		WHERE s.phase IN (`+placeholders(len(phases))+`)
-		  AND c.solarSystemID = ? AND COALESCE(c.stationID, 0) = 0
+		WHERE `+where+` AND c.solarSystemID = ?
 		ORDER BY RAND()`, args...)
 	if err != nil {
 		return nil

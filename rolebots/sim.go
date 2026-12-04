@@ -980,6 +980,13 @@ func (m *Mod) travelStep(ctx context.Context, b *botRun) (bool, error) {
 		return true, saveState(ctx, m.db, st)
 	}
 	next := st.Data.Path[0]
+	// A camp on the gate out gets its chance before the jump (transit_intercept.go). Only where
+	// nobody is watching: a projected system flies the gate for real, camp and all.
+	if camps := campsIn(b.SystemID); camps != nil && !m.systemProjected(b.SystemID) {
+		if m.transitIntercept(ctx, b, b.SystemID, m.resolveDestGate(ctx, next, b.SystemID), true) {
+			return true, nil // the ship is gone; loseHull already reset the state row
+		}
+	}
 	// Fly the gate for real when someone is watching, then let the abstract tier jump
 	// the bot. The gate wave is asked at the jump, after the flight. See docs/comment-notes-b17.md#gate-wave-order.
 	destGateID := m.resolveDestGate(ctx, b.SystemID, next)
@@ -1038,6 +1045,11 @@ func (m *Mod) travelStep(ctx context.Context, b *botRun) (bool, error) {
 		m.embodyNow(ctx, b.CharID)
 	} else {
 		m.withdrawProjection(b.CharID)
+		// Landed on the far gate: a camp on it gets its chance now (transit_intercept.go). The
+		// state is saved above, so a loss here leaves nothing for this turn to write back.
+		if destGateID != 0 && campsIn(next) != nil {
+			m.transitIntercept(ctx, b, next, destGateID, false)
+		}
 	}
 	return true, nil
 }

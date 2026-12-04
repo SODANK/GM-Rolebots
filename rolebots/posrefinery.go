@@ -45,7 +45,7 @@ const (
 func init() {
 	registerTask(TaskDef{
 		Kind: TaskTowerRefine, Label: "Collecting its minerals from its corporation's refinery",
-		Posture: PostureHold, Step: (*Mod).towerRefineStep,
+		Posture: PostureHold, Sheltered: true, Step: (*Mod).towerRefineStep,
 	})
 }
 
