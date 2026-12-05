@@ -14,7 +14,10 @@ import (
 // character creator would. The pose (head and eye rotation, camera position) comes whole from the curated
 // library in poses.go; everything else is rolled here. Three rules, each a client error if broken:
 //
-//  1. Every item comes from the chrBL* rows for this pilot's (bloodlineID, gender), the creator's own filter.
+//  1. Every item comes from the chrBL* rows for this pilot's (bloodlineID, gender), the creator's own filter,
+//     less the hidden options withheld from bots (evedb.IsWithheldFromBots: the Deteis police
+//     helmet, the Amarr female implants, the Amarr and Gallente male police uniforms, the police
+//     backdrops).
 //  2. accessory, beard, deco, lipstick and makeup are NULLABLE and absent, never 0: the client's face.py
 //     DoSetItem raises KeyError on item ID 0. The rest are NOT NULL, so a bloodline lacking one fails.
 //  3. The sixteen morphs are eight axis pairs with exactly one pole set and the other NULL; setting both
@@ -57,6 +60,10 @@ var requiredSlots = []string{"costume", "eyebrows", "eyes", "hair", "skin", "bac
 // normal (a male pilot has no lipstick rows) and never an error.
 var nullableSlots = []string{"accessory", "beard", "deco", "lipstick", "makeup"}
 
+// implantOdds: one pilot in implantOdds wears a hidden facial implant (evedb.IsHiddenImplant), where
+// its bloodline and gender offer one.
+const implantOdds = 4
+
 // appearanceCache memoises the option lists per (bloodline, gender). A 200-bot
 // seed would otherwise run twelve queries per pilot for twenty-four distinct
 // answers.
@@ -87,13 +94,16 @@ func (ac *appearanceCache) buildAppearance(ctx context.Context, m *Mod, rng *ran
 	opts := ac.get(ctx, m, bloodlineID, gender)
 	app := map[string]interface{}{}
 
-	// Options the client cannot draw are removed from the list, not redrawn past: a redraw would spin when
-	// every option is broken and would bias the odds.
-	pick := func(slot string) (int64, bool) {
+	// Options the client cannot draw, and options withheld from bots, are removed from the list, not
+	// redrawn past: a redraw would spin when every option is excluded and would bias the odds.
+	// keep, when set, narrows the list further.
+	pickWhere := func(slot string, keep func(id int64) bool) (int64, bool) {
 		list := opts[slot]
 		usable := make([]int64, 0, len(list))
 		for _, o := range list {
-			if o.ID != 0 && !isBrokenOption(bloodlineID, gender, slot, o.ID) {
+			if o.ID != 0 && !isBrokenOption(bloodlineID, gender, slot, o.ID) &&
+				!evedb.IsWithheldFromBots(bloodlineID, gender, slot, o.ID) &&
+				(keep == nil || keep(o.ID)) {
 				usable = append(usable, o.ID)
 			}
 		}
@@ -102,6 +112,9 @@ func (ac *appearanceCache) buildAppearance(ctx context.Context, m *Mod, rng *ran
 		}
 		return usable[rng.Intn(len(usable))], true
 	}
+	pick := func(slot string) (int64, bool) { return pickWhere(slot, nil) }
+	isImplant := func(id int64) bool { return evedb.IsHiddenImplant(bloodlineID, gender, "accessory", id) }
+	notImplant := func(id int64) bool { return !isImplant(id) }
 
 	for _, slot := range requiredSlots {
 		id, ok := pick(slot)
@@ -112,12 +125,25 @@ func (ac *appearanceCache) buildAppearance(ctx context.Context, m *Mod, rng *ran
 		app[slot+"ID"] = id
 	}
 	for _, slot := range nullableSlots {
+		keep := func(int64) bool { return true }
+		if slot == "accessory" {
+			// The hidden facial implants are rolled on their own, one pilot in implantOdds, so they stay a
+			// minority even where an implant is the only accessory offered (Civire female). Pilots that
+			// miss the roll draw from the other accessories as usual.
+			if rng.Intn(implantOdds) == 0 {
+				if id, ok := pickWhere(slot, isImplant); ok {
+					app[slot+"ID"] = id
+					continue
+				}
+			}
+			keep = notImplant
+		}
 		// A nullable slot is not always worn even when options exist: a population where every pilot has a deco
 		// reads as costumed. About two in three wear each.
 		if rng.Intn(3) == 0 {
 			continue
 		}
-		if id, ok := pick(slot); ok && id != 0 {
+		if id, ok := pickWhere(slot, keep); ok && id != 0 {
 			app[slot+"ID"] = id
 		}
 	}
