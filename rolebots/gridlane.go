@@ -199,6 +199,8 @@ func (m *Mod) stepProjectedBots(ctx context.Context, ids, conscripts []int64) {
 			last = eb.lastGridStepAt
 			eb.mu.Unlock()
 		}
+		// A crossing handed over from the warm tier is due now (warmmotion.go).
+		applyWarmRebase(b)
 		if over := legOverdueSec(b.State.Data.LegEndsAt, now); over > gridOverdueReportSec {
 			st.overdue++
 			if over > st.worstOverdueSec {

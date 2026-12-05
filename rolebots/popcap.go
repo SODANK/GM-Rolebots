@@ -160,6 +160,10 @@ func (m *Mod) popProtected(b *botRun) bool {
 	if botInPvP(b.CharID) {
 		return true
 	}
+	// Nor one held in a fight still being fought in the warm tier (warmfight.go).
+	if warmFightHolds(b.CharID) {
+		return true
+	}
 	// Nor a pilot of a siege that is bashing in its system (possiege.go): the fleet stays until the
 	// bash ends.
 	if siegeHoldsPilot(b.CorpID, b.SystemID, clock.Unix()) {

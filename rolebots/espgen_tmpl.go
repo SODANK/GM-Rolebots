@@ -173,7 +173,56 @@ const tmplSeed = castTabs + `{{define "content"}}` + castTabsStyle + `
         <button type="submit">{{if .Preload.On}}Switch off{{else}}Switch on{{end}}</button>
         <span style="margin-left:6px;font-size:12px;color:#6b7280">costs are held down by the projection cap</span>
       </form>
+      <form method="POST" action="/rolebots/seed" style="margin-top:6px">
+        <input type="hidden" name="action" value="preloadscope">
+        <select name="preloadScope">
+          <option value="ring" {{if eq .Preload.Scope "ring"}}selected{{end}}>One gate jump</option>
+          <option value="constellation" {{if eq .Preload.Scope "constellation"}}selected{{end}}>Jump + whole constellation</option>
+        </select>
+        <button type="submit">Set reach</button>
+        <span style="margin-left:6px;font-size:12px;color:#6b7280">the constellation loads several times the systems: check the cost card</span>
+      </form>
       {{end}}
+    </div>
+
+    <div>
+      <h3 style="margin-top:0">Warm tier</h3>
+      <p style="margin:0">
+        {{if .ProjCost.Warm.On}}
+          <strong style="font-size:20px;color:#22c55e">On</strong> &middot;
+          <strong>{{.ProjCost.Warm.Systems}}</strong> system(s) in {{.ProjCost.Warm.Constellations}} constellation(s)
+        {{else}}
+          <strong style="font-size:20px">Off</strong> &mdash; beyond the ring, travel and fights are settled abstractly.
+        {{end}}
+      </p>
+      <p style="margin:4px 0;font-size:12px;color:#9ca3af">
+        Keeps travellers on their warp lines and fights under way in the constellations round players, with no ships in space.
+        <br>{{.ProjCost.Warm.Legs}} crossing(s) timed &middot; {{.ProjCost.Warm.Fights}} fight(s) under way.
+        <br>Since boot: {{.ProjCost.Warm.Started}} fights opened, {{.ProjCost.Warm.Settled}} settled,
+        {{.ProjCost.Warm.HandedIn}} taken over by a grid, {{.ProjCost.Warm.HandedOut}} handed back from one;
+        {{.ProjCost.Warm.Rebased}} birth(s) placed on a warp line.
+      </p>
+      <form method="POST" action="/rolebots/seed" style="margin-top:6px">
+        <input type="hidden" name="action" value="warmtier">
+        <input type="hidden" name="warmTier" value="{{if .ProjCost.Warm.On}}0{{else}}1{{end}}">
+        <button type="submit">{{if .ProjCost.Warm.On}}Switch off{{else}}Switch on{{end}}</button>
+      </form>
+    </div>
+
+    <div>
+      <h3 style="margin-top:0">Embodiment cost</h3>
+      <p style="margin:0">
+        <strong style="font-size:20px">{{.ProjCost.Loaded}}</strong> system(s) loaded &middot;
+        <strong style="color:#22c55e">{{.ProjCost.Live}}</strong> ball(s) &middot;
+        {{.ProjCost.Goroutines}} goroutines
+      </p>
+      <p style="margin:4px 0;font-size:12px;color:#9ca3af">
+        Loaded for: {{.ProjCost.PlayerSys}} player, {{.ProjCost.DockedSys}} docked, {{.ProjCost.RingSys}} ring, {{.ProjCost.OtherSys}} other.
+        {{.ProjCost.RingLive}} ball(s) where no player is standing.
+        <br>Last reconcile {{printf "%.0f" .ProjCost.ReconcileMs}} ms (worst {{printf "%.0f" .ProjCost.ReconcileWorstMs}} ms),
+        {{.ProjCost.ReconcileQueries}} queries, {{.ProjCost.Births}} birth(s) wanted.
+        {{range .ProjCost.Busiest}}<br>{{.Name}}: {{.Live}} ({{.Why}}){{end}}
+      </p>
     </div>
 
     <div>

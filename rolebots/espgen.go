@@ -153,6 +153,7 @@ func (m *Mod) handleSeed(w http.ResponseWriter, r *http.Request) {
 		"Cap":            capStatus,
 		"Proj":           projStatus(),
 		"Preload":        preloadStatus(),
+		"ProjCost":       m.projStats(ctx),
 		"Run":            currentRun.snapshot(),
 		"Count":          count,
 		"NextSeq":        nextSeq,
@@ -325,6 +326,42 @@ func (m *Mod) handleSeedPost(w http.ResponseWriter, r *http.Request, ctx context
 			return
 		}
 		redirect(w, r, "/rolebots/seed", "ring preload on — systems one gate from a player load and fill ahead of them", "")
+
+	case "preloadscope":
+		// How far the ring reaches (preload.go): one jump, or the player's constellation as well.
+		scope := strings.TrimSpace(r.FormValue("preloadScope"))
+		if scope != preloadScopeConstellation {
+			scope = preloadScopeRing
+		}
+		if err := evedb.SetServerSetting(ctx, m.db, settingPreloadScope, scope); err != nil {
+			redirect(w, r, "/rolebots/seed", "", err.Error())
+			return
+		}
+		setPreloadScope(scope)
+		if scope == preloadScopeConstellation {
+			redirect(w, r, "/rolebots/seed",
+				"ring reaches the whole constellation — watch the embodiment cost card", "")
+			return
+		}
+		redirect(w, r, "/rolebots/seed", "ring reaches one gate jump — extra systems are released as they cool", "")
+
+	case "warmtier":
+		// The warm tier (warmscope.go): timelines and timed fights in the constellations round players.
+		on := strings.TrimSpace(r.FormValue("warmTier")) == "1"
+		v := "0"
+		if on {
+			v = "1"
+		}
+		if err := evedb.SetServerSetting(ctx, m.db, settingWarmTier, v); err != nil {
+			redirect(w, r, "/rolebots/seed", "", err.Error())
+			return
+		}
+		setWarmTier(on)
+		if !on {
+			redirect(w, r, "/rolebots/seed", "warm tier off — fights under way settle on the next pass", "")
+			return
+		}
+		redirect(w, r, "/rolebots/seed", "warm tier on — travellers and fights near players are kept in motion", "")
 
 	case "preloaddocked":
 		// The docked pin (preloaddocked.go). Default on; this is the way off.

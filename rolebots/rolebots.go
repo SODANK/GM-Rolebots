@@ -153,6 +153,8 @@ func (m *Mod) Init(ctx *modapi.Context) error {
 	// Whether space is loaded ahead of a player (preload.go). Off unless set, and
 	// off on a core with no system-loading seam.
 	m.loadPreloadSetting(bctx)
+	m.loadWarmSetting(bctx)
+	m.loadConflictSettings(bctx)
 
 	// How departures are paced and spaced at a station door (undockwave.go).
 	// Defaults until set.
@@ -335,6 +337,10 @@ func (m *Mod) Init(ctx *modapi.Context) error {
 	// The ring (preload.go): systems one gate from a player, loaded and projected
 	// before they arrive. Its own clock, since a system build is database work.
 	m.startPreloadLane()
+	// A profile on request through a file, no panel login needed (selfprof.go).
+	m.startSelfProfLane()
+	// Battles that last, stepped on their own clock (conflict_tick.go).
+	m.startConflictLane()
 
 	// Skill investment, on its own clock (skilllane.go).
 	m.startSkills()

@@ -97,11 +97,15 @@ func (m *Mod) combatEngagementPass(ctx context.Context) {
 
 // engageOnce runs one patrol's engagement attempt in one system.
 func (m *Mod) engageOnce(ctx context.Context, leaderCharID, sysID int64, g *Gang, packIDs []int64) bool {
+	// A patrol already in a fight in progress (warmfight.go) is busy with it.
+	if warmFightHolds(leaderCharID) {
+		return false
+	}
 	lb, doc, ours, ok := m.engageSide(ctx, leaderCharID, sysID, g, packIDs)
 	if !ok {
 		return false
 	}
-	cands := m.pickEngageTargets(ctx, lb, doc, sysID, ours, g)
+	cands := dropHeldCands(m.pickEngageTargets(ctx, lb, doc, sysID, ours, g))
 	if len(cands) == 0 {
 		// No target the rules of engagement allow. A Mercenary checkpoint may still hold a neutral
 		// for a toll (camp.go).
@@ -117,7 +121,22 @@ func (m *Mod) engageOnce(ctx context.Context, leaderCharID, sysID int64, g *Gang
 	if rand.Float64() >= chance {
 		return false
 	}
+	// Near a player the fight is fought over time where it can be found (warmfight.go).
+	if m.deferEngage(ctx, lb, sysID, g, ours, cands, packIDs, 0) {
+		return true
+	}
 	return m.engageResolve(ctx, lb, sysID, g, ours, cands)
+}
+
+// dropHeldCands removes the candidates already in a warm fight (warmfight.go).
+func dropHeldCands(cands []engageCand) []engageCand {
+	out := cands[:0]
+	for _, c := range cands {
+		if !warmFightHolds(c.charID) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // engageSide is a patrol's side of a fight: the leader plus the fleet, loose wing and kin
@@ -303,6 +322,11 @@ func (m *Mod) engageResolve(ctx context.Context, lb *botRun, sysID int64, g *Gan
 
 	// Billed after the fight, only for shots that landed, then answered by CONCORD where it
 	// would be (pvplaw.go). Each side acts under its fleet's command (fleetcommand.go) if it has one.
+	// A big fight, or one near a player, is fought over time as a battle (conflict_tick.go).
+	if m.openBattle(ctx, battleEngage, lb, g, ours, theirs,
+		lb.Tune.BreakOffFrac, fb.Tune.BreakOffFrac, !foeFights, foeID, sysID) {
+		return true
+	}
 	ourCmd, ourBefore := fleetCommandOf(g), fleetCommandOf(g)
 	theirCmd, theirGang := m.fleetCommandForChar(ctx, foeID)
 	var theirBefore *FleetCommand

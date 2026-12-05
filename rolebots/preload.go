@@ -27,6 +27,21 @@ import (
 // extra projections, and the embodiment gate answers as it did before.
 const settingPreloadRing = "rolebots.preloadRing"
 
+// settingPreloadScope is how far the ring reaches when it is on: "ring" (the default, one gate
+// jump) or "constellation" (the player's whole constellation as well as the jump). The wide scope
+// loads several times the systems per player; it is meant for a server with a handful of players
+// and is to be judged on the panel's cost numbers (projstats.go).
+const settingPreloadScope = "rolebots.preloadScope"
+
+const (
+	preloadScopeRing          = "ring"
+	preloadScopeConstellation = "constellation"
+
+	// preloadMaxLoadsWide is the build budget per pass in the constellation scope, which has
+	// several times the systems to fill.
+	preloadMaxLoadsWide = 4
+)
+
 const (
 	// preloadTicks is in tick.Manager ticks, one second each. It is not the roster pass (about a
 	// minute at this roster size) or the grid lane: a system build is ten-odd queries plus an
@@ -53,6 +68,8 @@ var (
 
 	// preloadOn is the cached setting, read every pass.
 	preloadOn atomic.Bool
+	// preloadWide is the cached scope: true for the constellation scope.
+	preloadWide atomic.Bool
 	// Counters for the panel: what the ring has cost since boot.
 	preloadLoads   atomic.Int64
 	preloadUnloads atomic.Int64
@@ -62,6 +79,24 @@ var (
 func PreloadRing() bool { return preloadOn.Load() }
 
 func setPreloadRing(on bool) { preloadOn.Store(on) }
+
+// PreloadScope reports how far the ring reaches.
+func PreloadScope() string {
+	if preloadWide.Load() {
+		return preloadScopeConstellation
+	}
+	return preloadScopeRing
+}
+
+func setPreloadScope(scope string) { preloadWide.Store(scope == preloadScopeConstellation) }
+
+// preloadLoadsPerPass is the build budget of one pass for the scope in force.
+func preloadLoadsPerPass() int {
+	if preloadWide.Load() {
+		return preloadMaxLoadsWide
+	}
+	return preloadMaxLoadsPerPass
+}
 
 // loadPreloadSetting reads the switch at boot. Off unless the setting says otherwise, and off
 // on a core with no system-loading seam, where a dial could do nothing.
@@ -77,6 +112,10 @@ func (m *Mod) loadPreloadSetting(ctx context.Context) {
 		rlogf("rolebots: read docked preload: %v (leaving it on)", err)
 	} else if ok && strings.TrimSpace(v) == "0" {
 		setPreloadDocked(false)
+	}
+
+	if v, ok, err := evedb.GetServerSetting(ctx, m.db, settingPreloadScope); err == nil && ok {
+		setPreloadScope(strings.TrimSpace(v))
 	}
 
 	v, ok, err := evedb.GetServerSetting(ctx, m.db, settingPreloadRing)
@@ -121,6 +160,11 @@ func (m *Mod) preloadPass() {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	// The warm tier rides this lane (warmscope.go): its scope follows the players on the same
+	// clock as the ring, and its fights are settled as they fall due. Neither loads anything.
+	m.recomputeWarmScope(ctx)
+	m.settleDueFights(ctx)
+
 	// The docked systems go first, with their own build budget: a player is certain to see them
 	// next, and a hub's six neighbours must not hold the hangar's own system back.
 	docked := map[int64]bool{}
@@ -159,7 +203,30 @@ func (m *Mod) ringSystems(ctx context.Context) map[int64]bool {
 		rlogf("rolebots: ring universe: %v", err)
 		return nil
 	}
-	return ringAround(here, u.adj)
+	ring := ringAround(here, u.adj)
+	if preloadWide.Load() {
+		widenToConstellations(ring, here, func(s int64) int64 { return u.meta[s].ConstellationID },
+			u.constellationSystems)
+	}
+	return ring
+}
+
+// widenToConstellations adds every system of each occupied system's constellation to ring, minus
+// the occupied ones (ringAround's rule: a player's own system is loaded already). Pure.
+func widenToConstellations(ring, here map[int64]bool, conOf func(int64) int64, members func(int64) []int64) {
+	seen := map[int64]bool{}
+	for sys := range here {
+		c := conOf(sys)
+		if c == 0 || seen[c] {
+			continue
+		}
+		seen[c] = true
+		for _, s := range members(c) {
+			if !here[s] {
+				ring[s] = true
+			}
+		}
+	}
 }
 
 // ringAround is the set arithmetic on its own: every neighbour of an occupied system that is
@@ -182,8 +249,9 @@ func ringAround(here map[int64]bool, adj map[int64][]int64) map[int64]bool {
 // preloadExpand loads ring systems that are not up yet.
 func (m *Mod) preloadExpand(want map[int64]bool) {
 	built := 0
+	budget := preloadLoadsPerPass()
 	for sysID := range want {
-		if built >= preloadMaxLoadsPerPass {
+		if built >= budget {
 			return
 		}
 		preloadMu.Lock()
@@ -338,6 +406,7 @@ func (m *Mod) systemProjected(sysID int64) bool {
 // PreloadStatus is what the panel reports about the ring.
 type PreloadStatus struct {
 	On        bool
+	Scope     string // preloadScopeRing or preloadScopeConstellation
 	DockedOn  bool // the docked pin (preloaddocked.go)
 	Available bool // this core carries the system-loading seam
 	Pinned    int  // systems held open by the ring right now
@@ -351,6 +420,7 @@ func preloadStatus() PreloadStatus {
 	preloadMu.Unlock()
 	return PreloadStatus{
 		On:        PreloadRing(),
+		Scope:     PreloadScope(),
 		DockedOn:  PreloadDocked(),
 		Available: modapi.CanLoadSystems(),
 		Pinned:    pinned,

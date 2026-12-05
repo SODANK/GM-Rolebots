@@ -376,6 +376,13 @@ func (m *Mod) advance(ctx context.Context, b *botRun) (bool, error) {
 	// A Sales member at an office lists the library's copies marked for sale (corpsalesprints.go).
 	m.salesPrintChore(ctx, b)
 
+	// A pilot in a warm-tier fight (warmfight.go) is held where the fight is until it is settled
+	// or a player's arrival hands it to the grid: nothing else may move it off the scene.
+	// Ahead of the call-ups: a muster or an order must not pull a pilot out of a fight in progress.
+	if warmFightHolds(b.CharID) {
+		return false, nil
+	}
+
 	// A fleet this pilot belongs to is gathering. Like the oven sweep it runs here, not
 	// in plan(), which an errand-bound pilot does not reach before the muster deadline.
 	if m.gangCallUp(ctx, b) {
@@ -393,6 +400,10 @@ func (m *Mod) advance(ctx context.Context, b *botRun) (bool, error) {
 	if m.redockCallUp(ctx, b) {
 		return false, nil
 	}
+
+	// A projection took over a crossing the warm tier was timing (warmmotion.go): the rest of the
+	// leg is flown for real, now.
+	applyWarmRebase(b)
 
 	// Waiting on a timed leg? Not while lasers run against a leg's debited load: that
 	// load is settled on the next step, not when the abstract timer would have run out.
@@ -1042,13 +1053,22 @@ func (m *Mod) travelStep(ctx context.Context, b *botRun) (bool, error) {
 	// arrival gate that embodyNow reads, and waiting for the grid lane would leave an empty grid.
 	// With nobody on the far side the ball it left behind still goes now, right after its jump flash.
 	if watched {
+		forgetMotion(b.CharID)
 		m.embodyNow(ctx, b.CharID)
 	} else {
 		m.withdrawProjection(b.CharID)
 		// Landed on the far gate: a camp on it gets its chance now (transit_intercept.go). The
 		// state is saved above, so a loss here leaves nothing for this turn to write back.
+		lost := false
 		if destGateID != 0 && campsIn(next) != nil {
-			m.transitIntercept(ctx, b, next, destGateID, false)
+			lost = m.transitIntercept(ctx, b, next, destGateID, false)
+		}
+		// In a warm system the crossing is kept as a timeline, so a player arriving mid-leg finds the
+		// ship where it has got to (warmmotion.go). Not for a ship that was lost or stopped by the camp.
+		if !lost && !warmFightHolds(b.CharID) {
+			m.noteTravelMotion(ctx, b, next)
+		} else {
+			forgetMotion(b.CharID)
 		}
 	}
 	return true, nil

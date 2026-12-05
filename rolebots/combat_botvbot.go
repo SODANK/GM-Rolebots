@@ -926,6 +926,10 @@ func (m *Mod) piratePredationPass(ctx context.Context) {
 // predateOnce runs one pirate group's ambush attempt in one system.
 // Reports whether an engagement actually happened.
 func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gang) bool {
+	// A group already in a fight in progress (warmfight.go) is busy with it.
+	if warmFightHolds(leaderCharID) {
+		return false
+	}
 	lb, pirates := m.pirateSide(ctx, leaderCharID, sysID, g)
 	if lb == nil {
 		return false
@@ -935,7 +939,7 @@ func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gan
 	// not under this pass's amnesty. Outside policed space a site runner is the pick (raid.go).
 	siteBias := raidOn() && secBand(m.systemSecurity(ctx, sysID)) != BandPoliced
 	victimID, siteVictim := m.pickAbstractPrey(ctx, sysID, pirates, siteBias)
-	if victimID == 0 {
+	if victimID == 0 || warmFightHolds(victimID) {
 		return false
 	}
 	// The ambush roll: how often prowling corners somebody, scaled by the leader's hunger for
@@ -946,6 +950,10 @@ func (m *Mod) predateOnce(ctx context.Context, leaderCharID, sysID int64, g *Gan
 	}
 	if rand.Float64() >= chance {
 		return false
+	}
+	// Near a player the fight is fought over time where it can be found (warmfight.go).
+	if m.deferAmbush(ctx, lb, pirates, sysID, g, victimID, victimID) {
+		return true
 	}
 	return m.ambush(ctx, lb, pirates, sysID, g, victimID)
 }
@@ -1083,6 +1091,13 @@ func (m *Mod) ambush(ctx context.Context, lb *botRun, pirates []*pvpCombatant, s
 		// Could not pay (or the transfer failed): the demand collapses
 		// into the chase below.
 		victim.RansomAsked = true
+	}
+
+	// A big fight, or one near a player, is fought over time as a battle (conflict_tick.go): its
+	// dead are filed as they fall and the aftermath below runs when it closes.
+	if m.openBattle(ctx, battlePiracy, lb, g, pirates, victimSide,
+		lb.Tune.BreakOffFrac, vb.Tune.BreakOffFrac, !victimFights, victimID, sysID) {
+		return true
 	}
 
 	// No deal: the victim runs if it would not fight; the fight comes to it either way if the

@@ -2021,6 +2021,84 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			KEY idx_rbsafe_pick (corpID, solarSystemID, purpose, burnedAt),
 			KEY idx_rbsafe_live (burnedAt, solarSystemID)
 		)`,
+		// The conflict layer (conflict.go). A conflict is what the sides are fighting over (a war, a siege, a
+		// belt); a battle is one system's fight in it, stepped by the aggregate arithmetic (conflict_math.go).
+		// The battle row is the record every tier reads: the abstract tick writes it, a birth reads it.
+		`CREATE TABLE IF NOT EXISTS rolebot_conflicts (
+			conflictID    BIGINT NOT NULL AUTO_INCREMENT,
+			kind          VARCHAR(12) NOT NULL DEFAULT '',
+			ownerA        BIGINT NOT NULL DEFAULT 0,
+			ownerB        BIGINT NOT NULL DEFAULT 0,
+			warID         BIGINT NOT NULL DEFAULT 0,
+			objectiveKind VARCHAR(12) NOT NULL DEFAULT '',
+			objectiveID   BIGINT NOT NULL DEFAULT 0,
+			solarSystemID BIGINT NOT NULL DEFAULT 0,
+			openedAt      BIGINT NOT NULL DEFAULT 0,
+			closedAt      BIGINT NOT NULL DEFAULT 0,
+			scoreA        DOUBLE NOT NULL DEFAULT 0,
+			scoreB        DOUBLE NOT NULL DEFAULT 0,
+			PRIMARY KEY (conflictID),
+			KEY idx_rbconf_open (closedAt, kind)
+		)`,
+		`CREATE TABLE IF NOT EXISTS rolebot_battles (
+			battleID      BIGINT NOT NULL AUTO_INCREMENT,
+			conflictID    BIGINT NOT NULL DEFAULT 0,
+			kind          VARCHAR(12) NOT NULL DEFAULT '',
+			solarSystemID BIGINT NOT NULL DEFAULT 0,
+			x             DOUBLE NOT NULL DEFAULT 0,
+			y             DOUBLE NOT NULL DEFAULT 0,
+			z             DOUBLE NOT NULL DEFAULT 0,
+			objectiveKind VARCHAR(12) NOT NULL DEFAULT '',
+			objectiveID   BIGINT NOT NULL DEFAULT 0,
+			leaderA       BIGINT NOT NULL DEFAULT 0,
+			leaderB       BIGINT NOT NULL DEFAULT 0,
+			gangA         BIGINT NOT NULL DEFAULT 0,
+			gangB         BIGINT NOT NULL DEFAULT 0,
+			breakA        DOUBLE NOT NULL DEFAULT 0,
+			breakB        DOUBLE NOT NULL DEFAULT 0,
+			passiveB      TINYINT NOT NULL DEFAULT 0,
+			startedAt     BIGINT NOT NULL DEFAULT 0,
+			lastTickAt    BIGINT NOT NULL DEFAULT 0,
+			endsBy        BIGINT NOT NULL DEFAULT 0,
+			closedAt      BIGINT NOT NULL DEFAULT 0,
+			outcome       VARCHAR(16) NOT NULL DEFAULT '',
+			PRIMARY KEY (battleID),
+			KEY idx_rbbattle_open (closedAt, solarSystemID),
+			KEY idx_rbbattle_conf (conflictID)
+		)`,
+		// One row per pilot per battle. state: alive, escaped, lost, left (walked out alive: docked,
+		// reassigned, or handed to a grid). ehp is carried so a restart resumes the hull where it was.
+		`CREATE TABLE IF NOT EXISTS rolebot_battle_pilots (
+			battleID    BIGINT NOT NULL,
+			characterID BIGINT NOT NULL,
+			side        TINYINT NOT NULL DEFAULT 0,
+			shipID      BIGINT NOT NULL DEFAULT 0,
+			state       VARCHAR(8) NOT NULL DEFAULT 'alive',
+			ehp         DOUBLE NOT NULL DEFAULT 0,
+			maxEhp      DOUBLE NOT NULL DEFAULT 0,
+			dealt       DOUBLE NOT NULL DEFAULT 0,
+			joinedAt    BIGINT NOT NULL DEFAULT 0,
+			leftAt      BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (battleID, characterID),
+			KEY idx_rbbp_char (characterID, state)
+		)`,
+		// What happened, for following a conflict: kills, escapes, joins, ore denied. Append-only, pruned with
+		// the activity log's retention.
+		`CREATE TABLE IF NOT EXISTS rolebot_conflict_ledger (
+			ledgerID      BIGINT NOT NULL AUTO_INCREMENT,
+			conflictID    BIGINT NOT NULL DEFAULT 0,
+			battleID      BIGINT NOT NULL DEFAULT 0,
+			ts            BIGINT NOT NULL DEFAULT 0,
+			kind          VARCHAR(16) NOT NULL DEFAULT '',
+			characterID   BIGINT NOT NULL DEFAULT 0,
+			otherID       BIGINT NOT NULL DEFAULT 0,
+			solarSystemID BIGINT NOT NULL DEFAULT 0,
+			value         DOUBLE NOT NULL DEFAULT 0,
+			PRIMARY KEY (ledgerID),
+			KEY idx_rbcl_conf (conflictID, ts),
+			KEY idx_rbcl_battle (battleID),
+			KEY idx_rbcl_ts (ts)
+		)`,
 	}
 	// Drop the old per-character rolebot_fits shape, which holds no data worth keeping.
 	var legacy int

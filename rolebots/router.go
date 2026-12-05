@@ -59,6 +59,28 @@ type universe struct {
 	compOnce    sync.Once
 	compOf      map[int64]int
 	compRegions map[int]map[int64]bool
+
+	// Constellation membership, the reverse of meta's ConstellationID: the warm tier's
+	// scope (warmscope.go) and the CONCORD audience test (crimescene.go). Derived lazily.
+	conOnce    sync.Once
+	conSystems map[int64][]int64
+}
+
+// constellationSystems lists the systems of one constellation; nil for 0 or an unknown one.
+// The slice is shared and must not be modified.
+func (u *universe) constellationSystems(conID int64) []int64 {
+	if conID == 0 {
+		return nil
+	}
+	u.conOnce.Do(func() {
+		u.conSystems = map[int64][]int64{}
+		for sys, ms := range u.meta {
+			if ms.ConstellationID != 0 {
+				u.conSystems[ms.ConstellationID] = append(u.conSystems[ms.ConstellationID], sys)
+			}
+		}
+	})
+	return u.conSystems[conID]
 }
 
 // componentOf is the id of the gate-connected piece of the map a system is in; 0

@@ -123,6 +123,10 @@ func (m *Mod) abstractCombatPass(ctx context.Context, b *botRun) {
 	if b.State != nil && b.State.Data.SiteID != 0 {
 		return
 	}
+	// A pilot held in a warm-tier fight (warmfight.go) is busy with the pilots in front of it.
+	if warmFightHolds(b.CharID) {
+		return
+	}
 	if !m.exposedInSpace(b) {
 		exposureMu.Lock()
 		delete(exposureAt, b.CharID)

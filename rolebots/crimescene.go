@@ -69,8 +69,8 @@ func (m *Mod) notePoliceableCrime(ctx context.Context, sysID, attackerID, victim
 const concordMinSecurity = 0.45
 
 // playerInConstellation reports whether a real player is in the same constellation as
-// sysID. It walks the loaded systems (the small set, since a system with no player is torn
-// down), which makes the test exact.
+// sysID. It asks only that constellation's systems (router.go constellationSystems), and only
+// the loaded ones, since a system with no player in it is not loaded or carries none.
 func (m *Mod) playerInConstellation(ctx context.Context, sysID int64) bool {
 	if m.systems == nil {
 		return false
@@ -79,15 +79,8 @@ func (m *Mod) playerInConstellation(ctx context.Context, sysID int64) bool {
 	if err != nil || u == nil {
 		return false
 	}
-	want := u.meta[sysID].ConstellationID
-	if want == 0 {
-		return false
-	}
-	for _, ss := range m.systems.All() {
-		if ss == nil || u.meta[ss.ID].ConstellationID != want {
-			continue
-		}
-		if systemHasRealPlayer(ss) {
+	for _, id := range u.constellationSystems(u.meta[sysID].ConstellationID) {
+		if ss := m.systems.Get(id); ss != nil && systemHasRealPlayer(ss) {
 			return true
 		}
 	}

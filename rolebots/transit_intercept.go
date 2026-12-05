@@ -293,6 +293,11 @@ func (m *Mod) transitIntercept(ctx context.Context, b *botRun, sysID, gateID int
 		transitCampLast[e.groupKey()] = now
 		transitStops = append(transitStops, now)
 		transitMu.Unlock()
+		// Stopped for a fight that is still being fought (warmfight.go): the traveler stays on
+		// the gate, so the caller must not carry on with the jump.
+		if warmFightHolds(b.CharID) {
+			return true
+		}
 		// One stop per crossing: a ship that got through one camp is off the gate.
 		return m.shipLost(ctx, b.CharID, shipBefore)
 	}
@@ -318,6 +323,10 @@ func (m *Mod) interceptBy(ctx context.Context, b *botRun, sysID int64, e campEnt
 	catch := func(tune float64) bool {
 		return rand.Float64() < dialTransitCatchPct.Get()*(tune/abstractPatrolEncounterChance)
 	}
+	// A camp already in a fight in progress (warmfight.go), or a traveler already in one, is busy.
+	if warmFightHolds(e.charID) || warmFightHolds(b.CharID) {
+		return false
+	}
 	switch e.kind {
 	case campPirate:
 		lb, pirates := m.pirateSide(ctx, e.charID, sysID, g)
@@ -329,6 +338,10 @@ func (m *Mod) interceptBy(ctx context.Context, b *botRun, sysID int64, e campEnt
 		}
 		m.logBot(e.charID, logInfo, "piracy", "%s came through the camped gate in %s",
 			b.Name, m.nameOfSystem(ctx, sysID))
+		// On the camp's gate, fought over time where a player jumping in finds it (warmfight.go).
+		if m.deferAmbush(ctx, lb, pirates, sysID, g, b.CharID, e.charID) {
+			return true
+		}
 		return m.ambush(ctx, lb, pirates, sysID, g, b.CharID)
 	case campGank:
 		scout, strikers, ok := m.gankSide(ctx, e.charID, sysID, g)
@@ -358,6 +371,9 @@ func (m *Mod) interceptBy(ctx context.Context, b *botRun, sysID int64, e campEnt
 		if len(mine) > 0 {
 			if !catch(lb.Tune.PatrolEncounterChance) {
 				return false
+			}
+			if m.deferEngage(ctx, lb, sysID, g, ours, mine, nil, e.charID) {
+				return true
 			}
 			return m.engageResolve(ctx, lb, sysID, g, ours, mine)
 		}

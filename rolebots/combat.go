@@ -165,9 +165,17 @@ func (m *Mod) persistProjectionPosition(eb *embodiedBot) {
 	}
 	eb.mu.Lock()
 	warping := eb.warping
+	landing := eb.warpLanding
 	eb.mu.Unlock()
 	dm := eb.ent.Manager
 	if warping || dm.CurrentBallMode() == destiny.ModeWarp {
+		// Mid-warp the ball's own point is a spot on the tunnel. The row takes the landing the warp
+		// was going to, so the next birth is where the ship was headed, not back where it left from.
+		if !landing.IsZero() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			m.writeProjectionPosition(ctx, eb.shipID, eb.systemID, landing)
+		}
 		return
 	}
 	pos := eb.ent.Pos()

@@ -373,6 +373,14 @@ type embodiedBot struct {
 	// prepareProjection knows the birth mode.
 	birthMode string
 	birthNote string
+	// warmRebased marks a birth placed from a warm-tier crossing (warmmotion.go): installProjection
+	// pulls its leg in once the ball is in space.
+	warmRebased bool
+
+	// warpLanding is where the warp in flight will put the ship (zero when not warping). A
+	// teardown mid-warp persists it, so the next birth is where the warp was going, not where it
+	// left from (persistProjectionPosition). Under mu.
+	warpLanding destiny.Vec3
 
 	// slimSent is the pilot identity (corporation, alliance, security status) the witnesses were
 	// last told; slimDirty marks a change still owed to one of them (slimrefresh.go). Under mu.
@@ -409,9 +417,10 @@ func (m *Mod) reconcileEmbodiment(ctx context.Context) bool {
 	// is left to that change (touchedSince).
 	snapAt := time.Now()
 	desired := map[int64]embodyWant{}
+	queries := 0
 	if Master() {
 		var err error
-		if desired, err = m.desiredProjections(ctx, 0); err != nil {
+		if desired, queries, err = m.desiredProjectionsCounted(ctx, 0); err != nil {
 			// Abandon the whole pass rather than reconcile against a half-read roster: an empty `desired`
 			// would tear down every live projection.
 			rlogf("rolebots: embody: %v", err)
@@ -419,7 +428,9 @@ func (m *Mod) reconcileEmbodiment(ctx context.Context) bool {
 		}
 	}
 
-	changed := m.applyProjections(ctx, desired, nil, snapAt)
+	changed, births := m.applyProjectionsCounted(ctx, desired, nil, snapAt)
+	// The panel's cost line (projstats.go): one roster-wide pass, start to end.
+	noteReconcile(time.Since(snapAt), queries, births)
 
 	// A remembered crime becomes answerable when a player arrives or the bots gain projections;
 	// this pass is that notification (the deferred half of crimescene.go).
@@ -490,6 +501,13 @@ func init() {
 // under embodyMu, then tears down and builds with the lock released, because both are database
 // work. embodyWorkMu keeps two reconciles from interleaving.
 func (m *Mod) applyProjections(ctx context.Context, desired map[int64]embodyWant, scope map[int64]bool, snapAt time.Time) bool {
+	capped, _ := m.applyProjectionsCounted(ctx, desired, scope, snapAt)
+	return capped
+}
+
+// applyProjectionsCounted is applyProjections that also reports how many births the pass wanted
+// before the per-pass cap, for the panel (projstats.go).
+func (m *Mod) applyProjectionsCounted(ctx context.Context, desired map[int64]embodyWant, scope map[int64]bool, snapAt time.Time) (bool, int) {
 	embodyWorkMu.Lock()
 	defer embodyWorkMu.Unlock()
 
@@ -597,6 +615,7 @@ func (m *Mod) applyProjections(ctx context.Context, desired map[int64]embodyWant
 	// rest stay desired next pass, and the birth dwell staggers their first move. A bashing siege's
 	// pilots are built first.
 	sortSiegeBirthsFirst(births)
+	wanted := len(births)
 	capped := len(births) > embodyMaxBirthsPerPass
 	if capped {
 		rlogf("rolebots: %d projections wanted here, building %d this pass",
@@ -638,19 +657,27 @@ func (m *Mod) applyProjections(ctx context.Context, desired map[int64]embodyWant
 			m.stopEmbodyMining(eb)
 		}
 	}
-	return capped
+	return capped, wanted
 }
 
 // desiredProjections resolves what the sim says should be on grid now. charID 0 asks about the
 // whole roster; a specific ID asks about one pilot, which embodyNow needs.
 func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]embodyWant, error) {
+	desired, _, err := m.desiredProjectionsCounted(ctx, charID)
+	return desired, err
+}
+
+// desiredProjectionsCounted is desiredProjections that also reports how many queries it spent:
+// the roster read and the per-pilot hull check (the cached lookups after it are not counted).
+func (m *Mod) desiredProjectionsCounted(ctx context.Context, charID int64) (map[int64]embodyWant, int, error) {
 	desired := map[int64]embodyWant{}
+	queries := 0
 	where, args := "", []any(nil)
 	if charID != 0 {
 		where, args = " AND b.characterID = ?", []any{charID}
 	} else {
 		if m.systems == nil {
-			return desired, nil // nothing is loaded, so nothing is projected
+			return desired, queries, nil // nothing is loaded, so nothing is projected
 		}
 		// The roster-wide reconcile reads only the systems that carry projections (the same
 		// systemProjected test each row passes below). On a large roster nearly every bot is
@@ -663,7 +690,7 @@ func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]e
 			}
 		}
 		if len(sys) == 0 {
-			return desired, nil
+			return desired, queries, nil
 		}
 		where = " AND c.solarSystemID IN (" + strings.Join(sys, ",") + ")"
 	}
@@ -691,8 +718,9 @@ func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]e
 		LEFT JOIN corporation co ON co.corporationID = c.corporationID
 		WHERE b.enabled = 1 AND c.stationID = 0`+where, args...)
 	if err != nil {
-		return nil, fmt.Errorf("embody query: %w", err)
+		return nil, queries, fmt.Errorf("embody query: %w", err)
 	}
+	queries++
 	defer rows.Close()
 	for rows.Next() {
 		var w embodyWant
@@ -701,7 +729,7 @@ func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]e
 		if err := rows.Scan(&w.charID, &w.charName, &w.corpID, &w.systemID,
 			&shipCandidate, &activity, &phase, &data, &w.gangID, &w.gangLeader,
 			&w.factionID, &w.secStatus, &w.allianceID); err != nil {
-			return nil, fmt.Errorf("embody scan: %w", err)
+			return nil, queries, fmt.Errorf("embody scan: %w", err)
 		}
 		// Logged off by the online cap (popcap.go): nobody is flying that ship. This fires when a player
 		// warps in on a bot the cap benched a moment earlier.
@@ -793,6 +821,7 @@ func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]e
 			lent = 1
 		}
 		var one int64
+		queries++
 		if m.db.QueryRowContext(ctx, `
 			SELECT 1 FROM entity WHERE itemID = ? AND (ownerID = ? OR ? = 1)
 			  AND typeID IN (SELECT typeID FROM invTypes t JOIN invGroups g ON g.groupID = t.groupID WHERE g.categoryID = 6)`,
@@ -819,9 +848,9 @@ func (m *Mod) desiredProjections(ctx context.Context, charID int64) (map[int64]e
 		desired[w.charID] = w
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("embody rows: %w", err)
+		return nil, queries, fmt.Errorf("embody rows: %w", err)
 	}
-	return desired, nil
+	return desired, queries, nil
 }
 
 // lookupProjectionByShip finds the live projection whose ship ball is
@@ -1073,6 +1102,21 @@ func (m *Mod) prepareProjection(ctx context.Context, w embodyWant) (*embodiedBot
 			birthNote = fmt.Sprintf("room %d of site %d", sp.RoomIdx+1, w.siteID)
 		}
 	}
+	// A traveller the warm tier was timing (warmmotion.go) is born where its crossing has got to: on
+	// the gate it came through, on its warp line, or off its exit. Its leg is pulled in once the
+	// ball is installed, so the sim flies the rest of the crossing for real at once.
+	warmRebased := false
+	if !launched && w.undockStationID == 0 && !w.arriveFresh && placed == nil {
+		if pos, ph, leg, ok := motionPosition(charID, systemID, clock.Unix()); ok {
+			if ph != motionParked {
+				dm.SetPosition(pos)
+			}
+			warmRebased = true
+			birthMode = "warm-" + ph.String()
+			birthNote = fmt.Sprintf("crossing to %d, %ds of %ds", leg.toID,
+				clock.Unix()-leg.startAt, leg.endAt-leg.startAt)
+		}
+	}
 	// The backstop for every writer above: never put this hull down on another one (occupancy.go).
 	// Births run one at a time under embodyWorkMu and each is installed before the next is
 	// prepared, so this sees the ones born just before it. A launch moves sideways only, exit and
@@ -1202,7 +1246,7 @@ func (m *Mod) prepareProjection(ctx context.Context, w embodyWant) (*embodiedBot
 	// short doorway dwell; a materialised one gets the long timer, and one born mid-site the short
 	// one so its room fills at once. See docs/comment-notes-b07.md#birth-dwell.
 	lo, hi := embodyDwellMinSec, embodyDwellMaxSec
-	if w.undockJustLeft || w.arriveFresh || placed != nil {
+	if w.undockJustLeft || w.arriveFresh || placed != nil || warmRebased {
 		lo, hi = embodyBirthDwellMinSec, embodyBirthDwellMaxSec
 	}
 	dwellUntil := time.Now().Add(time.Duration(lo+rand.Intn(hi-lo+1)) * time.Second)
@@ -1210,9 +1254,10 @@ func (m *Mod) prepareProjection(ctx context.Context, w embodyWant) (*embodiedBot
 
 	// The sim's legs respect the dwell too: warpAskAfter holds a materialisation, not an undock
 	// launch or gate arrival. See docs/comment-notes-b07.md#birth-dwell.
-	if !w.undockJustLeft && !w.arriveFresh {
+	if !w.undockJustLeft && !w.arriveFresh && !warmRebased {
 		eb.warpAskAfter = dwellUntil
 	}
+	eb.warmRebased = warmRebased
 	return eb, nil
 }
 
@@ -1301,6 +1346,11 @@ func (m *Mod) installProjection(eb *embodiedBot, w embodyWant) {
 	m.warnIfStacked(eb)
 	// On watch from the moment it exists (see combat_embodied.go).
 	m.startEmbodyGuard(eb)
+	// A crossing taken over from the warm tier is flown from here (warmmotion.go).
+	if eb.warmRebased {
+		noteWarmRebase(charID)
+		warmBirthsRebased.Add(1)
+	}
 	if eb.birthNote != "" {
 		m.logBot(charID, logInfo, "embody", "born %s in space (system %d, ship %d) — %s",
 			eb.birthMode, systemID, shipID, eb.birthNote)
@@ -1374,6 +1424,9 @@ func (m *Mod) deEmbody(eb *embodiedBot) {
 	// Also persist where it stood, or the next embodiment materialises the ship at the last warp
 	// landing (persistProjectionPosition).
 	m.persistProjectionPosition(eb)
+	// A fight with another bot outlives the grid it started on when the system is still warm: it
+	// goes to the warm tier (warmfight.go) before the combat loop is stopped.
+	m.handOutFight(eb)
 	m.stopEmbodyCombat(eb)
 	m.stopEmbodyMining(eb)
 	// Drones still out go into the bay if the ship leaves whole, or are lost with it
@@ -1711,6 +1764,7 @@ func (m *Mod) embodyWarpTo(ctx context.Context, eb *embodiedBot, target evedb.Ce
 		// newer one that already raised the flag.
 		if eb.warpGen == gen {
 			eb.warping = false
+			eb.warpLanding = destiny.Vec3{}
 			// Clear the manager's nav mode too: nothing steps a warping manager, so an abandoned warp would
 			// leave IsInWarp() true and the ball exempt from the core's ballpark prune.
 			if dm := eb.ent.Manager; dm != nil && dm.CurrentBallMode() == destiny.ModeWarp {
@@ -1747,6 +1801,11 @@ func (m *Mod) embodyWarpTo(ctx context.Context, eb *embodiedBot, target evedb.Ce
 	laneBase := landing.Add(parkJitter(eb.shipID))
 	departPos := dm.Pos
 	landing = destiny.ClaimArrivalPoint(ss, ss.ID, laneBase, laneDir, dm.Radius(), ent.ID)
+	eb.mu.Lock()
+	if eb.warpGen == gen {
+		eb.warpLanding = landing
+	}
+	eb.mu.Unlock()
 	// No exit radius is carried past this point: the lane's offset is lateral, so both the wire action
 	// and the ball's warp sector name the landing itself and pass 0.
 	_, tunnelSec, _ := dm.WarpPhases(celPos)
