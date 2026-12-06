@@ -10,14 +10,16 @@ import (
 
 // The Infrastructure department: the corporation's towers, kept. The CEO decides whether,
 // where and for what to plant a tower and when to tear one down (posceo.go, posceo_plan.go,
-// posledger.go). Once a Director of Infrastructure is seated (armInfrastructure) the department
-// does the rest on the staff desk sweep (infraDesk, every 15 minutes): it runs the plan's
-// lifecycle (advanceTowerPlan); supplies fuel, strontium and guns (fuelerDesk, posDefenseDesk;
-// Sales buys, members carry); refits lost structures on their old spot (refitTower: the core
+// posledger.go). While anybody in Infrastructure is logged in (infraActor: the Director, or for
+// an absent Director the arm's senior member on hand) the department does the rest on the staff
+// desk sweep (infraDesk, every 15 minutes): it runs the plan's whole lifecycle from staging the
+// kit and posting the deploy leg (advanceTowerPlan); supplies fuel, strontium and guns
+// (fuelerDesk, posDefenseDesk; Sales buys, members carry); refits lost structures on their old spot (refitTower: the core
 // sends no word when a slave dies, so the plan is checked against the world); grows defences
 // with the threat, never shrunk (growDefenses); expands production weekly (expandProduction);
 // and keeps the grid (gridPlan: idle arrays go offline).
-// With no Director seated the CEO's think runs the same passes on its slower cadence (infraRunsTowers).
+// With nobody in the department about, the CEO's think runs the same passes on its slower cadence
+// (infraRunsTowers).
 
 const (
 	infraRefitEverySec   = 30 * 60
@@ -84,22 +86,103 @@ func posRequester(ctx context.Context, def string) string {
 	return def
 }
 
-// infraRunsTowers reports whether a Director of Infrastructure is seated and logged in: then
+// infraRunsTowers reports whether somebody in Infrastructure is at its desk (infraActor): then
 // the department's desk runs the towers and the CEO's think and fallback desks leave them
-// alone. While the Director is logged off its desk does not run (staffDesks), so the CEO and
-// the seats keep the towers fuelled and their plans in step with the core meanwhile.
+// alone. With nobody in the department logged in, the CEO and the seats keep the towers
+// fuelled and their plans in step with the core meanwhile.
 func (m *Mod) infraRunsTowers(ctx context.Context, c *corpCEO) bool {
-	return m.staffFor(ctx, c).head(portInfrastructure).on()
+	_, ok := m.infraActor(ctx, c)
+	return ok
 }
 
-// infraOwnsStatus is whether a plan in this status is the department's: from
-// the moment the tower is in space. Planning, staging and the deploy leg stay
-// the CEO's.
+// infraActingOffice is the office an Infrastructure member wears on the lines it writes while it
+// runs the desk for an absent Director.
+const infraActingOffice = "acting for Infrastructure"
+
+// infraActor is who runs Infrastructure's desk now: the Director of Infrastructure while logged
+// in, otherwise the logged-in bot of the Infrastructure arm with the highest tier
+// (pickInfraActing). Every member of the arm holds the starbase roles (armInfraRoles), so the
+// desk needs the roles, not the Director's seat. ok=false when nobody in the department is about.
+func (m *Mod) infraActor(ctx context.Context, c *corpCEO) (staffActor, bool) {
+	s := m.staffFor(ctx, c)
+	if d := s.head(portInfrastructure); d.on() {
+		return s.executor(d, portfolioTitle(portInfrastructure)), true
+	}
+	id := m.infraActingMember(ctx, c.CorpID)
+	if id == 0 {
+		return staffActor{}, false
+	}
+	return staffActor{CharID: id, Name: m.charNameOr(ctx, id), Office: infraActingOffice}, true
+}
+
+// infraActingMember is the member of the corporation's Infrastructure arm who covers its desk
+// while the Director is away, 0 for none.
+func (m *Mod) infraActingMember(ctx context.Context, corpID int64) int64 {
+	p := armIndex.Load()
+	if p == nil {
+		return 0
+	}
+	var cands []infraCand
+	for id, s := range *p {
+		if s.CorpID != corpID || s.Arm != armInfrastructure {
+			continue
+		}
+		cands = append(cands, infraCand{CharID: id, Tier: s.Tier, Bot: m.isRostered(ctx, id),
+			On: !popIsOffline(id) && !tzIsOff(id)})
+	}
+	for {
+		id := pickInfraActing(cands)
+		if id == 0 {
+			return 0
+		}
+		if rb, err := getRolebot(ctx, m.db, id); err == nil && rb != nil && rb.Enabled {
+			return id
+		}
+		for i := range cands {
+			if cands[i].CharID == id {
+				cands[i].Bot = false
+			}
+		}
+	}
+}
+
+// infraCand is one member of the Infrastructure arm as pickInfraActing weighs it.
+type infraCand struct {
+	CharID int64
+	Tier   int
+	Bot    bool // one of the module's pilots: the desk runs in its name
+	On     bool // logged in
+}
+
+// pickInfraActing is the logged-in bot of the highest tier (the Fuel Technicians before the
+// rank and file), the lowest characterID among equals so the choice holds from pass to pass. 0
+// for none. Pure.
+func pickInfraActing(cands []infraCand) int64 {
+	var best *infraCand
+	for i := range cands {
+		c := &cands[i]
+		if !c.Bot || !c.On || c.CharID == 0 {
+			continue
+		}
+		if best == nil || c.Tier > best.Tier || (c.Tier == best.Tier && c.CharID < best.CharID) {
+			best = c
+		}
+	}
+	if best == nil {
+		return 0
+	}
+	return best.CharID
+}
+
+// infraOwnsStatus is whether a plan in this status is the department's: every live one. The CEO
+// decides whether, where and for what to plant a tower (considerNewTower) and when to tear one
+// down; the department carries the plan out, from staging the kit and posting the deploy leg on.
 func infraOwnsStatus(status string) bool {
-	return status != towerPlanned && status != towerStaging
+	return status != towerGone
 }
 
-// infraDesk is the Director of Infrastructure's desk (staffDesks).
+// infraDesk is Infrastructure's desk (staffDesks), run by the Director or the member acting for
+// it (infraActor). d is unused and may be nil.
 func (m *Mod) infraDesk(ctx context.Context, c *corpCEO, ch Charter, d *staffMember) error {
 	if !StarbasePower() {
 		return nil
@@ -128,6 +211,9 @@ func (m *Mod) towerOps(ctx context.Context, c *corpCEO, ch Charter, facts *CorpF
 		}
 		if !infraOwnsStatus(p.Status) {
 			continue
+		}
+		if c.Origin == ceoOriginHuman && (p.Status == towerPlanned || p.Status == towerStaging) {
+			continue // planting never runs under a human chair (corpchair_desks.go)
 		}
 		if err := m.advanceTowerPlan(ctx, c, ch, facts, p); err != nil {
 			m.logBot(c.CharID, logError, "ceo", "tower %d: %v", p.PlanID, err)

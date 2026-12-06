@@ -224,8 +224,9 @@ func (m *Mod) ceoStarbase(ctx context.Context, c *corpCEO, ch Charter) error {
 	if err != nil {
 		return err
 	}
-	// Once a Director of Infrastructure is seated, a tower in space is the department's
-	// (posinfra.go); the CEO keeps planning, staging and the deploy, and runs the upkeep while nobody heads it.
+	// While anybody in Infrastructure is logged in, every live plan is the department's
+	// (posinfra.go): staging, the deploy and the upkeep. The CEO keeps choosing where to plant,
+	// and runs the plans itself while nobody in the department is about.
 	infra := m.infraRunsTowers(ctx, c)
 	for _, p := range plans {
 		if ctx.Err() != nil {
@@ -473,7 +474,7 @@ func (m *Mod) advancePlanned(ctx context.Context, c *corpCEO, ch Charter, facts 
 		short -= m.pullStash(ctx, c, p, t, short) // spare kit in another office first (posstash.go)
 		if short > 0 {
 			if _, err := m.postRequisition(ctx, c, requisition{TypeID: t, Qty: short, DestStationID: p.StagingStationID,
-				DestFlag: corpDivStarbase, Requester: "ceo", RefKind: "tower", RefID: p.PlanID, Deadline: deadline,
+				DestFlag: corpDivStarbase, Requester: posRequester(ctx, "ceo"), RefKind: "tower", RefID: p.PlanID, Deadline: deadline,
 				Note: "starbase kit"}); err != nil {
 				return err
 			}
@@ -483,7 +484,7 @@ func (m *Mod) advancePlanned(ctx context.Context, c *corpCEO, ch Charter, facts 
 		short := q - m.reqPending(ctx, c.CorpID, t, p.StagingStationID, corpDivFuel)
 		if short > 0 {
 			if _, err := m.postRequisition(ctx, c, requisition{TypeID: t, Qty: short, DestStationID: p.StagingStationID,
-				DestFlag: corpDivFuel, Requester: "fueler", RefKind: "tower", RefID: p.PlanID, Deadline: clock.Unix() + 2*86400,
+				DestFlag: corpDivFuel, Requester: posRequester(ctx, "fueler"), RefKind: "tower", RefID: p.PlanID, Deadline: clock.Unix() + 2*86400,
 				Note: "first fuel"}); err != nil {
 				return err
 			}
@@ -502,7 +503,7 @@ func (m *Mod) advancePlanned(ctx context.Context, c *corpCEO, ch Charter, facts 
 	}
 	if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindDeploy, PlanID: p.PlanID, FromKind: haulFromOffice,
 		FromID: office, FromStationID: p.StagingStationID, FromFlag: -1, ToKind: haulToTower,
-		ToSystemID: p.SystemID, Items: items, PostedBy: "ceo", Deadline: clock.Unix() + 3*86400,
+		ToSystemID: p.SystemID, Items: items, PostedBy: posRequester(ctx, "ceo"), Deadline: clock.Unix() + 3*86400,
 		Note: "anchor the tower at " + moonNameOf(ctx, m, p.MoonID)}); err != nil {
 		return err
 	}
@@ -856,7 +857,7 @@ func (m *Mod) deployTower(ctx context.Context, b *botRun, l *haulLeg) (string, e
 			m.ceoLog(ctx, c, powerStarbase, "anchor", p.TowerID, 0,
 				"%s anchored a %s at %s", m.charNameOr(ctx, b.CharID), m.typeNameOr(ctx, p.TowerTypeID), moonNameOf(ctx, m, p.MoonID))
 		}
-		// A tower in space is Infrastructure's from here (infraOwnsStatus):
+		// A tower in space wants Infrastructure staffed (infraOwnsStatus):
 		// the CEO thinks next sweep so the department is staffed for it.
 		wakeCEO(b.CorpID)
 		m.towerBook(ctx, p, "structure", -evedb.TypeValueOf(ctx, m.db, p.TowerTypeID).Value, p.TowerTypeID, 1, "the tower")

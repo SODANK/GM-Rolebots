@@ -74,3 +74,37 @@ func TestPurposeWorkTypes(t *testing.T) {
 		}
 	}
 }
+
+// Infrastructure's desk is covered by the logged-in bot of the highest tier, the lowest
+// characterID among equals; people and pilots logged off never cover it.
+func TestPickInfraActing(t *testing.T) {
+	cases := []struct {
+		name  string
+		cands []infraCand
+		want  int64
+	}{
+		{"none", nil, 0},
+		{"all off", []infraCand{{CharID: 5, Bot: true}, {CharID: 6, Bot: true}}, 0},
+		{"human skipped", []infraCand{{CharID: 5, Tier: armTierJunior, On: true}, {CharID: 9, Bot: true, On: true}}, 9},
+		{"junior beats member", []infraCand{{CharID: 3, Bot: true, On: true}, {CharID: 7, Tier: armTierJunior, Bot: true, On: true}}, 7},
+		{"offline junior passed over", []infraCand{{CharID: 3, Bot: true, On: true}, {CharID: 7, Tier: armTierJunior, Bot: true}}, 3},
+		{"lowest id among equals", []infraCand{{CharID: 8, Bot: true, On: true}, {CharID: 4, Bot: true, On: true}}, 4},
+	}
+	for _, c := range cases {
+		if got := pickInfraActing(c.cands); got != c.want {
+			t.Errorf("%s: pickInfraActing = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// Every live plan is Infrastructure's, staging and the deploy included; a closed one is nobody's.
+func TestInfraOwnsStatus(t *testing.T) {
+	for _, s := range []string{towerPlanned, towerStaging, towerAnchored, towerRigging, towerRunning, towerUnanchor} {
+		if !infraOwnsStatus(s) {
+			t.Errorf("infraOwnsStatus(%q) = false, want true", s)
+		}
+	}
+	if infraOwnsStatus(towerGone) {
+		t.Errorf("infraOwnsStatus(%q) = true, want false", towerGone)
+	}
+}

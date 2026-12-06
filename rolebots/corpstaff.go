@@ -707,9 +707,13 @@ func (m *Mod) staffDesks(ctx context.Context, c *corpCEO) error {
 			m.logBot(c.CharID, logError, "ceo", "treasurer desk: %v", err)
 		}
 	}
+	infraRan := false
 	for _, d := range s.Directors {
 		if d.Portfolio == "" || ctx.Err() != nil || !d.on() {
 			continue
+		}
+		if d.Portfolio == portInfrastructure {
+			infraRan = true
 		}
 		dctx := withStaffActor(ctx, s.executor(d, portfolioTitle(d.Portfolio)))
 		var err error
@@ -739,8 +743,17 @@ func (m *Mod) staffDesks(ctx context.Context, c *corpCEO) error {
 			m.logBot(c.CharID, logError, "ceo", "%s desk: %v", portfolioLabel(d.Portfolio), err)
 		}
 	}
+	// No Director of Infrastructure at its desk: a member of the department covers it
+	// (infraActor), since every member holds the starbase roles.
+	if !infraRan && ctx.Err() == nil && c.powerOn(powerStarbase) {
+		if a, ok := m.infraActor(ctx, c); ok {
+			if err := m.infraDesk(withStaffActor(ctx, a), c, ch, nil); err != nil {
+				m.logBot(c.CharID, logError, "ceo", "%s desk: %v", portfolioLabel(portInfrastructure), err)
+			}
+		}
+	}
 	// The starbase seats' desks (posseats.go): procurement, the trader's disposals and
-	// sieges always; fuel and tower defence too while no Director of Infrastructure runs them.
+	// sieges always; fuel and tower defence too while nobody in Infrastructure runs them.
 	m.starbaseDesks(ctx, c, ch)
 	return nil
 }

@@ -335,10 +335,12 @@ func (m *Mod) starbaseDesks(ctx context.Context, c *corpCEO, ch Charter) {
 	}
 }
 
-// towerUpkeep is the part of starbaseDesks that runs while nobody is at the desks (staffDesks):
-// stale legs swept, the towers' fuel legs and requisitions posted, and the board's lines handed
-// to whoever is logged in. Without it a corporation's towers go dark while its officers sleep.
-// Planning, defence, disposals and sieges still wait for an officer.
+// towerUpkeep is the part of starbaseDesks that runs while no officer is at the desks
+// (staffDesks): stale legs swept, the towers' fuel legs and requisitions posted, and the board's
+// lines handed to whoever is logged in. Without it a corporation's towers go dark while its
+// officers sleep. A member of Infrastructure who is logged in runs the department's whole desk
+// (infraActor), towers being staged and deployed included; with nobody there, only fuel. Planning,
+// disposals and sieges still wait for an officer.
 func (m *Mod) towerUpkeep(ctx context.Context, c *corpCEO, ch Charter) {
 	if !StarbasePower() || !c.powerOn(powerStarbase) {
 		return
@@ -348,7 +350,13 @@ func (m *Mod) towerUpkeep(ctx context.Context, c *corpCEO, ch Charter) {
 		return
 	}
 	m.sweepHauls(ctx, c.CorpID)
-	m.fuelerDesk(ctx, c, ch, plans)
+	if a, ok := m.infraActor(ctx, c); ok {
+		if err := m.infraDesk(withStaffActor(ctx, a), c, ch, nil); err != nil {
+			m.logBot(c.CharID, logError, "ceo", "%s desk: %v", portfolioLabel(portInfrastructure), err)
+		}
+	} else {
+		m.fuelerDesk(ctx, c, ch, plans)
+	}
 	buyer := c.CharID
 	if procurers := m.seatHolders(ctx, c.CorpID, seatProcurer); len(procurers) > 0 {
 		buyer = m.seatExecutor(ctx, c, procurers[0])
