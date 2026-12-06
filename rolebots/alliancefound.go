@@ -71,7 +71,7 @@ func (m *Mod) allianceConsiderFounding(ctx context.Context, c *corpCEO, ch Chart
 		declared = n
 	}
 	if declared > 0 {
-		return nil // the core refuses a founder with declared wars
+		return nil // founding would end them (the core ends a joining corp's own wars); a CEO at war waits
 	}
 	// All free capital, not the war chest's share: a founding is a one-off spend and the chest fraction
 	// would bar every corporation under 4B.

@@ -598,7 +598,6 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			PRIMARY KEY (tradeID),
 			KEY idx_rbtrade_ts (ts),
 			KEY idx_rbtrade_char (characterID),
-			KEY idx_rbtrade_type (typeID),
 			KEY idx_rbtrade_station_kind (stationID, kind, ts, typeID, characterID),
 			KEY idx_rbtrade_kind_ts (kind, ts)
 		)`,
@@ -2154,6 +2153,10 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 		// these off a type's sales, since a trader buying is not a customer. Keyed by type first, because the tape reads one type over a fortnight.
 		`ALTER TABLE rolebot_trades ADD COLUMN IF NOT EXISTS resale TINYINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE rolebot_trades ADD KEY IF NOT EXISTS idx_rbtrade_type_resale (typeID, resale, ts)`,
+		// The bare type key is a strict prefix of the one above, and nothing filters the book by type alone
+		// (the feed filters by kind, pilot, system and text), so it was only write cost on the largest table.
+		// Dropped after its replacement exists, as with idx_rbtrade_station.
+		`ALTER TABLE rolebot_trades DROP INDEX IF EXISTS idx_rbtrade_type`,
 		// The market history's recent read: every type's resale legs of a few
 		// days, which the per-type key above cannot serve.
 		`ALTER TABLE rolebot_trades ADD KEY IF NOT EXISTS idx_rbtrade_resale_ts (resale, ts)`,

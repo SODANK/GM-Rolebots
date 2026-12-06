@@ -38,27 +38,50 @@ const (
 	// independent of whose turn it is. Once a minute.
 	orderSweepEveryTicks = 60
 
-	// tradeBookRetentionDays is how long the feed keeps rows: 30 days, because the bid evidence reads list and
-	// sell rows that far back (bidEvidenceDays).
+	// tradeBookRetentionDays is the longest any row is kept: 30 days, because the bid evidence reads list and
+	// sell rows that far back (bidEvidenceDays). It is also the backstop for a kind tradeKindRetentionDays does
+	// not name.
 	tradeBookRetentionDays = 30
-
-	// tradeChatterRetentionDays: fee, price and cancel rows go sooner. The longest reader looks back a week
-	// (the ESP feed summary; dead shelves read 3 days of cancels).
-	tradeChatterRetentionDays = 7
 
 	// closedBotOrderKeepDays is how long a closed rolebot_orders row is kept. Every query asks for closedAt = 0 and
 	// re-registering an order ID reopens its row through the upsert, so a day covers a fill the sweep books just
 	// after marking the order closed.
 	closedBotOrderKeepDays = 1
 
-	// peerTradeRetentionDays is how long the bot-to-bot ledger is kept. It records whether the roster's internal
-	// economy exists, a question about months, and has one row per trade between two bots.
-	peerTradeRetentionDays = 30
+	// peerTradeRetentionDays is how long the bot-to-bot ledger is kept. It has one row per trade between two
+	// bots and only the ESP peers page reads it, whose totals and top lists look back a week (esppeers.go); a
+	// day of slack past that. The page shows this figure, so its scroll-back stays truthful.
+	peerTradeRetentionDays = 8
 
 	// orderSlotReserve is how many order slots a trader leaves alone. A manufacturing pilot lists its product
 	// through the same cap (industry.go), so a trader filling every slot would refuse a finished production run.
 	orderSlotReserve = 2
 )
+
+// tradeKindRetentionDays is each kind's keep, sized to the longest reader of that kind. None of it feeds the
+// in-game price chart (market_history_old plus the raw market_transactions tail), so these are the module's
+// own needs only. A kind missing here keeps tradeBookRetentionDays.
+//   - list, sell: the bid evidence (stationSellers, bidEvidenceDays).
+//   - buy: the resale legs (resaleLegsOf, corpTradeRefWindowSec 14 days) plus a day.
+//   - fill, haul, loss: the ESP feed summary's week (esptrade.go) and the sell-through calibration
+//     (specCalibWindowSec), plus a day.
+//   - fee, cancel: the ESP summary's week; dead shelves read 3 days of cancels.
+//   - price: read by nothing but the feed's display, so two days of scroll-back.
+// Shortest first, so the bulkiest churn (reprices) goes first when a sweep's context runs short.
+var tradeKindRetentionDays = []struct {
+	kind string
+	days int
+}{
+	{tradeKindPrice, 2},
+	{tradeKindFee, 7},
+	{tradeKindCancel, 7},
+	{tradeKindFill, 8},
+	{tradeKindHaul, 8},
+	{tradeKindLoss, 8},
+	{tradeKindBuy, 15},
+	{tradeKindList, bidEvidenceDays},
+	{tradeKindSell, bidEvidenceDays},
+}
 
 // ── the ledger ──────────────────────────────────────────────────────────────
 
@@ -187,10 +210,14 @@ func (m *Mod) pruneTradeBook(ctx context.Context) {
 		`DELETE FROM rolebot_trades WHERE ts < ? ORDER BY ts LIMIT ?`, cutoff)
 	// One statement per kind, not an IN list: (kind, ts) gives each its order
 	// straight off idx_rbtrade_kind_ts, where an IN list filesorts every match.
-	chatterCutoff := now - int64(tradeChatterRetentionDays)*86400
-	for _, kind := range []string{tradeKindFee, tradeKindPrice, tradeKindCancel} {
-		m.pruneChunked(ctx, "trade book "+kind,
-			`DELETE FROM rolebot_trades WHERE kind = '`+kind+`' AND ts < ? ORDER BY ts LIMIT ?`, chatterCutoff)
+	// Each kind gets its own chunk budget, so one kind's backlog never starves another.
+	for _, k := range tradeKindRetentionDays {
+		if k.days >= tradeBookRetentionDays {
+			continue // the all-kinds statement above already covers it
+		}
+		m.pruneChunked(ctx, "trade book "+k.kind,
+			`DELETE FROM rolebot_trades WHERE kind = '`+k.kind+`' AND ts < ? ORDER BY ts LIMIT ?`,
+			now-int64(k.days)*86400)
 	}
 	m.pruneChunked(ctx, "order registry",
 		`DELETE FROM rolebot_orders WHERE closedAt > 0 AND closedAt < ? ORDER BY closedAt LIMIT ?`,

@@ -327,6 +327,11 @@ func (m *Mod) allianceSeek(ctx context.Context, c *corpCEO, ch Charter) error {
 	if last := m.lastCEOActionAt(ctx, c.CorpID, "apply"); last > 0 && clock.Unix()-last < ch.ProposalEverySec {
 		return nil
 	}
+	// Joining ends the wars the corporation declared (the core's join rule); a CEO at war finishes
+	// them before it applies, as it does before founding.
+	if n, err := evedb.CountActiveDeclaredWars(ctx, m.db, c.CorpID); err != nil || n > 0 {
+		return nil
+	}
 	for _, best := range order {
 		if err := evedb.AllianceApplyRefusal(ctx, m.db, c.CorpID, best); err != nil {
 			m.logBot(c.CharID, logInfo, "ceo", "alliance application to %d refused: %v", best, err)
