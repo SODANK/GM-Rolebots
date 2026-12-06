@@ -55,6 +55,9 @@ const (
 	// Collecting goods the pilot already owns out of a hangar it is not standing in: a standing bid that
 	// filled while it was elsewhere, or a listing it gave up on (tradeorders.go).
 	TaskTradePickup TaskKind = "trade.pickup"
+	// A trader's errand to a Stock Exchange desk (sccdesk.go): its own portfolio review, or its
+	// corporation's orders at the corporation's exchange office (sccmandate.go).
+	TaskTradeExchange TaskKind = "trade.exchange"
 
 	TaskCombatSweep TaskKind = "combat.sweep"
 	// What the sweep is FOR (beltloot.go): emptying the cans the rats
@@ -576,6 +579,10 @@ func init() {
 	})
 	registerTask(TaskDef{
 		Kind: TaskTradePickup, Label: "Collecting goods it left in a hangar",
+		Posture: PostureDocked, Detail: detailTrade, Step: (*Mod).tradeStep,
+	})
+	registerTask(TaskDef{
+		Kind: TaskTradeExchange, Label: "Trading shares at the Stock Exchange",
 		Posture: PostureDocked, Detail: detailTrade, Step: (*Mod).tradeStep,
 	})
 

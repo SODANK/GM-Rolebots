@@ -8,7 +8,9 @@ package rolebots
 // on every think (ceoShares), and the first think on which it qualifies
 // (rolebot_scc_ceo) applies outright. Treasury: a listed managed corporation keeps
 // one offering and one buy-back bid on the book, clamped into the day's band.
-// Investors review a few listings on the visit home (sccinvest.go), makers quote
+// Investors review a few listings at a Stock Exchange desk they dock at (sccdesk.go,
+// sccinvest.go), trade corporations invest through a member sent to their exchange
+// office (sccmandate.go), makers quote
 // the richest greedy traders' listings, and material events reach valuations as
 // shocks (sccevents.go). scc.botsEnabled turns all of it off without closing the
 // market to pilots.
@@ -96,6 +98,7 @@ func (m *Mod) startSCCBots(ctx context.Context) {
 	) ENGINE=InnoDB`); err != nil {
 		rlogf("rolebots: scc ceo table: %v", err)
 	}
+	m.sccMandateTable(ctx)
 	if v, ok, err := evedb.GetServerSetting(ctx, m.db, evedb.SettingSCCBootstrapped); err == nil && (!ok || strings.TrimSpace(v) == "") {
 		_ = evedb.SetServerSetting(ctx, m.db, evedb.SettingSCCBootstrapped, fmt.Sprint(clock.Unix()))
 		rlogf("rolebots: SCC Exchange first seen — each bot CEO lists on its first think that qualifies")
@@ -221,6 +224,8 @@ func (m *Mod) sccCEO(ctx context.Context, c *corpCEO, ch Charter) {
 	if err != nil {
 		return
 	}
+	// A trade corporation invests whether or not it is listed itself (sccmandate.go).
+	m.sccCorpInvest(ctx, c, ch)
 	if has && l.Status == evedb.SCCListingListed {
 		m.sccRefile(ctx, c, l)
 		m.sccTreasury(ctx, c, ch, l)
@@ -308,6 +313,14 @@ func (m *Mod) sccTreasury(ctx context.Context, c *corpCEO, ch Charter, l evedb.S
 		return
 	}
 	corpID := c.CorpID
+	// An issuer trades its own stock only through an office at a Stock Exchange
+	// (corpexchangeoffice.go): without one, nothing new goes on the book and what
+	// rests there stays.
+	if m.corpExchangeOffice(ctx, corpID) == 0 {
+		m.sccTreasuryGated(ctx, c)
+		return
+	}
+	sccTreasuryGatedAt.Delete(corpID)
 	orders, _ := evedb.ListShareOrders(ctx, m.db, corpID, corpID)
 	var ask, bid *evedb.SCCOrderRow
 	for i := range orders {
@@ -608,11 +621,19 @@ func (m *Mod) sccConviction(ctx context.Context, charID, corpID int64, sigma flo
 // the pass (sccBoardStatsOf): the small-cap line and the sector price levels.
 func (m *Mod) sccView(ctx context.Context, b *botRun, inv sccInvestor, row evedb.SCCBoardRow, st sccBoardStats,
 	held int64, avgCost float64) sccStockView {
+	return m.sccViewOf(ctx, b.CharID, b.CorpID, inv, row, st, held, avgCost)
+}
+
+// sccViewOf is sccView for any holder: a pilot, or a corporation investing on its
+// own account (sccmandate.go), whose opinion is kept under its own ID. ownCorp is
+// the holder's corporation, so its own stock reads as Own.
+func (m *Mod) sccViewOf(ctx context.Context, holderID, ownCorp int64, inv sccInvestor, row evedb.SCCBoardRow,
+	st sccBoardStats, held int64, avgCost float64) sccStockView {
 	rules := m.sccRules(ctx)
-	v := sccStockView{CorpID: row.CorpID, Last: row.Price, Own: row.CorpID == b.CorpID,
+	v := sccStockView{CorpID: row.CorpID, Last: row.Price, Own: row.CorpID == ownCorp,
 		Band: evedb.SCCPriceBand(row.Reference(), rules.BandPct), Held: held, CostBasis: avgCost,
 		SmallCap:   row.MarketCap < st.MedianCap,
-		Conviction: m.sccConviction(ctx, b.CharID, row.CorpID, inv.ConvictionSigma),
+		Conviction: m.sccConviction(ctx, holderID, row.CorpID, inv.ConvictionSigma),
 		Shock:      evedb.SCCEventShock(ctx, m.db, row.CorpID, evedb.SCCShockTauDefault),
 		Climate:    evedb.SCCSectorClimate(ctx, m.db)[row.Sector],
 		SectorRel:  st.Sectors.RelOf(row.Sector)}
@@ -685,8 +706,9 @@ func (m *Mod) sccBoughtSince(ctx context.Context, charID, since int64) map[int64
 	return out
 }
 
-// sccBotReview is a pilot's portfolio review on its visit home.
-func (m *Mod) sccBotReview(ctx context.Context, b *botRun) {
+// sccBotReview is a pilot's portfolio review at a Stock Exchange desk: desk is who
+// runs the one it is docked at (sccDeskVisit), and every order pays that desk's fee.
+func (m *Mod) sccBotReview(ctx context.Context, b *botRun, desk evedb.SCCOperator) {
 	if b == nil || !m.sccBotsOn(ctx) {
 		return
 	}
@@ -701,6 +723,7 @@ func (m *Mod) sccBotReview(ctx context.Context, b *botRun) {
 		return
 	}
 	sccLastReview.Store(b.CharID, now)
+	sccDeskReviews.Add(1)
 	cash, err := evedb.GetCharBalance(ctx, m.db, b.CharID)
 	if err != nil {
 		return
@@ -731,9 +754,10 @@ func (m *Mod) sccBotReview(ctx context.Context, b *botRun) {
 		}
 		row := sec[int(sccRoll(b.CharID, now)*float64(len(sec)))%len(sec)]
 		px := evedb.SCCPriceBand(row.Reference(), rules.BandPct).MarketPrice(true)
-		if qty := int64(sccLotteryFrac * (cash - sccInvestAboveISK) / (px * (1 + rules.BrokerFee))); qty > 0 {
+		if qty := int64(sccLotteryFrac * (cash - sccInvestAboveISK) / (px * (1 + desk.Rate))); qty > 0 {
 			if _, err := evedb.PlaceShareOrder(ctx, m.db, rules.SCCConfig, evedb.SCCPlaceRequest{CorpID: row.CorpID,
-				OwnerID: b.CharID, IsBuy: true, Qty: qty, Source: evedb.SCCSourceBot}); err == nil {
+				OwnerID: b.CharID, IsBuy: true, Qty: qty, Source: evedb.SCCSourceBot,
+				FeeBy: desk.CorpID, FeeRate: desk.Rate}); err == nil {
 				sccBotOrders.Add(1)
 				m.logBot(b.CharID, logInfo, "market", "bought a lottery ticket: %d shares of [%s] at market", qty, row.Ticker)
 			}
@@ -823,7 +847,8 @@ func (m *Mod) sccBotReview(ctx context.Context, b *botRun) {
 			}
 		}
 		res, err := evedb.PlaceShareOrder(ctx, m.db, rules.SCCConfig, evedb.SCCPlaceRequest{CorpID: id, OwnerID: b.CharID,
-			IsBuy: in.IsBuy, Qty: in.Qty, Price: in.Price, ExpiryDays: in.ExpiryDays, Source: evedb.SCCSourceBot})
+			IsBuy: in.IsBuy, Qty: in.Qty, Price: in.Price, ExpiryDays: in.ExpiryDays, Source: evedb.SCCSourceBot,
+			FeeBy: desk.CorpID, FeeRate: desk.Rate})
 		if err != nil {
 			continue
 		}
@@ -881,6 +906,8 @@ func (m *Mod) sccMakerPass(ctx context.Context) {
 		return
 	}
 	m.sccBookTreasuryFills(ctx)
+	m.sccBookCorpFills(ctx)
+	m.sccMandateSweep(ctx)
 	rules := m.sccRules(ctx)
 	board := m.sccBoard(ctx)
 	if len(board) == 0 || rules.BotMakers <= 0 {
@@ -1005,6 +1032,9 @@ func (m *Mod) sccStats(ctx context.Context) []esp.SCCStatLine {
 	_ = m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rolebot_scc_ceo`).Scan(&looked)
 	_ = m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sccStops WHERE state = 0 AND source = ?`, evedb.SCCSourceBot).Scan(&armedStops)
 	boot := fmt.Sprintf("%d corporations have had their first look; %d listed on it since boot", looked, sccBootstrapped.Load())
+	var mdOpen, mdTaken int
+	_ = m.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status = 'taken'), 0)
+		FROM rolebot_scc_mandate`).Scan(&mdOpen, &mdTaken)
 	return []esp.SCCStatLine{
 		{Label: "Bots on the exchange", Value: state},
 		{Label: "Listing bootstrap", Value: boot},
@@ -1014,6 +1044,12 @@ func (m *Mod) sccStats(ctx context.Context) []esp.SCCStatLine {
 		{Label: "Listings filed by bot CEOs since boot", Value: fmt.Sprint(sccListingsFiled.Load())},
 		{Label: "Listings refiled to another sector since boot", Value: fmt.Sprint(sccRefiled.Load())},
 		{Label: "Portfolio reviews since boot, by style", Value: strings.Join(styles, " · ")},
+		{Label: "At the Stock Exchange desks since boot", Value: fmt.Sprintf("%d reviews at a desk, %d trader trips to one",
+			sccDeskReviews.Load(), sccDeskTrips.Load())},
+		{Label: "Corporate mandates", Value: fmt.Sprintf("%d open, %d taken now; %d posted, %d placed, %d lapsed since boot",
+			mdOpen, mdTaken, sccMandatesPosted.Load(), sccMandatesPlaced.Load(), sccMandatesLapsed.Load())},
+		{Label: "Exchange offices", Value: fmt.Sprintf("%d corporations hold an office at a Stock Exchange; %d listed treasuries wait for one",
+			m.sccExchangeOfficeCount(ctx), sccGatedCount())},
 		{Label: "Material events reacted to since boot", Value: fmt.Sprintf("%d (%d skipped by the rate limit)",
 			sccEventsReacted.Load(), sccEventsSkipped.Load())},
 		{Label: "News reactions since boot", Value: fmt.Sprintf("%d holder sales, %d holder adds, %d opportunist orders, %d maker requotes",

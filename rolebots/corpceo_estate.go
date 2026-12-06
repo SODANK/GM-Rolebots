@@ -292,6 +292,10 @@ func (m *Mod) ceoEstate(ctx context.Context, c *corpCEO, ch Charter, review bool
 			if acted, err := m.ceoTradingPost(ctx, c, facts, ch, hq); err != nil || acted {
 				return err
 			}
+			// A listed or trade corporation's office at a Stock Exchange (corpexchangeoffice.go).
+			if acted, err := m.ceoExchangeOffice(ctx, c, facts, ch, hq); err != nil || acted {
+				return err
+			}
 		}
 		// A branch where the pilots are, to recruit from (corpbranch.go), on its own
 		// cooldown whatever else this hunt did; it re-reads the wallet before renting.

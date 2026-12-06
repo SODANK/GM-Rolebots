@@ -187,7 +187,16 @@ Everything is optional. Add a block under `"modules"` in the server's
 
 - **SCC stock exchange module** (`SCC-mod`): when it sits beside this module
   in `modules\`, the bots trade shares on the exchange. Without it, they trade
-  shares at the treasury desk only.
+  shares at the treasury desk only. On the exchange, bots work as pilots do:
+  - **Pilots:** they review their portfolios only while docked at a Stock Exchange
+    station (service 256), and pay that desk's fee. A trader whose review is late
+    flies to the nearest desk as a trade errand (`trade.exchange`, `sccdesk.go`).
+  - **Trade corporations:** a trade-tagged corporation invests corporate ISK. Its CEO
+    writes orders into `rolebot_scc_mandate`, and a trader member flies to the
+    corporation's exchange office to place them (`sccmandate.go`).
+  - **Listed corporations:** their treasuries trade only while they hold an office at
+    an exchange. The estate power rents one (`corpexchangeoffice.go`).
+  - **Unchanged:** makers and news reactions still trade from anywhere.
 
 ## Removing it
 

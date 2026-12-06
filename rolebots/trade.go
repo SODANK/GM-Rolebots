@@ -203,6 +203,16 @@ func (m *Mod) tradePlan(ctx context.Context, b *botRun) error {
 	// action that commits no order slot and does not consume the turn.
 	m.maybeRefineArbitrage(ctx, b)
 
+	// The Stock Exchange (sccdesk.go): a trader at a desk does its share business there; one
+	// carrying its corporation's orders, or late with its own review, flies to a desk first.
+	if to, sys, why := m.sccDeskTrip(ctx, b); to != 0 {
+		st.Data = idleData(st.Data)
+		m.logBot(b.CharID, logInfo, "trade", "heading for the Stock Exchange at %s %s",
+			m.stationLabel(ctx, to), why)
+		sccNoteDeskTrip()
+		return m.beginTravel(ctx, b, sys, to, string(TaskTradeExchange))
+	}
+
 	// Goods the pilot already owns outrank any new idea: stock in a hangar is idle capital left by a filled
 	// standing bid or a pulled listing, so it is sold before the pilot goes shopping again.
 	if planned, err := m.tradeStockPlan(ctx, b); err != nil {
@@ -1070,6 +1080,12 @@ func (m *Mod) tradeStep(ctx context.Context, b *botRun) (bool, error) {
 		return false, m.beginTravel(ctx, b, st.Data.TradeSellSystemID, st.Data.TradeSellStationID, "trade.sell")
 	case "trade.sell":
 		return true, m.tradeSell(ctx, b)
+	case string(TaskTradeExchange):
+		// At the desk it flew to (sccdesk.go): the business is a station action, then plan again.
+		m.sccDeskExchange(ctx, b)
+		st.Activity, st.Phase, st.Data = "", string(TaskIdle), idleData(st.Data)
+		st.Data.LegEndsAt = clock.Unix() + idleRetrySec
+		return false, saveState(ctx, m.db, st)
 	}
 	return false, fmt.Errorf("unknown trade phase %q", st.Phase)
 }

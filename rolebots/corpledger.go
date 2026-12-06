@@ -49,6 +49,10 @@ const (
 	// lineTradeBuy is the trade desk's purchases for resale (posreq.go
 	// reqLedgerLine), apart from procure so the production governor sees them.
 	lineTradeBuy = "tradebuy"
+	// lineInvest is a trade corporation's buys and sales of other corporations' stock on the
+	// SCC Exchange (sccmandate.go): an asset it keeps, so a capital line, like capex; its
+	// value reaches the share price through NAV (corpNAV), not earnings.
+	lineInvest = "invest"
 	// The alliance lines (alliance.go, alliancetithe.go): dues are the corporation's weekly maintenance bill to
 	// CONCORD; a tithe is its share of what the executor fronted (negative on the member's books, positive on the
 	// executor's); allwar is the fee and bills of a war the executor declared for the alliance.
@@ -88,6 +92,7 @@ var corpLineLabel = map[string]string{
 	lineBounties:  "Bounties filed",
 	lineCapex:     "Starbase structures",
 	lineTradeBuy:  "Trade desk purchases",
+	lineInvest:    "Stock investments",
 	// lineConsortium ("consort", corpconsortium.go): components a yard
 	// bought from an allied member, and hull-print pledges repaid.
 	lineConsortium: "Consortium",
@@ -101,7 +106,7 @@ var corpLineLabel = map[string]string{
 
 // capitalLines are the books' capital flows: money the owners put in or took out. They move the wallet but are
 // not earnings, so the share desk reads earnings with them left out.
-var capitalLines = []string{lineDonation, lineShares, lineRedeem, lineDividend, lineCapital, lineCapex}
+var capitalLines = []string{lineDonation, lineShares, lineRedeem, lineDividend, lineCapital, lineCapex, lineInvest}
 
 // corpBook records one flow on the books of a corporation whose desks run (a bot CEO's or a human
 // chair's). A no-op for any other. Best effort: the money has already moved

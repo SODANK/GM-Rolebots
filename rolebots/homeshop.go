@@ -206,8 +206,8 @@ func (m *Mod) shoppingStep(ctx context.Context, b *botRun) (bool, error) {
 	// (corpshares.go), and an ex-member sells a tranche of an old corporation's back.
 	m.investInCorp(ctx, b)
 	m.divestShares(ctx, b)
-	// A review of its stock portfolio on the SCC Exchange (sccbots.go).
-	m.sccBotReview(ctx, b)
+	// A review of its stock portfolio, when home has a Stock Exchange desk (sccdesk.go).
+	m.sccDeskVisit(ctx, b)
 	// A print the corporation's library lacks (corplibrary.go).
 	m.donatePrintToCorp(ctx, b)
 	// Whatever its corporation's resting bids at the factory are buying (corpdeep.go).

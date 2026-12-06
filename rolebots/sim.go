@@ -498,6 +498,8 @@ func (m *Mod) travelDockStep(ctx context.Context, b *botRun) (bool, error) {
 		return false, err
 	}
 	st.Data.LegEndsAt = clock.Unix() + dockSec
+	// Docked at a Stock Exchange: its share business there, if it has any (sccdesk.go).
+	m.sccDeskVisit(ctx, b)
 	st.Phase = st.Data.NextPhase
 	st.Data.Path = nil
 	return true, saveState(ctx, m.db, st)

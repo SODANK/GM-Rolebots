@@ -209,15 +209,22 @@ func (m *Mod) ceoTradingPost(ctx context.Context, c *corpCEO, facts *CorpFacts, 
 }
 
 // tradePostStations returns the busiest stations in a system by live orders, best first.
-// The order count rides in Members for the log line.
+// The order count rides in Members for the log line. With the exchange built, a station
+// with a Stock Exchange comes first, so one office serves as trading post and exchange
+// office both (corpexchangeoffice.go).
 func (m *Mod) tradePostStations(ctx context.Context, systemID int64) ([]estateCandidate, error) {
+	deskFirst := ""
+	if sccBuilt {
+		deskFirst = `EXISTS(SELECT 1 FROM staOperationServices os
+		           WHERE os.operationID = s.operationID AND os.serviceID = 256) DESC, `
+	}
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT s.stationID, s.stationName, s.regionID, COUNT(o.orderID) AS live
 		  FROM staStations s
 		  LEFT JOIN market_orders o ON o.stationID = s.stationID AND o.orderState = 1
 		 WHERE s.solarSystemID = ?
-		 GROUP BY s.stationID, s.stationName, s.regionID
-		 ORDER BY live DESC, s.stationID
+		 GROUP BY s.stationID, s.stationName, s.regionID, s.operationID
+		 ORDER BY `+deskFirst+`live DESC, s.stationID
 		 LIMIT ?`, systemID, tradePostStations)
 	if err != nil {
 		return nil, fmt.Errorf("tradePostStations: %w", err)

@@ -286,6 +286,8 @@ func (m *Mod) corpNAV(ctx context.Context, corpID int64) float64 {
 	var library float64
 	_ = m.db.QueryRowContext(ctx,
 		`SELECT COALESCE(SUM(cost), 0) FROM rolebot_corp_library WHERE corporationID = ?`, corpID).Scan(&library)
+	// Other corporations' stock it holds, and its bids' escrow (sccmandate.go; 0 without the exchange).
+	nav += m.sccPortfolioNAV(ctx, corpID)
 	return nav + shareLibraryHaircut*library
 }
 
