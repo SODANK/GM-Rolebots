@@ -101,6 +101,12 @@ func (m *Mod) claimedCouriers(ctx context.Context, self int64) map[int64]int64 {
 			out[c.CourierMissionID] = charID
 		}
 	})
+	// A contract a corporation dispatched is its carrier's, before it sets off (corpdispatch.go).
+	for mission, carrier := range m.liveDispatchCarriers(ctx) {
+		if carrier != self && out[mission] == 0 {
+			out[mission] = carrier
+		}
+	}
 	return out
 }
 

@@ -87,6 +87,11 @@ var planLadder = []preempt{
 	// One integer comparison for everyone without one.
 	{name: "courier-resume", cat: "courier", msg: "picking a courier contract back up", fn: (*Mod).courierResumeDue},
 
+	// A courier contract its corporation's Logistics desk or a director sent it on (corpdispatch.go).
+	// Below the starbase errands, so a tower leg it could take goes first. A map read for everyone
+	// not dispatched.
+	{name: "dispatch", cat: "courier", msg: "taking a dispatched courier contract", fn: (*Mod).dispatchDue},
+
 	// A player's fleet outranks the gang gate, so this sits above it but below the
 	// collections. A conscript with no standing order still lands here: its default duty is
 	// to stay with the fleet, not to fall through to planSolo.

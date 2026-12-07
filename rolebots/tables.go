@@ -1974,6 +1974,23 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			PRIMARY KEY (postLogID),
 			KEY idx_rbsp_at (at)
 		)`,
+		// A courier contract the corporation's Logistics desk, or a director, sent a member on
+		// (corpdispatch.go). assignedBy 0 is the desk. One live row per contract.
+		`CREATE TABLE IF NOT EXISTS rolebot_corp_dispatch (
+			dispatchID    BIGINT NOT NULL AUTO_INCREMENT,
+			corporationID BIGINT NOT NULL,
+			missionID     BIGINT NOT NULL,
+			carrierID     BIGINT NOT NULL,
+			assignedBy    BIGINT NOT NULL DEFAULT 0,
+			status        VARCHAR(10) NOT NULL DEFAULT 'assigned',
+			assignedAt    BIGINT NOT NULL DEFAULT 0,
+			closedAt      BIGINT NOT NULL DEFAULT 0,
+			note          VARCHAR(255) NOT NULL DEFAULT '',
+			PRIMARY KEY (dispatchID),
+			KEY idx_rbdi_carrier (carrierID, status),
+			KEY idx_rbdi_corp (corporationID, status),
+			KEY idx_rbdi_mission (missionID, status)
+		)`,
 		// A paid assignment offered to one human member (corpassign.go). Completion is read off what the member does
 		// (a deposit into the corp office, a delivered corporation job, NPC kills in a system), never off a click.
 		`CREATE TABLE IF NOT EXISTS rolebot_corp_assignments (

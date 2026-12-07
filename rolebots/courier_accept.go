@@ -144,6 +144,12 @@ func (m *Mod) courierStep(ctx context.Context, b *botRun) (bool, error) {
 				string(TaskCourierPickup))
 		}
 
+		// A dispatch released on the way (corpdispatch.go) is not taken up.
+		if m.dispatchReleased(ctx, d.CourierMissionID, b.CharID) {
+			m.logBot(b.CharID, logInfo, "courier", "contract %d was taken off it — standing down", d.CourierMissionID)
+			m.clearCourierState(st)
+			return true, saveState(ctx, m.db, st)
+		}
 		corpID, _ := evedb.GetCharCorpID(ctx, m.db, b.CharID)
 		crateID, err := evedb.AcceptCourierMissionDB(ctx, m.db,
 			d.CourierMissionID, b.CharID, corpID, true)
@@ -375,6 +381,12 @@ func courierInTime(now, expires int64, legs int, alignSec float64) bool {
 // passed. courierOpportunity and courierAcceptPlan both ask it, so the probe never promises a
 // contract the planner then cannot find.
 func (m *Mod) courierBest(ctx context.Context, b *botRun, contracts []evedb.CourierListing) (*courierPick, string, error) {
+	return m.courierPickFor(ctx, b, contracts, false)
+}
+
+// courierPickFor is courierBest's search. anyPay drops the pay floor: a contract the
+// corporation sends the pilot on (corpdispatch.go) is flown for what it pays.
+func (m *Mod) courierPickFor(ctx context.Context, b *botRun, contracts []evedb.CourierListing, anyPay bool) (*courierPick, string, error) {
 	var balance float64
 	m.db.QueryRowContext(ctx,
 		`SELECT balance FROM character_ WHERE characterID = ?`,
@@ -408,11 +420,15 @@ func (m *Mod) courierBest(ctx context.Context, b *botRun, contracts []evedb.Cour
 	now := clock.Unix()
 
 	var best *courierPick
-	var nSelf, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay int
+	var nSelf, nPriv, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay int
 	for _, c := range contracts {
 		switch {
 		case c.IssuerID == b.CharID:
 			nSelf++
+			continue
+		case !evedb.CourierVisibleTo(c.AssigneeID, b.CharID, b.CorpID):
+			// Made out to somebody else: the core refuses anyone else's accept.
+			nPriv++
 			continue
 		case claimed[c.MissionID] != 0:
 			nClaim++
@@ -441,7 +457,7 @@ func (m *Mod) courierBest(ctx context.Context, b *botRun, contracts []evedb.Cour
 		}
 		risk := courierRouteRisk(pickupSys, path)
 		score := courierScore(c.TotalReward, c.Collateral, risk, len(path), pickupJumps)
-		if score < minISK {
+		if score < minISK && !anyPay {
 			nPay++
 			continue
 		}
@@ -449,8 +465,8 @@ func (m *Mod) courierBest(ctx context.Context, b *botRun, contracts []evedb.Cour
 			best = &courierPick{listing: c, jumps: len(path), risk: risk, score: score}
 		}
 	}
-	why := fmt.Sprintf("%d own/%d claimed/%d vol/%d collat/%d reach/%d route/%d late/%d pay",
-		nSelf, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay)
+	why := fmt.Sprintf("%d own/%d private/%d claimed/%d vol/%d collat/%d reach/%d route/%d late/%d pay",
+		nSelf, nPriv, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay)
 	return best, why, nil
 }
 

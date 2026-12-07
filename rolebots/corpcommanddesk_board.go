@@ -255,6 +255,21 @@ func (m *Mod) takeBoardCommand(ctx context.Context, c corpCommand) bool {
 		_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_corp_reviews SET nextReviewAt = LEAST(nextReviewAt, ?) WHERE characterID = ?`, now, p.CharID)
 		live("invite", p.CharID, "the invitation stands until "+igbWhen(expires))
 
+	case cmdKindDispatch:
+		id, carrier, why := m.dispatchCourier(ctx, c.CorpID, p.MissionID, p.CharID, c.PosterID)
+		if id == 0 {
+			m.refuseCommand(ctx, c, why)
+			return true
+		}
+		live("dispatch", id, m.charNameOr(ctx, carrier)+" is on the way to the pickup")
+
+	case cmdKindHaulTo:
+		if why := m.assignHaulLeg(ctx, c.CorpID, p.LegID, p.CharID); why != "" {
+			m.refuseCommand(ctx, c, why)
+			return true
+		}
+		done("haul", p.LegID, m.charNameOr(ctx, p.CharID)+" has the leg")
+
 	case cmdKindFactory:
 		at := facilitySite{SystemID: m.stationSystemID(ctx, p.StationID)}
 		at.StationID, at.Name = p.StationID, m.stationLabel(ctx, p.StationID)
@@ -505,6 +520,28 @@ func (m *Mod) followBoardCommand(ctx context.Context, c corpCommand) bool {
 		default:
 			finish(cmdRefused, "it did not sell ("+status+")")
 		}
+	case cmdKindDispatch:
+		ds, err := m.queryDispatches(ctx, `WHERE dispatchID = ?`, c.RefID)
+		if err != nil {
+			return true
+		}
+		if len(ds) == 0 {
+			finish(cmdRefused, "the dispatch left the board")
+			return true
+		}
+		d := ds[0]
+		m.sweepDispatch(ctx, &d)
+		carrier := m.charNameOr(ctx, d.CarrierID)
+		switch d.Status {
+		case dispAssigned:
+			note(carrier + " is on the way to the pickup")
+		case dispAccepted:
+			note(carrier + " has the package")
+		case dispDelivered:
+			finish(cmdDone, carrier+" delivered it")
+		default:
+			finish(cmdRefused, d.Note)
+		}
 	case cmdKindInvite:
 		switch {
 		case m.charCorpID(ctx, p.CharID) == c.CorpID:
@@ -552,6 +589,10 @@ func (m *Mod) undoBoardCommand(ctx context.Context, c corpCommand) (why string, 
 		}
 		if l != nil && (l.Status == "open" || l.Status == "claimed") {
 			m.closeHaul(ctx, l, "void", "withdrawn")
+		}
+	case cmdKindDispatch:
+		if why := m.releaseDispatch(ctx, c.RefID, m.charNameOr(ctx, c.PosterID)); why != "" {
+			return why, true
 		}
 	case cmdKindSurvey:
 		_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_corp_survey SET status = 'void', closedAt = ? WHERE surveyID = ? AND status IN ('open','claimed')`,

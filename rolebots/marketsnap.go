@@ -142,6 +142,14 @@ func snapshotFor[T any](key string, ttl time.Duration, load func() (T, error)) (
 	return v, err
 }
 
+// invalidateSnapshot drops one snapshot, so the next read loads it fresh: for a writer whose
+// readers must see its change before the TTL runs out.
+func invalidateSnapshot(key string) {
+	snapMu.Lock()
+	delete(snapCache, key)
+	snapMu.Unlock()
+}
+
 // sellerCount is one (type, system) competition row, before the asking
 // pilot's own travel horizon is applied to it.
 type sellerCount struct {

@@ -64,6 +64,13 @@ func divisionForms() []mgForm {
 		{Form: "survey", Icon: typeTile(typeSurveyProbe), Title: "Survey moons", Short: "what the moons hold", Arms: []corpArm{armInfrastructure},
 			Note:  "A member fetches probes from a Starbase division and surveys the system, paid by the moon.",
 			Write: writeSurveyForm, Parse: parseSurveyForm},
+		{Form: "dispatch", Icon: typeTile(648), Title: "Courier dispatch", Short: "send a pilot on a contract", Arms: []corpArm{armInfrastructure},
+			Note: "A Logistics pilot takes an open courier contract: one made out to the corporation, or a public one. " +
+				"It pays the collateral and keeps the reward. The desk dispatches on its own too; this sends one now.",
+			Write: writeDispatchForm, Parse: parseDispatchForm},
+		{Form: "haulassign", Icon: typeTile(648), Title: "Hand out a haul leg", Short: "one leg to one pilot", Arms: []corpArm{armInfrastructure},
+			Note:  "A leg on the haul board goes to the pilot you name instead of the first to claim it.",
+			Write: writeHaulAssignForm, Parse: parseHaulAssignForm},
 		{Form: "assign", Icon: uiTile("12_01"), Title: "Assignment for capsuleers", Short: "a paid job on the board", Arms: []corpArm{armIndustry, armSecurity, armSales, armMining},
 			Note:  "A job on the Assignments board, for the first capsuleer of the corporation to take it, paid when it is done.",
 			Write: writeAssignmentForm, Parse: parseAssignmentForm},

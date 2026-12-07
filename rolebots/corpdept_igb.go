@@ -262,6 +262,7 @@ func (m *Mod) infraBody(ctx context.Context, r *http.Request, corpID, viewer int
 	}
 
 	legs, open := m.haulBoardPanel(ctx, pg, corpID, "Supply runs on the board", "No supply run is waiting.")
+	dispatches, sent := m.dispatchPanel(ctx, pg, corpID)
 
 	ms := pr.ByArm[armInfrastructure]
 	on, _ := onDuty(ms)
@@ -273,6 +274,7 @@ func (m *Mod) infraBody(ctx context.Context, r *http.Request, corpID, viewer int
 		{Label: "Running", Value: strconv.Itoa(running), Note: "starbases"},
 		{Label: "Planned", Value: strconv.Itoa(planned), Note: "starbases"},
 		{Label: "Supply runs", Value: strconv.Itoa(open), Note: "on the board"},
+		{Label: "Dispatched", Value: strconv.Itoa(sent), Note: "courier contracts"},
 	})
 	b.WriteString("<br>\n")
 	esp.Section(&b, pg.pal, "Starbases")
@@ -280,6 +282,9 @@ func (m *Mod) infraBody(ctx context.Context, r *http.Request, corpID, viewer int
 	b.WriteString("<br>\n")
 	esp.Section(&b, pg.pal, "Supply runs")
 	esp.PanelGrid(&b, pg.pal, [][]esp.Panel{{legs}})
+	b.WriteString("<br>\n")
+	esp.Section(&b, pg.pal, "Courier dispatches")
+	esp.PanelGrid(&b, pg.pal, [][]esp.Panel{{dispatches}})
 	b.WriteString("<br>\n")
 	esp.Section(&b, pg.pal, "The department")
 	m.writeDeptRoster(ctx, &b, pg, pr, armInfrastructure, viewer)

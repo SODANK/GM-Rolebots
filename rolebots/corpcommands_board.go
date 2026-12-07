@@ -28,6 +28,8 @@ const (
 	cmdKindSale     = "printsale" // a copy put up for sale (corpprintsale.go)
 	cmdKindInvite   = "invite"    // an invitation to a pilot (corpstaff_dept.go headhunt)
 	cmdKindFactory  = "factory"   // where the factory is (corpfacility.go)
+	cmdKindDispatch = "dispatch"  // a pilot sent on a courier contract (corpdispatch.go)
+	cmdKindHaulTo   = "haulassign" // a haul-board leg handed to one pilot (poshaul.go)
 
 	// refKindCommand marks a requisition the chair opened, so it never merges with a desk's line
 	// and no envelope refuses it. Its refID is the command.
@@ -78,6 +80,8 @@ type cmdBoardPayload struct {
 	CopyOK        bool    `json:"copyOK,omitempty"`
 	IsCopy        bool    `json:"isCopy,omitempty"`
 	Assign        string  `json:"assign,omitempty"`
+	MissionID     int64   `json:"missionID,omitempty"` // a courier contract (cmdKindDispatch)
+	LegID         int64   `json:"legID,omitempty"`     // a haul-board leg (cmdKindHaulTo)
 }
 
 func (c corpCommand) head() (cmdHeadPayload, bool) {
@@ -94,6 +98,7 @@ func (c corpCommand) standing() (cmdStandingPayload, bool) {
 var cmdBoardKinds = map[string]bool{
 	cmdKindReq: true, cmdKindHaul: true, cmdKindSurvey: true, cmdKindAssign: true, cmdKindBid: true, cmdKindTrade: true,
 	cmdKindPrintBuy: true, cmdKindMove: true, cmdKindSale: true, cmdKindInvite: true, cmdKindFactory: true,
+	cmdKindDispatch: true, cmdKindHaulTo: true,
 }
 
 func (c corpCommand) board() (cmdBoardPayload, bool) {
@@ -166,6 +171,10 @@ func (c corpCommand) boardTitle(m *Mod, ctx context.Context) (string, bool) {
 		return "Invitation", true
 	case cmdKindFactory:
 		return "Factory base", true
+	case cmdKindDispatch:
+		return fmt.Sprintf("Courier contract %d", p.MissionID), true
+	case cmdKindHaulTo:
+		return fmt.Sprintf("Haul leg %d", p.LegID), true
 	}
 	return "", false
 }
@@ -248,6 +257,13 @@ func (c corpCommand) boardSummary(m *Mod, ctx context.Context) (string, bool) {
 		return name(p.CharID), true
 	case cmdKindFactory:
 		return station(p.StationID), true
+	case cmdKindDispatch:
+		if p.CharID == 0 {
+			return "to the best free Logistics pilot", true
+		}
+		return "to " + name(p.CharID), true
+	case cmdKindHaulTo:
+		return "to " + name(p.CharID), true
 	}
 	return "", false
 }

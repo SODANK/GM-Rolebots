@@ -755,6 +755,8 @@ func (m *Mod) staffDesks(ctx context.Context, c *corpCEO) error {
 	// The starbase seats' desks (posseats.go): procurement, the trader's disposals and
 	// sieges always; fuel and tower defence too while nobody in Infrastructure runs them.
 	m.starbaseDesks(ctx, c, ch)
+	// Logistics' courier dispatch runs towers or not (corpdispatch.go).
+	m.dispatchDesk(ctx, c)
 	return nil
 }
 
