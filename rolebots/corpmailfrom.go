@@ -25,7 +25,7 @@ var mailFromDefaultHat = map[string]string{
 	mailFromSecurity:       "Director of Security",
 	mailFromIndustry:       corpIndustryDirector,
 	mailFromCommerce:       "Director of Commerce",
-	mailFromInfrastructure: "Director of Infrastructure",
+	mailFromInfrastructure: "Director of Logistics",
 	mailFromTreasury:       "Treasurer",
 	mailFromPersonnel:      "Director of Personnel",
 	mailFromResearch:       "Director of Research",

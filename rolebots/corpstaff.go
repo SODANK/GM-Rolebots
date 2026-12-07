@@ -572,7 +572,7 @@ func portfolioLabel(port string) string {
 	case portHR:
 		return "Personnel"
 	case portInfrastructure:
-		return "Infrastructure"
+		return "Logistics"
 	case portResearch:
 		return "Research"
 	}

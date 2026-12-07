@@ -28,11 +28,12 @@ const (
 	seatKeepSec     = 14 * 86400
 	seatOutscore    = 1.3
 
-	posSeatRoles = corp.RoleHangarCanQuery6 | corp.RoleHangarCanQuery7 |
-		corp.RoleHangarCanTake6 | corp.RoleHangarCanTake7
+	posSeatRoles = corp.RoleHangarCanQuery6 | corp.RoleHangarCanTake6
 	fuelerRoles   = posSeatRoles | corp.RoleStarbaseConfig
 	procurerRoles = posSeatRoles | corp.RoleTrader
-	posRoleMask   = fuelerRoles | procurerRoles
+	// posRoleMask keeps division 7's bits, which earlier builds granted with fuel there, so a
+	// seat's next write takes them back.
+	posRoleMask = fuelerRoles | procurerRoles | corp.RoleHangarCanQuery7 | corp.RoleHangarCanTake7
 )
 
 var posSeatTitles = map[string]string{seatFueler: "Fuel Technician", seatProcurer: "Procurement Officer"}

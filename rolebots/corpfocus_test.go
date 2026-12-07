@@ -153,3 +153,27 @@ func TestIndustryFormingEvictsABorrow(t *testing.T) {
 		t.Errorf("armory %d, moves %v; want moved 3 → 4", got[purArmory], moves)
 	}
 }
+
+func TestLogisticsAlwaysOn(t *testing.T) {
+	if !armJustified(armInfrastructure, armSignals{Members: 5, Tags: []string{"industry"}}) {
+		t.Errorf("Logistics not justified without towers")
+	}
+	if armJustified(armInfrastructure, armSignals{Members: 4}) {
+		t.Errorf("Logistics justified below the hierarchy")
+	}
+	small := logisticsArmCap(armSignals{Members: 12})
+	towers := logisticsArmCap(armSignals{Members: 12, Towers: 2})
+	haulers := logisticsArmCap(armSignals{Members: 12, Tags: []string{"hauling"}})
+	if !(small == 3 && towers == 6 && haulers == 4) {
+		t.Errorf("caps: plain %d (want 3), 2 towers %d (want 6), hauling %d (want 4)", small, towers, haulers)
+	}
+}
+
+func TestLogisticsPullsCouriers(t *testing.T) {
+	if armMultiplier(armInfrastructure, ActCourier, 1) <= 1 {
+		t.Errorf("Logistics does not pull its members to couriering")
+	}
+	if armMultiplier(armSales, ActCourier, 1) >= 1 {
+		t.Errorf("Sales still pulls to couriering")
+	}
+}

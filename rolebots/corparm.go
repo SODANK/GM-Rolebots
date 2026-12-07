@@ -28,8 +28,9 @@ const (
 	armResearch corpArm = "research"
 	armMining   corpArm = "mining"
 	armSales    corpArm = "sales"
-	// armInfrastructure keeps the corporation's starbases standing: fuel, strontium, guns, losses
-	// and grid (posinfra.go). Justified only by a tower to run.
+	// armInfrastructure is Logistics: it carries everything the corporation moves (the haul
+	// board, courier dispatch, requisition buys) and keeps its starbases standing (posinfra.go).
+	// The stored key is the department's earlier name, kept so rows and heads survive.
 	armInfrastructure corpArm = "infrastructure"
 	armHR             corpArm = "hr"
 	armFinance        corpArm = "finance"
@@ -55,7 +56,7 @@ func armLabel(a corpArm) string {
 	case armSales:
 		return "Sales"
 	case armInfrastructure:
-		return "Infrastructure"
+		return "Logistics"
 	case armHR:
 		return "Human Resources"
 	case armFinance:
@@ -79,7 +80,7 @@ func armTag(a corpArm) string {
 	case armSales:
 		return "SAL"
 	case armInfrastructure:
-		return "INF"
+		return "LOG"
 	case armHR:
 		return "HR"
 	case armFinance:
@@ -102,11 +103,11 @@ func armActivities(a corpArm) []string {
 	case armMining:
 		return []string{ActMining, ActIce}
 	case armSales:
-		return []string{ActTrade, ActCourier}
+		return []string{ActTrade}
 	case armInfrastructure:
-		// Tower work is no catalogue activity: its legs pre-empt a member's plan (posErrandDue).
-		// armStarbaseKey is read by armFit; armMultiplier gives the arm a hauler's lean.
-		return []string{armStarbaseKey}
+		// Couriering is Logistics' catalogue work; tower legs and dispatches pre-empt a member's
+		// plan (posErrandDue, dispatchDue). armStarbaseKey is read by armFit.
+		return []string{ActCourier, armStarbaseKey}
 	}
 	return nil
 }
@@ -344,9 +345,8 @@ const (
 // armMultiplier is the pure arithmetic of an arm's pull on one activity.
 func armMultiplier(a corpArm, slug string, obedience float64) float64 {
 	acts := armActivities(a)
-	if len(acts) == 0 || a == armInfrastructure {
-		// Infrastructure's own work is the haul board's legs, which pre-empt the plan; between legs
-		// its people lean to hauling.
+	if len(acts) == 0 {
+		// HR and Finance staff lean to trade and hauling.
 		if slug == ActTrade || slug == ActCourier {
 			return armSupportTrade
 		}
@@ -395,7 +395,7 @@ var armRankNames = map[corpArm][6]string{
 	armIndustry:       {"Apprentice", "Technician", "Fabricator", "Senior Fabricator", "Engineer", "Master Engineer"},
 	armResearch:       {"Lab Assistant", "Researcher", "Associate Scientist", "Scientist", "Senior Scientist", "Principal Scientist"},
 	armSales:          {"Clerk", "Broker", "Trader", "Senior Trader", "Merchant", "Master Merchant"},
-	armInfrastructure: {"Rigger", "Tower Hand", "Tower Technician", "Senior Technician", "Tower Engineer", "Chief Engineer"},
+	armInfrastructure: {"Loader", "Hauler", "Freight Pilot", "Senior Freight Pilot", "Logistics Officer", "Chief of Logistics"},
 	armHR:             {"Personnel Clerk", "Personnel Aide", "Recruiter", "Senior Recruiter", "Personnel Lead", "Personnel Veteran"},
 	armFinance:        {"Ledger Clerk", "Bookkeeper", "Analyst", "Senior Analyst", "Controller", "Comptroller"},
 }
@@ -435,7 +435,7 @@ func armHeadTitle(a corpArm) string {
 	case armHR:
 		return "Director of Personnel"
 	case armInfrastructure:
-		return "Director of Infrastructure"
+		return "Director of Logistics"
 	case armResearch:
 		return "Director of Research"
 	}
@@ -465,11 +465,11 @@ const armHangarRoles = armQueryAll | corp.RoleHangarCanTake1 | corp.RoleHangarCa
 	corp.RoleHangarCanTake3 | corp.RoleHangarCanTake4 | corp.RoleHangarCanTake5 |
 	corp.RoleHangarCanTake6 | corp.RoleHangarCanTake7
 
-// armInfraRoles is what every member of Infrastructure holds: query and take on the Starbase
-// Kit and Fuel divisions, to load a fuel, ammo or rig leg, and configuring the corporation's
-// starbases (the Fuel Technician's bit), which the anchor and online seams stand in for.
-const armInfraRoles = corp.RoleHangarCanQuery6 | corp.RoleHangarCanQuery7 |
-	corp.RoleHangarCanTake6 | corp.RoleHangarCanTake7 | corp.RoleStarbaseConfig
+// armInfraRoles is what every member of Logistics holds: query and take on the Logistics
+// division (the starbase kit and fuel), to load a fuel, ammo or rig leg, and configuring the
+// corporation's starbases (the Fuel Technician's bit), which the anchor and online seams stand
+// in for.
+const armInfraRoles = corp.RoleHangarCanQuery6 | corp.RoleHangarCanTake6 | corp.RoleStarbaseConfig
 
 // armRoles is what a member of an arm at a tier holds by virtue of the arm, besides query and
 // take on its own divisions (armOwnRoles, added by applyArmRoles). Officer bits are never here,

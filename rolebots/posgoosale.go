@@ -243,6 +243,10 @@ func (m *Mod) gooSaleAssign(ctx context.Context, c *corpCEO, r *requisition) boo
 	vol := math.Max(m.typeVolume(ctx, r.TypeID), 0.01)
 	pick := haulerPick{Arm: armSales}
 	p := m.pickHauler(ctx, c.CorpID, r.SrcStationID, tradeDeskHaulMaxJumps, 0, float64(r.left())*vol, pick)
+	if p.CharID == 0 && !p.ArmStaffed {
+		pick.Arm = "" // no Sales desk: the whole roster
+		p = m.pickHauler(ctx, c.CorpID, r.SrcStationID, tradeDeskHaulMaxJumps, 0, float64(r.left())*vol, pick)
+	}
 	if p.CharID == 0 {
 		p = m.pickHauler(ctx, c.CorpID, r.SrcStationID, tradeDeskHaulMaxJumps, 0, vol, pick)
 	}

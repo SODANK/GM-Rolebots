@@ -570,7 +570,7 @@ func (m *Mod) fileReqFill(ctx context.Context, c *corpCEO, r *requisition, qty i
 // rest (fuel, materials, supplies) procure. Pure.
 func reqLedgerLine(r *requisition) string {
 	switch {
-	case r.RefKind == "tower" && r.DestFlag == corpDivStarbase:
+	case r.RefKind == "tower" && r.DestFlag == corpDivStarbase && !isTowerFuel(r.TypeID):
 		return lineCapex
 	case r.Requester == reqTrade:
 		return lineTradeBuy
@@ -609,8 +609,8 @@ func (m *Mod) assignReqBuyer(ctx context.Context, r *requisition, buyer int64) {
 var reqSnubs sync.Map // reqID to charID
 
 // pickReqBuyer is who buys an urgent line: the Procurement Officer's executor (seat), unless
-// that pilot just sat on this very line or its hauler cannot hold one unit of it; otherwise the
-// nearest free hauler of the Sales arm to the line's destination whose hold takes a unit, and
+// that pilot just sat on this very line or its hauler cannot hold one unit of it; otherwise
+// Logistics' biggest free hold near the line's destination that takes a unit, and
 // failing that the nearest such hauler in the corporation. 0 when nobody free can carry it.
 func (m *Mod) pickReqBuyer(ctx context.Context, c *corpCEO, r *requisition, seat int64, h *reqHoldBook) int64 {
 	snubbed := reqSnubOf(r, clock.Unix())
@@ -632,20 +632,23 @@ func (m *Mod) pickReqBuyer(ctx context.Context, c *corpCEO, r *requisition, seat
 	return id
 }
 
-// pickReqBuyerOffSeat is pickReqBuyer past the seat: Sales, then Infrastructure, then anyone near.
+// pickReqBuyerOffSeat is pickReqBuyer past the seat: Logistics by hold, then Sales, then anyone
+// near.
 func (m *Mod) pickReqBuyerOffSeat(ctx context.Context, c *corpCEO, r *requisition, snubbed int64, h *reqHoldBook) int64 {
 	need := h.unitM3(ctx, r.TypeID)
 	cargo := h.wantsCargoHull(ctx, r) // bulk tower fuel goes only to a pilot whose trade hull is a cargo hull
-	sales := m.pickHauler(ctx, c.CorpID, r.DestStationID, tradeDeskHaulMaxJumps, snubbed, need,
-		haulerPick{Arm: armSales, CargoHull: cargo})
-	id, arm := sales.CharID, sales.ArmStaffed
-	if id == 0 && (sales.HoldShort || !arm) {
-		// Too big for Sales' hulls: Infrastructure is staffed by what its members can carry
-		// (corparm_assign.go infraByLift), so heavy pieces go to its biggest hold first.
+	// Logistics is staffed by what its members can carry (corparm_assign.go infraByLift), so its
+	// biggest hold goes first.
+	logi := m.pickHauler(ctx, c.CorpID, r.DestStationID, tradeDeskHaulMaxJumps, snubbed, need,
+		haulerPick{Arm: armInfrastructure, ByHold: true, CargoHull: cargo})
+	id := logi.CharID
+	if id == 0 && logi.ArmStaffed {
+		// Logistics alone stands in for the roster when unstaffed (pickHauler); staffed and busy,
+		// Sales next.
 		id = m.pickHauler(ctx, c.CorpID, r.DestStationID, tradeDeskHaulMaxJumps, snubbed, need,
-			haulerPick{Arm: armInfrastructure, ByHold: true, CargoHull: cargo}).CharID
+			haulerPick{Arm: armSales, CargoHull: cargo}).CharID
 	}
-	if id == 0 && arm {
+	if id == 0 && logi.ArmStaffed {
 		id = m.pickHauler(ctx, c.CorpID, r.DestStationID, tradeDeskHaulMaxJumps, snubbed, need,
 			haulerPick{CargoHull: cargo}).CharID
 	}

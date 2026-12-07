@@ -838,7 +838,7 @@ var skillKindLabels = []struct {
 	{goalIce, "Barges & ice", "a mining barge, then Ice Harvesting, then a bigger harvest"},
 	{goalMineCruiser, "Mining cruisers", "racial Cruiser skill for an Osprey or Scythe, then its levels"},
 	{goalHauler, "Haulers", "racial Industrial I, so a pilot that carries goods flies an industrial"},
-	{goalLift, "Heavy lifts", "racial Industrial, General Freight and Hull Upgrades for Infrastructure members"},
+	{goalLift, "Heavy lifts", "racial Industrial, General Freight and Hull Upgrades for Logistics members"},
 	{"", "Not recorded", "old plans, gone after one replan"},
 }
 

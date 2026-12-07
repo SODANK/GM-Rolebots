@@ -12,7 +12,7 @@ import (
 	"gurimoon/server/gangsta"
 )
 
-// The Mining and Infrastructure department pages of the Corporate Portal, and
+// The Mining and Logistics department pages of the Corporate Portal, and
 // the department roster every department page draws. Like the R&D page
 // (corprnd_igb.go) they are readable by every member; what a member can take is
 // what is posted at their own base. Each gathers what the corporation already
@@ -266,8 +266,8 @@ func (m *Mod) infraBody(ctx context.Context, r *http.Request, corpID, viewer int
 	ms := pr.ByArm[armInfrastructure]
 	on, _ := onDuty(ms)
 	var b strings.Builder
-	b.WriteString(pg.soft("The Infrastructure department: the corporation's starbases and the supply runs that keep them "+
-		"fuelled and armed.") + "<br><br>\n")
+	b.WriteString(pg.soft("The Logistics department: everything the corporation moves (the haul board, courier "+
+		"dispatches, requisition buys) and the starbases it keeps fuelled and armed.") + "<br><br>\n")
 	pg.statStrip(&b, []igbStat{
 		{Label: "Members", Value: strconv.Itoa(len(ms)), Note: fmt.Sprintf("%d on duty", on)},
 		{Label: "Running", Value: strconv.Itoa(running), Note: "starbases"},

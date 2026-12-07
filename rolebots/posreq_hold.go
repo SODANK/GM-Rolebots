@@ -28,7 +28,8 @@ const reqCargoHullLoadM3 = 100.0
 // buys: a fuel-division line of a tower plan (fuel, strontium, charters) of at least
 // reqCargoHullLoadM3 still to buy. unitM3 is one unit's volume. Pure.
 func reqLineWantsCargoHull(r *requisition, unitM3 float64) bool {
-	return r.RefKind == "tower" && r.DestFlag == corpDivFuel && float64(r.left())*math.Max(unitM3, 0) >= reqCargoHullLoadM3
+	return r.RefKind == "tower" && r.DestFlag == corpDivFuel && isTowerFuel(r.TypeID) &&
+		float64(r.left())*math.Max(unitM3, 0) >= reqCargoHullLoadM3
 }
 
 // reqHoldBook caches, for one desk pass, unit volumes, buyers' holds and the corporation's

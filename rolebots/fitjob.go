@@ -36,7 +36,7 @@ var jobCatalog = []JobDef{
 	{JobCombat, "combat", "Belt ratting and missions. Scored on damage — turrets, launchers, drones — carried by effective HP."},
 	{JobMining, "mining", "Scored on yield per minute, lifted by how much ore it can hold between trips."},
 	{JobTrade, "trade / hauling", "Scored on cargo, lifted by how quickly it aligns out."},
-	{JobFreight, "freight", "The Infrastructure arm's lifter. Scored on cargo alone — every low slot an expander, no stabilisers — because what it carries is a starbase kit whose biggest single unit decides whether the trip happens at all."},
+	{JobFreight, "freight", "Logistics' lifter. Scored on cargo alone — every low slot an expander, no stabilisers — because what it carries is a starbase kit whose biggest single unit decides whether the trip happens at all."},
 	{JobPiracy, "piracy", "Robbing other pilots. Scored like combat but multiplied by whether it can hold prey still — a scrambler or web is worth more than another gun, and a fit with neither barely scores at all. A cargo scanner lifts it again: it is what a ransom is priced on."},
 	{JobTackle, "tackle", "The fleet's holding seat. Scored on the point, the web and the speed to land them — a fit with no scrambler scores nothing, however hard it hits."},
 	{JobLogi, "logistics", "The fleet's mending seat. Scored on remote repair a second, sustained by capacitor — a fit with no remote repairer scores nothing. Gated on the emission skills."},

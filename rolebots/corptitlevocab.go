@@ -143,7 +143,7 @@ func titleKeyLabel(k string) string {
 	case tkHeadHR:
 		return "Head of Personnel"
 	case tkHeadInfra:
-		return "Head of Infrastructure"
+		return "Head of Logistics"
 	case tkSeatFueler:
 		return "Starbase fuel seat"
 	case tkSeatProcurer:
@@ -428,12 +428,12 @@ var titleNamePools = map[string][]tvPool{
 		tvn("pirate cartel", "", "Press-Gang Boss", "Head of Crews"),
 	},
 	tkHeadInfra: {
-		tvn("", "", "Director of Infrastructure", "Head of Infrastructure"),
-		tvn("", tvAmarr, "Master of Works", "Director of Infrastructure"),
-		tvn("", tvCaldari, "Director of Facilities", "Director of Infrastructure"),
-		tvn("", tvMinmatar, "Tower Chief", "Director of Infrastructure"),
-		tvn(tvYard, "", "Head of Facilities", "Director of Infrastructure"),
-		tvn("pirate cartel", "", "Keeper of the Keeps", "Fort Boss"),
+		tvn("", "", "Director of Logistics", "Head of Logistics"),
+		tvn("", tvAmarr, "Master of Caravans", "Director of Logistics"),
+		tvn("", tvCaldari, "Director of Supply Chain", "Director of Logistics"),
+		tvn("", tvMinmatar, "Caravan Chief", "Director of Logistics"),
+		tvn(tvYard, "", "Head of Freight", "Director of Logistics"),
+		tvn("pirate cartel", "", "Run Boss", "Smuggling Boss"),
 	},
 	tkSeatFueler: {
 		tvn("", "", "Fuel Technician", "Tower Engineer", "Tower Technician"),
@@ -538,11 +538,11 @@ var titleLadderPools = map[string][]tvLadderPool{
 			tvRungs{"Mule", "Carrier", "Bootlegger", "Senior Bootlegger", "Contraband Boss", "Contraband King"}),
 	},
 	rankLadderKey(armInfrastructure): {
-		tvl("", "", tvRungs{"Rigger", "Tower Hand", "Tower Technician", "Senior Technician", "Tower Engineer", "Chief Engineer"}),
-		tvl("", tvAmarr, tvRungs{"Bearer", "Keeper", "Warden", "Senior Warden", "Castellan", "High Castellan"}),
-		tvl("", tvCaldari, tvRungs{"Facilities Trainee", "Facilities Tech", "Facilities Engineer", "Senior Facilities Engineer", "Facilities Manager", "Facilities Director"}),
-		tvl("", tvMinmatar, tvRungs{"Hauler", "Rigger", "Tower Hand", "Senior Hand", "Tower Boss", "Tower Elder"}),
-		tvl("pirate cartel", "", tvRungs{"Grunt", "Fuel Monkey", "Tower Rat", "Senior Rat", "Keep Boss", "Warlord's Engineer"}),
+		tvl("", "", tvRungs{"Loader", "Hauler", "Freight Pilot", "Senior Freight Pilot", "Logistics Officer", "Chief of Logistics"}),
+		tvl("", tvAmarr, tvRungs{"Bearer", "Porter", "Caravaneer", "Senior Caravaneer", "Caravan Warden", "Master of Caravans"}),
+		tvl("", tvCaldari, tvRungs{"Logistics Trainee", "Logistics Tech", "Logistics Specialist", "Senior Logistics Specialist", "Logistics Manager", "Logistics Director"}),
+		tvl("", tvMinmatar, tvRungs{"Hauler", "Rigger", "Caravan Hand", "Senior Hand", "Caravan Boss", "Caravan Elder"}),
+		tvl("pirate cartel", "", tvRungs{"Grunt", "Mule", "Runner", "Senior Runner", "Run Boss", "Warlord's Quartermaster"}),
 	},
 	rankLadderKey(armHR): {
 		tvl("", "", tvRungs{"Personnel Clerk", "Personnel Aide", "Recruiter", "Senior Recruiter", "Personnel Lead", "Personnel Veteran"}),
@@ -958,6 +958,13 @@ var legacyTitleKeys = func() map[string]string {
 		"Director of Sales":          tkHeadSales,
 		"Director of Personnel":      tkHeadHR,
 		"Director of Infrastructure": tkHeadInfra,
+		"Head of Infrastructure":     tkHeadInfra,
+		"Master of Works":            tkHeadInfra,
+		"Director of Facilities":     tkHeadInfra,
+		"Tower Chief":                tkHeadInfra,
+		"Head of Facilities":         tkHeadInfra,
+		"Keeper of the Keeps":        tkHeadInfra,
+		"Fort Boss":                  tkHeadInfra,
 		"Fuel Technician":            tkSeatFueler,
 		"Procurement Officer":        tkSeatProcurer,
 		"Factory Administrator":      tkSeatAdmin,
@@ -977,6 +984,21 @@ var legacyTitleKeys = func() map[string]string {
 	for a, l := range legacyArm {
 		for r, n := range l {
 			out[fmt.Sprintf("[%s] %s", legacyArmTags[a], n)] = rankTitleKey(a, r)
+		}
+	}
+	// Infrastructure became Logistics: its tower ladders and the [INF] tag are earlier builds'.
+	for _, l := range []tvRungs{
+		{"Rigger", "Tower Hand", "Tower Technician", "Senior Technician", "Tower Engineer", "Chief Engineer"},
+		{"Bearer", "Keeper", "Warden", "Senior Warden", "Castellan", "High Castellan"},
+		{"Facilities Trainee", "Facilities Tech", "Facilities Engineer", "Senior Facilities Engineer", "Facilities Manager", "Facilities Director"},
+		{"Hauler", "Rigger", "Tower Hand", "Senior Hand", "Tower Boss", "Tower Elder"},
+		{"Grunt", "Fuel Monkey", "Tower Rat", "Senior Rat", "Keep Boss", "Warlord's Engineer"},
+	} {
+		for r, n := range l {
+			if _, taken := out[n]; !taken {
+				out[n] = rankTitleKey(armInfrastructure, r)
+			}
+			out["[INF] "+n] = rankTitleKey(armInfrastructure, r)
 		}
 	}
 	for r, n := range (tvRungs{"Recruit", "Associate", "Specialist", "Senior Specialist", "Lead", "Veteran"}) {

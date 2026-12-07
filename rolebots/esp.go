@@ -103,7 +103,7 @@ func (m *Mod) registerESP() {
 		esp.CorpPortalSection{Key: "industry", Label: "Industry", Path: "/corp/industry", Order: 3, Handler: m.handleIGBCorpIndustry},
 		esp.CorpPortalSection{Key: "research", Label: "R&amp;D", Path: "/corp/research", Order: 4, Handler: m.handleIGBCorpResearch},
 		esp.CorpPortalSection{Key: "mining", Label: "Mining", Path: "/corp/mining", Order: 5, Handler: m.handleIGBCorpMining},
-		esp.CorpPortalSection{Key: "infra", Label: "Infrastructure", Path: "/corp/infra", Order: 6, Handler: m.handleIGBCorpInfra},
+		esp.CorpPortalSection{Key: "infra", Label: "Logistics", Path: "/corp/infra", Order: 6, Handler: m.handleIGBCorpInfra},
 		// corpsecurity_igb.go, corptrade_igb.go.
 		esp.CorpPortalSection{Key: "security", Label: "Security", Path: "/corp/security", Order: 7, Handler: m.handleIGBCorpSecurity},
 		esp.CorpPortalSection{Key: "trade", Label: "Trade", Path: "/corp/trade", Order: 8, Handler: m.handleIGBCorpTrade},

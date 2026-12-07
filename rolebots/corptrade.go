@@ -448,7 +448,7 @@ func (m *Mod) postTradeReq(ctx context.Context, c *corpCEO, d *tradeDeal, wage f
 }
 
 // tradeDeskAssign hands an open line to the nearest free member with a
-// hauler: the Sales arm's members when the corporation has dealt any
+// hauler: Logistics' members when the corporation has dealt any
 // (corparm.go), else anybody on the roster. Reports whether one was found.
 func (m *Mod) tradeDeskAssign(ctx context.Context, c *corpCEO, r *requisition) bool {
 	if r.Status != "open" || r.SrcStationID == 0 {
@@ -479,7 +479,7 @@ func (m *Mod) tradeDeskAssign(ctx context.Context, c *corpCEO, r *requisition) b
 }
 
 // pickFreeHauler is the corporation's nearest free member with a hauler to a station,
-// within maxJumps: the Sales arm's members when it has dealt any (corparm.go), else
+// within maxJumps: Logistics' members when it has dealt any (corparm.go), else
 // anybody on the roster; docked, interruptible, online and holding no 'buying' line.
 // exclude is passed over. Returns 0 when nobody qualifies.
 func (m *Mod) pickFreeHauler(ctx context.Context, corpID, nearStation int64, maxJumps int, exclude int64) (int64, int) {
@@ -488,11 +488,11 @@ func (m *Mod) pickFreeHauler(ctx context.Context, corpID, nearStation int64, max
 }
 
 // pickFreeHaulerFor is pickFreeHauler for cargo of a size: only a member whose trade
-// hull holds needM3 (one unit) qualifies, and allArms widens the pool from the Sales
-// arm to every member. arm reports whether the corporation has a Sales arm at all.
+// hull holds needM3 (one unit) qualifies, and allArms widens the pool from Logistics
+// to every member. arm reports whether the corporation has a Logistics arm at all.
 func (m *Mod) pickFreeHaulerFor(ctx context.Context, corpID, nearStation int64, maxJumps int, exclude int64,
 	needM3 float64, allArms bool) (int64, int, bool) {
-	pick := haulerPick{Arm: armSales}
+	pick := haulerPick{Arm: armInfrastructure}
 	if allArms {
 		pick.Arm = ""
 	}
@@ -534,8 +534,8 @@ func (m *Mod) pickHauler(ctx context.Context, corpID, nearStation int64, maxJump
 			SELECT characterID FROM rolebot_corp_arm_members WHERE corporationID = ? AND arm = ?`,
 			corpID, string(pick.Arm))
 		if err != nil || len(ids) == 0 {
-			if pick.Arm != armSales {
-				return out // an unstaffed arm is nobody, not everybody
+			if pick.Arm != armInfrastructure {
+				return out // an unstaffed arm is nobody, not everybody; unstaffed Logistics is the roster
 			}
 		} else {
 			pool = ids

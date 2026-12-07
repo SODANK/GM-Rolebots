@@ -49,8 +49,8 @@ const (
 // arms form in their corporation's order instead (formedArms, corpfocus.go).
 var armMinMembers = map[corpArm]int{
 	armSales: salesSupportMin,
-	// Infrastructure is small and early: one tower needs its fuel run whatever the size.
-	armInfrastructure: 4,
+	// Logistics forms with the hierarchy: everything the corporation moves is its work.
+	armInfrastructure: ceoHierarchyFrom,
 	armFinance:        12,
 	armHR:             20,
 }
@@ -107,7 +107,7 @@ func armJustified(a corpArm, s armSignals) bool {
 	}
 	switch a {
 	case armInfrastructure:
-		return s.Towers > 0
+		return true
 	case armHR:
 		return s.OpenApps >= armHRApps || s.Unlimited || s.FreeOpenings >= armHROpenings
 	case armFinance:
@@ -208,7 +208,7 @@ func armEvenTargets(s armSignals, justified []corpArm, placeable int) map[corpAr
 		caps[armIndustry] = max(1, int(math.Floor(armAuxIndustryFrac*float64(s.Members))))
 	}
 	if weight[armInfrastructure] > 0 {
-		caps[armInfrastructure] = infraArmCap(s.Towers)
+		caps[armInfrastructure] = logisticsArmCap(s)
 	}
 	if weight[armSales] > 0 && !salesInOrder(f) {
 		caps[armSales] = salesSupportCap(s.Members)
@@ -253,13 +253,15 @@ func armEvenTargets(s armSignals, justified []corpArm, placeable int) map[corpAr
 	return out
 }
 
-// infraArmCap is the most rank-and-file Infrastructure keeps: a crew of two and a hand and a
-// half per tower. Its work is legs, and a tower posts a few a week. Pure.
-func infraArmCap(towers int) int {
-	if towers <= 0 {
-		return 0
+// logisticsArmCap is the most rank-and-file Logistics keeps: a crew of two, a hand and a half
+// per tower, and a hauler per dozen members for the board and dispatches; twice the haulers in
+// a hauling house. Pure.
+func logisticsArmCap(s armSignals) int {
+	haulers := s.Members / 12
+	if hasAnyTag(s.Tags, map[string]bool{"hauling": true}) {
+		haulers *= 2
 	}
-	return 2 + int(math.Ceil(1.5*float64(towers)))
+	return 2 + int(math.Ceil(1.5*float64(max(0, s.Towers)))) + haulers
 }
 
 // armCand is one member as the deal reads it.
@@ -303,7 +305,7 @@ func dealArms(cands []armCand, justified []corpArm, targets map[corpArm]int, now
 			}
 		}
 	}
-	// 1a. Infrastructure by lift: its rank-and-file seats go to the members who can carry the
+	// 1a. Logistics by lift: its rank-and-file seats go to the members who can carry the
 	// most, whatever arm they stand in. Other seat holders return to the deal.
 	liftSeated := infraByLift(sorted, out, ok, targets, count)
 	for id := range liftSeated {
@@ -681,9 +683,7 @@ func (m *Mod) ceoArms(ctx context.Context, c *corpCEO, sig armSignals, justified
 		}
 		if !ac.Human {
 			ac.Fit = armFit(m.memberIdentity(ctx, cm).Tune)
-			if sig.Towers > 0 {
-				ac.Lift = m.liftOf(ctx, cm.CharID)
-			}
+			ac.Lift = m.liftOf(ctx, cm.CharID)
 			if ac.Pinned == "" || ac.PinTier == armTierMember {
 				placeable++
 			}
@@ -896,7 +896,7 @@ func armRoleWords(mask uint64) []string {
 	if mask&corp.RoleEquipmentConfig != 0 {
 		out = append(out, "configure corporation equipment in space")
 	}
-	if mask&corp.RoleHangarCanTake7 != 0 {
+	if mask&corp.RoleHangarCanTake6 != 0 && mask&corp.RoleStarbaseConfig != 0 {
 		out = append(out, "load the starbase kit and fuel")
 	}
 	if mask&corp.RoleStarbaseConfig != 0 {

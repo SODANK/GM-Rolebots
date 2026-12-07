@@ -52,17 +52,48 @@ func (m *Mod) saveStarbasePower(ctx context.Context, on bool) error {
 	return nil
 }
 
-// Office divisions the starbase desk uses, beside the industry desk's 1-4 (corpfactory.go).
-// Division 6 is the staging shelf for a tower's kit (the tower, its structures, its ammunition)
-// and division 7 is Fuel.
+// Logistics' division, beside the industry desk's 1-3 (corpfactory.go): division 6 is the
+// staging shelf for a tower's kit (the tower, its structures, its ammunition) and its fuel.
+// Fuel had division 7 of its own in earlier builds (corpDivFuelOld); migrateLogisticsDivision
+// moved it here.
 const (
 	corpDivStarbase = 120 // division 6
-	corpDivFuel     = 121 // division 7
+	corpDivFuel     = corpDivStarbase
+	// corpDivFuelOld is where earlier builds kept fuel (division 7).
+	corpDivFuelOld = 121
 	// corpDivLogisticsNo is Logistics' division by number (corpDivStarbase).
 	corpDivLogisticsNo = 6
 )
 
-var starbaseDivisionNames = map[int]string{6: "Starbase Kit", 7: "Fuel"}
+var starbaseDivisionNames = map[int]string{6: "Logistics"}
+
+// legacyStarbaseDivisionNames are the names earlier builds gave divisions 6 and 7: still the
+// module's to rename.
+var legacyStarbaseDivisionNames = []string{"Starbase Kit", "Fuel"}
+
+// towerFuelTypesV is every type a control tower burns or holds for reinforcement
+// (invControlTowerResources), loaded once at start: the kit and the fuel share one division, so
+// a line is told for fuel by its type.
+var towerFuelTypesV atomic.Pointer[map[int64]bool]
+
+// isTowerFuel reports whether a type is tower fuel (or strontium).
+func isTowerFuel(typeID int64) bool {
+	p := towerFuelTypesV.Load()
+	return p != nil && (*p)[typeID]
+}
+
+func (m *Mod) loadTowerFuelTypes(ctx context.Context) {
+	ids, err := int64Column(ctx, m, `SELECT DISTINCT resourceTypeID FROM invControlTowerResources`)
+	if err != nil {
+		rlogf("rolebots: tower fuel types: %v", err)
+		return
+	}
+	set := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	towerFuelTypesV.Store(&set)
+}
 
 // Tower purposes. A tower is planted for one of these (posplan.go).
 const (
@@ -322,5 +353,38 @@ func ensureStarbaseTables(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("ensureStarbaseTables: %w", err)
 		}
 	}
-	return nil
+	return migrateLogisticsDivision(ctx, db)
+}
+
+const settingLogisticsDivisionDone = "rolebots.migrate.logisticsDivision"
+
+// migrateLogisticsDivision folds the old Fuel division (7) into Logistics (6) once, for every
+// corporation that ever planned a tower: its stock moves over, open haul legs and requisitions
+// name the new flag, and the module's old names on 6 and 7 go (the desks rename 6). Division 7
+// is free for the war chest afterwards. Runs once; a server setting marks it done.
+func migrateLogisticsDivision(ctx context.Context, db *sql.DB) error {
+	if _, done, err := evedb.GetServerSetting(ctx, db, settingLogisticsDivisionDone); err != nil || done {
+		return err
+	}
+	scope := `(SELECT DISTINCT corporationID FROM rolebot_corp_towers)`
+	stmts := []string{
+		`UPDATE entity e JOIN crpoffices o ON o.itemID = e.locationID
+		    SET e.flag = 120
+		  WHERE e.flag = 121 AND o.corporationID IN ` + scope,
+		`UPDATE rolebot_corp_haul SET fromFlag = 120 WHERE fromFlag = 121 AND status IN ('open','claimed','contract')`,
+		`UPDATE rolebot_corp_haul SET toFlag = 120 WHERE toFlag = 121 AND status IN ('open','claimed','contract')`,
+		`UPDATE rolebot_corp_haul SET items = REPLACE(items, '"f":121', '"f":120')
+		  WHERE items LIKE '%"f":121%' AND status IN ('open','claimed','contract')`,
+		`UPDATE rolebot_corp_requisition SET destFlag = 120 WHERE destFlag = 121 AND status NOT IN ('done','void')`,
+		`UPDATE corporation SET division7 = NULL
+		  WHERE division7 IN ('Fuel', '[INF] Fuel') AND corporationID IN ` + scope,
+		`UPDATE corporation SET division6 = NULL
+		  WHERE division6 IN ('Starbase Kit', '[INF] Starbase Kit') AND corporationID IN ` + scope,
+	}
+	for _, s := range stmts {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("migrateLogisticsDivision: %w", err)
+		}
+	}
+	return evedb.SetServerSetting(ctx, db, settingLogisticsDivisionDone, "1")
 }

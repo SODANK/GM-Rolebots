@@ -36,7 +36,7 @@ const (
 	meritSeniorRoles     = meritSpecialistRoles | corp.RoleHangarCanQuery6 |
 		corp.RoleHangarCanQuery7 | corp.RoleHangarCanTake6 |
 		corp.RoleCanRentFactorySlot | corp.RoleCanRentResearchSlot
-	meritLeadRoles = meritSeniorRoles | corp.RoleTrader | corp.RoleHangarCanTake7
+	meritLeadRoles = meritSeniorRoles | corp.RoleTrader
 	// Never Take on division 1 (Materials): a deliver assignment
 	// (corpassign.go) is paid for what lands there, and a member who could
 	// take it back out could be paid for the same stack twice.

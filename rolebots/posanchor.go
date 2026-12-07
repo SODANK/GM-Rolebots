@@ -129,7 +129,7 @@ func (p *skillPlanner) anchorCorp() int64 {
 }
 
 // infraRigger reports whether a pilot anchors for its corporation as a member of
-// Infrastructure, at any tier. The arm is capped (infraArmCap), so the cost is bounded.
+// Logistics, at any tier. The arm is capped (logisticsArmCap), so the cost is bounded.
 func infraRigger(charID, corpID int64) bool {
 	s, ok := armOf(charID, corpID)
 	return ok && s.Arm == armInfrastructure

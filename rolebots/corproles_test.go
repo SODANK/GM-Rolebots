@@ -19,7 +19,7 @@ func TestArmRolesGeneralBits(t *testing.T) {
 		{"sales member trades", armSales, armTierMember, corp.RoleTrader, 0},
 		{"security member is a security officer", armSecurity, armTierMember, corp.RoleSecurityOfficer, corp.RoleEquipmentConfig},
 		{"security head configures equipment", armSecurity, armTierHead, corp.RoleSecurityOfficer | corp.RoleEquipmentConfig, 0},
-		{"infrastructure member runs towers", armInfrastructure, armTierMember, corp.RoleStarbaseConfig, 0},
+		{"logistics member runs towers", armInfrastructure, armTierMember, corp.RoleStarbaseConfig | corp.RoleHangarCanTake6, corp.RoleHangarCanTake7},
 		{"industry member is a factory manager", armIndustry, armTierMember, corp.RoleFactoryManager | armQueryAll, 0},
 	}
 	for _, c := range cases {
@@ -113,7 +113,7 @@ func TestArmGrantShortNamesTheRoles(t *testing.T) {
 	}{
 		{armSales, []string{"Trader", "take from Trade"}},
 		{armSecurity, []string{"Security Officer", "take from Armory"}},
-		{armInfrastructure, []string{"Config Starbase Equipment", "take from Starbase Kit, Fuel"}},
+		{armInfrastructure, []string{"Config Starbase Equipment", "take from Logistics"}},
 		{armResearch, []string{"Factory Manager", "view every hangar", "take from Blueprint Library"}},
 	}
 	for _, c := range cases {

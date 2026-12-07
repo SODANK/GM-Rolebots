@@ -106,8 +106,8 @@ func armPitch(a corpArm) string {
 		armResearch:       "researches the corporation's blueprints",
 		armMining:         "mines and refines for the corporation",
 		armSecurity:       "flies the corporation's patrols and fleets",
-		armSales:          "trades and hauls for the corporation",
-		armInfrastructure: "keeps the corporation's starbases fuelled, armed and standing",
+		armSales:          "lists and trades the corporation's goods",
+		armInfrastructure: "carries the corporation's cargo and keeps its starbases fuelled, armed and standing",
 	}[a]
 	s := work + ", from our " + officePurposeLabel(armPurpose(a))
 	if words := armRoleWords(armRoles(a, armTierMember, false)); len(words) > 0 {

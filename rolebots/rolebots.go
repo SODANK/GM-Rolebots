@@ -194,6 +194,7 @@ func (m *Mod) Init(ctx *modapi.Context) error {
 	m.loadLockdownSettings(bctx)
 	// The war chest (corpdivisions.go): division profiles, Armory, Yard, Spoils.
 	m.loadDivisionSettings(bctx)
+	m.loadTowerFuelTypes(bctx)
 	// Implants (implantupkeep.go): the switch and the budget share.
 	m.loadImplantSettings(bctx)
 	m.loadArmorySettings(bctx)

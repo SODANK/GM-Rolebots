@@ -7,13 +7,14 @@ import (
 )
 
 // Departments own hangars. The seven corporation hangar divisions are laid out
-// by desk, with the war chest borrowing 2-5 where a desk leaves them free.
+// by desk, each claimed only while its department exists (deskNeedsForArms),
+// with the war chest borrowing 2, 3, 4, 5 and 7 where no desk claims them.
 // Ownership follows the purpose, not the slot, so a request between arms can name
 // a division. A slot is never re-flagged (haul legs, requisitions and programs
 // persist flags); a borrowed slot changes owner with the borrow:
 //   Materials (1), Production (3): Industry; Blueprint Library (2): Research;
-//   Company Store (4), Trade (5): Sales; Starbase Kit (6), Fuel (7):
-//   Infrastructure; Armory: Security; Fleet Yard: Mining; Spoils: Sales.
+//   Company Store (4), Trade (5): Sales; Logistics (6): Logistics;
+//   Armory: Security; Fleet Yard: Mining; Spoils: Sales.
 // A name carries its owner ([SEC] Armory, [IND] Production). A division a human
 // named stays theirs, and its owner is still the slot's.
 
@@ -25,7 +26,6 @@ var deskDivArm = map[int]corpArm{
 	4: armSales,
 	5: armSales,
 	6: armInfrastructure,
-	7: armInfrastructure,
 }
 
 // warChestArm is the arm a war-chest purpose belongs to.

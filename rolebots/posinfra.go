@@ -97,7 +97,7 @@ func (m *Mod) infraRunsTowers(ctx context.Context, c *corpCEO) bool {
 
 // infraActingOffice is the office an Infrastructure member wears on the lines it writes while it
 // runs the desk for an absent Director.
-const infraActingOffice = "acting for Infrastructure"
+const infraActingOffice = "acting for Logistics"
 
 // infraActor is who runs Infrastructure's desk now: the Director of Infrastructure while logged
 // in, otherwise the logged-in bot of the Infrastructure arm with the highest tier

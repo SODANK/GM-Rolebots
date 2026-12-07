@@ -368,7 +368,7 @@ func (m *Mod) alliancePlanSov(ctx context.Context, c *corpCEO, ch Charter, seat 
 	m.allianceBook(ctx, seat.AllianceID, c.CorpID, "targets", 0, float64(len(cands)), "%s", line)
 	if len(added) > 0 {
 		m.allianceBulletin(ctx, seat.AllianceID, c.CharID, fmt.Sprintf("%s: sovereignty targets", seat.Name),
-			fmt.Sprintf("The executor asks the alliance's Infrastructure departments to plant towards %s. Towers there count for the alliance's claim.", strings.Join(added, ", ")))
+			fmt.Sprintf("The executor asks the alliance's Logistics departments to plant towards %s. Towers there count for the alliance's claim.", strings.Join(added, ", ")))
 	}
 	return nil
 }
