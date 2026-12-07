@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,8 +16,9 @@ import (
 // Placement: who is in which arm (corparm.go), decided on the CEO's roles pass (ceoRoles) after
 // every position is dealt. Three steps, the first two pure:
 //
-//  1. Justify (armJustified): an arm needs enough members and work. Below ceoHierarchyFrom the
-//     CEO runs everything.
+//  1. Justify (armJustified): line arms form in the corporation's order (formedArms,
+//     corpfocus.go), each with the members its rung unlocks at and a hangar for what it keeps;
+//     support arms on their own signals. Below ceoHierarchyFrom the CEO runs everything.
 //  2. Target (armTargets): each justified line arm gets a share of the membership.
 //  3. Deal (dealArms): position holders go to their arm; placed members stay unless their arm
 //     is unjustified or over target past armKeepSec; the rest go where the deficit is deepest.
@@ -39,31 +41,16 @@ const (
 	armHRApps     = 3
 	armHROpenings = 5
 	// armAuxIndustryFrac caps the Industry arm of a corporation that is not an industrial house
-	// (no Industry Director, no industry tag) at this share of its membership. It holds the even
-	// share only; a combat house's Sales trim (trimAuxSales) is added on top.
+	// (no Industry Director, no industry tag) at this share of its membership.
 	armAuxIndustryFrac = 0.10
-	// armAuxSalesKeep, armAuxSalesMin and armAuxSalesFocusShare: outside a trade house
-	// (tradeDeskTagged) Sales keeps armAuxSalesKeep of its target, never under armAuxSalesMin
-	// (purposeArmMin for ceoTradingPost). The rest goes to the focus arm (armFocus) and the second.
-	armAuxSalesKeep       = 0.25
-	armAuxSalesMin        = 2
-	armAuxSalesFocusShare = 2.0 / 3
-	// armLabMiningIndustry and armLabMiningMembers: a laboratory (factoryMining) opens a Mining arm
-	// only once its Industry arm has this many members and the corporation this many. Its rock
-	// feeds the factory, so the factory's own people come first.
-	armLabMiningIndustry = 2
-	armLabMiningMembers  = 15
 )
 
-// armMinMembers is the membership at which an arm can be staffed at all.
+// armMinMembers is the membership at which a support arm can be staffed at all. The line
+// arms form in their corporation's order instead (formedArms, corpfocus.go).
 var armMinMembers = map[corpArm]int{
-	armSales: 6,
+	armSales: salesSupportMin,
 	// Infrastructure is small and early: one tower needs its fuel run whatever the size.
 	armInfrastructure: 4,
-	armSecurity:       8,
-	armMining:         8,
-	armIndustry:       10,
-	armResearch:       10,
 	armFinance:        12,
 	armHR:             20,
 }
@@ -84,22 +71,14 @@ type armSignals struct {
 	Wallet       float64
 	// Towers is the corporation's active tower plans, planned to running.
 	Towers int
-	// IndustryStaffed is how many members the Industry arm holds now (the last pass's placement),
-	// which a laboratory waits on before it mines (factoryMining).
-	IndustryStaffed int
+	// Divs is the corporation's hangar snapshot (divBaseNeeds): the stored war chest, the chair's
+	// pins, the divisions a human named and the ones holding stock. A department forms only with
+	// room in it (armFitsHangars).
+	Divs divNeeds
+	// MiningFleet is whether the corporation seats a mining fleet (corpFleetActivities), which
+	// keeps a Fleet Yard whatever its departments.
+	MiningFleet bool
 }
-
-// Tag sets justification reads (hasAnyTag, corpdoctrine.go).
-var (
-	armMiningTags = map[string]bool{"mining": true}
-	// R&D exists where the corporation says it is a laboratory.
-	armResearchTags = map[string]bool{"research": true}
-	armSalesTags    = map[string]bool{"trade": true, "retail": true, "hauling": true, "industry": true, "shipbuilding": true}
-	// armBuildHouseTags are the factory outfits (armFocusTags' Industry tags): they dig their
-	// own rock beside the factory (factoryMining).
-	armBuildHouseTags = map[string]bool{"industry": true, "shipbuilding": true, "cartelindustry": true,
-		"construction": true, "chemical": true}
-)
 
 func (s armSignals) directiveShare(a corpArm) float64 {
 	v := 0.0
@@ -109,27 +88,24 @@ func (s armSignals) directiveShare(a corpArm) float64 {
 	return v
 }
 
-// armJustified reports whether a corporation has the people and the work for an arm. Pure.
+// armJustified reports whether a corporation has the people and the room for an arm. Pure.
+// A line arm is justified when its rung of the corporation's order has formed (formedArms);
+// Sales beside an order that does not name it is a support desk, as are the rest.
 func armJustified(a corpArm, s armSignals) bool {
-	if s.Members < ceoHierarchyFrom || s.Members < armMinMembers[a] {
+	if s.Members < ceoHierarchyFrom {
+		return false
+	}
+	f := corpFocusOf(s.Tags)
+	if a == armSales && !salesInOrder(f) {
+		return s.Members >= armMinMembers[armSales]
+	}
+	if rungOf(f, a) >= 0 {
+		return slices.Contains(formedArms(s), a)
+	}
+	if s.Members < armMinMembers[a] {
 		return false
 	}
 	switch a {
-	case armIndustry:
-		return s.HasFactory || s.IndDirector || industryTagged(s.Tags) || s.directiveShare(a) > 0
-	case armResearch:
-		// A laboratory needs the research tag and a place to build: a factory, an Industry Director
-		// or the industry tag.
-		return hasAnyTag(s.Tags, armResearchTags) &&
-			(s.HasFactory || s.IndDirector || industryTagged(s.Tags))
-	case armMining:
-		return hasAnyTag(s.Tags, armMiningTags) || s.directiveShare(a) > 0 || s.Demand[portOperations] > 0.2 ||
-			factoryMining(s)
-	case armSecurity:
-		return doctrineFromTags(s.Tags) != DoctrineNone || s.War || s.directiveShare(a) > 0 ||
-			s.Demand[portSecurity] > 0.2
-	case armSales:
-		return hasAnyTag(s.Tags, armSalesTags) || s.HasFactory || s.directiveShare(a) > 0
 	case armInfrastructure:
 		return s.Towers > 0
 	case armHR:
@@ -138,27 +114,6 @@ func armJustified(a corpArm, s armSignals) bool {
 		return s.Wallet >= armFinanceWalletISK
 	}
 	return false
-}
-
-// factoryMining reports whether a corporation mines to feed its own factory. Pure.
-//
-// An industrial house (a build tag) raises a Mining arm beside its Industry arm: the factory
-// needs rock, and the Operations desk that would measure the hunger exists only once the arm
-// does, so waiting on Demand would never open it. A laboratory (research leads, or research
-// with no build tag) builds its Industry arm first and mines only once that arm is staffed
-// (armLabMiningIndustry) and there are people to spare (armLabMiningMembers). Either way the
-// Industry arm itself must be justified. A corporation founded before this reads the same
-// signals on its next roles pass, so it grows the arm then (dealArms moves members over).
-func factoryMining(s armSignals) bool {
-	if !armJustified(armIndustry, s) {
-		return false
-	}
-	lab := hasAnyTag(s.Tags, armResearchTags) &&
-		((len(s.Tags) > 0 && s.Tags[0] == "research") || !hasAnyTag(s.Tags, armBuildHouseTags))
-	if lab {
-		return s.IndustryStaffed >= armLabMiningIndustry && s.Members >= armLabMiningMembers
-	}
-	return hasAnyTag(s.Tags, armBuildHouseTags)
 }
 
 // armFleetActivities is a corporation's fleet seats (corpFleetActivities) plus a mining seat
@@ -197,45 +152,41 @@ func industryCore(s armSignals) bool {
 }
 
 // armTargets shares placeable rank-and-file members across the justified line arms. Pure. An
-// arm's weight is 1 + 3 x its directive share + 2 x its head's demand (a laboratory takes part
-// of Industry's directive, researchDirectiveSplit). Security is capped at the combat wing's
-// fraction and an auxiliary Industry arm at armAuxIndustryFrac; trimAuxSales runs last.
+// arm's weight is its rung's (rungWeight: the focus takes the most) + 3 x its directive share +
+// 2 x its head's demand. Security is capped at the combat wing's fraction, an auxiliary Industry
+// arm at armAuxIndustryFrac, Infrastructure by its towers and a support Sales desk at
+// salesSupportCap.
 func armTargets(s armSignals, justified []corpArm, placeable int) map[corpArm]int {
-	out := armEvenTargets(s, justified, placeable)
-	trimAuxSales(s, justified, out)
-	return out
+	return armEvenTargets(s, justified, placeable)
 }
 
-// armEvenTargets is armTargets before the Sales trim. Pure.
+// armBaseWeight is an arm's weight before directive and demand: its rung's, 1 for a support arm.
+// Pure.
+func armBaseWeight(f corpFocus, a corpArm) float64 {
+	if r := rungOf(f, a); r >= 0 && r < len(rungWeight) {
+		return rungWeight[r]
+	}
+	return 1
+}
+
+// salesSupportCap is the most a Sales desk outside the order keeps: a lister and one more per
+// fifteen members. Pure.
+func salesSupportCap(members int) int { return 1 + members/15 }
+
+// armEvenTargets shares the placeable members. Pure.
 func armEvenTargets(s armSignals, justified []corpArm, placeable int) map[corpArm]int {
 	out := map[corpArm]int{}
+	f := corpFocusOf(s.Tags)
 	var arms []corpArm
 	weight := map[corpArm]float64{}
 	total := 0.0
-	split := 0.0
-	for _, a := range justified {
-		if a == armResearch {
-			split = researchDirectiveSplit(s.Tags)
-		}
-	}
 	for _, a := range justified {
 		if len(armActivities(a)) == 0 {
 			continue
 		}
 		// Industry has no Director-portfolio demand (its head's desk measures nothing into
 		// deptDemand), so it is weighted by base and directive alone.
-		w := 1 + 3*s.directiveShare(a) + 2*s.Demand[portfolioOfArm(a)]
-		switch a {
-		case armIndustry:
-			w -= 3 * s.directiveShare(armIndustry) * split
-		case armResearch:
-			w += 3 * s.directiveShare(armIndustry) * split
-			// A corporation that leads with the research tag is a laboratory first: R&D gets more than an
-			// even split.
-			if len(s.Tags) > 0 && s.Tags[0] == "research" {
-				w += 1.5
-			}
-		}
+		w := armBaseWeight(f, a) + 3*s.directiveShare(a) + 2*s.Demand[portfolioOfArm(a)]
 		arms = append(arms, a)
 		weight[a] = w
 		total += w
@@ -259,8 +210,11 @@ func armEvenTargets(s armSignals, justified []corpArm, placeable int) map[corpAr
 	if weight[armInfrastructure] > 0 {
 		caps[armInfrastructure] = infraArmCap(s.Towers)
 	}
+	if weight[armSales] > 0 && !salesInOrder(f) {
+		caps[armSales] = salesSupportCap(s.Members)
+	}
 	remaining := placeable
-	for _, a := range []corpArm{armSecurity, armIndustry, armInfrastructure} {
+	for _, a := range []corpArm{armSecurity, armIndustry, armInfrastructure, armSales} {
 		limit, ok := caps[a]
 		if !ok {
 			continue
@@ -297,100 +251,6 @@ func armEvenTargets(s armSignals, justified []corpArm, placeable int) map[corpAr
 		given++
 	}
 	return out
-}
-
-// trimAuxSales shrinks the Sales target of a corporation that is not a trade house to
-// armAuxSalesKeep of itself and hands the rest to the focus and second arms (armFocus), 2:1.
-// Pure; the targets keep their sum. Sales is justified by any factory office and is the only
-// uncapped line arm, so cap overflow lands there. The transfer goes past both caps.
-func trimAuxSales(s armSignals, justified []corpArm, out map[corpArm]int) {
-	if tradeDeskTagged(s.Tags) || out[armSales] <= armAuxSalesMin {
-		return
-	}
-	focus, second := armFocus(s.Tags, justified, out)
-	if focus == "" && second == "" {
-		return
-	}
-	keep := max(armAuxSalesMin, int(math.Round(armAuxSalesKeep*float64(out[armSales]))))
-	freed := out[armSales] - keep
-	if freed <= 0 {
-		return
-	}
-	toFocus := int(math.Round(float64(freed) * armAuxSalesFocusShare))
-	switch {
-	case second == "":
-		toFocus = freed
-	case focus == "":
-		toFocus = 0
-	}
-	out[armSales] = keep
-	if toFocus > 0 {
-		out[focus] += toFocus
-	}
-	if freed-toFocus > 0 {
-		out[second] += freed - toFocus
-	}
-}
-
-// armFocusTags maps a tag to the arm it makes a corporation's focus.
-var armFocusTags = map[string]corpArm{
-	tagCombat: armSecurity, tagSecurity: armSecurity, tagMercenary: armSecurity, tagOutlaw: armSecurity,
-	"research": armResearch,
-	"industry": armIndustry, "shipbuilding": armIndustry, "cartelindustry": armIndustry,
-	"construction": armIndustry, "chemical": armIndustry,
-	"mining": armMining,
-}
-
-// armFocus is the arm a corporation's spare Sales hands go to first, and the one that takes
-// the rest. The first tag naming an arm decides; the second is Industry (Mining for an
-// industrial house). With no such tag the focus is the biggest justified line arm that is not
-// Sales or Infrastructure. An unjustified arm comes back "". Pure.
-func armFocus(tags []string, justified []corpArm, out map[corpArm]int) (focus, second corpArm) {
-	ok := map[corpArm]bool{}
-	for _, a := range justified {
-		ok[a] = true
-	}
-	for _, t := range tags {
-		if a, hit := armFocusTags[t]; hit {
-			focus = a
-			break
-		}
-	}
-	if focus == "" {
-		best := -1
-		for _, a := range lineArms {
-			if !ok[a] || a == armSales || a == armInfrastructure {
-				continue
-			}
-			if out[a] > best {
-				focus, best = a, out[a]
-			}
-		}
-	}
-	second = armIndustry
-	if focus == armIndustry {
-		second = armMining
-	}
-	if !ok[focus] {
-		focus = ""
-	}
-	if !ok[second] || second == focus {
-		second = ""
-	}
-	return focus, second
-}
-
-// researchDirectiveSplit is the share of the industry directive a laboratory's R&D arm takes
-// from its Industry arm (research is an industry trip, industrytrip.go). Pure. A laboratory
-// splits it evenly; research beside another lead tag gives R&D a quarter.
-func researchDirectiveSplit(tags []string) float64 {
-	switch {
-	case len(tags) > 0 && tags[0] == "research":
-		return 0.5
-	case hasAnyTag(tags, armResearchTags):
-		return 0.25
-	}
-	return 0
 }
 
 // infraArmCap is the most rank-and-file Infrastructure keeps: a crew of two and a hand and a
@@ -694,7 +554,10 @@ func (m *Mod) gatherArmSignals(ctx context.Context, c *corpCEO, facts *CorpFacts
 			s.Towers = len(plans)
 		}
 	}
-	s.IndustryStaffed = armCount(c.CorpID, armIndustry)
+	if base, err := m.divBaseNeeds(ctx, c.CorpID); err == nil {
+		s.Divs = base
+	}
+	s.MiningFleet = slices.Contains(corpFleetActivities(facts.Policy), ActMining)
 	return s
 }
 

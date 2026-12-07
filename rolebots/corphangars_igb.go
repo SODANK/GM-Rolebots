@@ -1,6 +1,7 @@
 package rolebots
 
 import (
+	"slices"
 	"fmt"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ func (p *mgPage) hangarState() hangarState {
 	st.names, _ = p.m.divisionNames(p.ctx, p.corpID)
 	st.occ, _ = p.m.divisionOccupancy(p.ctx, p.corpID)
 	if facts, err := getAnyCorpFacts(p.ctx, p.m.db, p.corpID); err == nil && facts != nil {
-		st.deskClaimed = legacyDeskNeeds(facts.Policy.Tags)
+		st.deskClaimed = p.m.corpDeskNeeds(p.ctx, p.corpID, facts)
 	}
 	st.named = humanNamedDivs(st.names)
 	return st
@@ -85,7 +86,7 @@ func writeHangarsForm(p *mgPage, b *strings.Builder, _ corpArm) {
 		}
 		b.WriteString(`<font size=3>` + esp.IGBText(warChestLabels[pur]) + ` (` + esp.IGBText(armLabel(hangarArm(pur))) + `): </font>` +
 			`<select name="` + field + `">` + selOpt("", auto, cur == "") + selOpt("none", "none", cur == "none"))
-		for _, d := range borrowableDivs {
+		for _, d := range slices.Sorted(slices.Values(borrowableDivs)) {
 			if hangarChoiceRefusal(pur, d, st.deskClaimed, st.named) != "" {
 				continue
 			}

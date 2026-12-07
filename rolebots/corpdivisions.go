@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,9 +46,11 @@ var warChestLabels = map[divPurpose]string{
 	purSpoils: "Spoils",
 }
 
-// borrowableDivs are the desk divisions a war chest may borrow, in order of
-// preference: the ones furthest from a combat outfit's own business first.
-var borrowableDivs = []int{2, 3, 4, 5}
+// borrowableDivs are the divisions a war chest may borrow, in order of preference:
+// the two no desk ever claims first (4, 7), then Trade (only a trade house shelves
+// there), then Production and the Library, which Industry and R&D take back when
+// they form. Materials (1) and Logistics (6) are never borrowed.
+var borrowableDivs = []int{4, 7, 5, 3, 2}
 
 const (
 	settingDivisionProfiles = "rolebots.corp.divisionProfiles"
@@ -313,42 +316,6 @@ func assignDivisions(in divNeeds) (map[divPurpose]int, []divMove) {
 	return out, moves
 }
 
-// legacyDeskNeeds is which desk divisions a corporation's tags put to use.
-// Starbase 6 and 7 are never borrowed, so they need no entry. Pure.
-func legacyDeskNeeds(tags []string) map[int]bool {
-	out := map[int]bool{1: true}
-	if hasIndustryDesk(tags) {
-		out[2], out[3], out[4] = true, true, true
-	}
-	if tradeDeskTagged(tags) {
-		out[5] = true
-	}
-	return out
-}
-
-// warChestNeeds is which war-chest purposes a corporation wants. Pure. Armory
-// and Spoils follow the combat wing (every corporation fields one); the Yard
-// follows the mining op, which only a player corporation runs.
-func warChestNeeds(p CorpPolicy) map[divPurpose]bool {
-	out := map[divPurpose]bool{}
-	if doctrineFromTags(p.Tags) != DoctrineNone {
-		if fleetArmoryOn.Load() {
-			out[purArmory] = true
-		}
-		if lootSpoilsOn.Load() {
-			out[purSpoils] = true
-		}
-	}
-	if fleetYardOn.Load() {
-		for _, a := range corpFleetActivities(p) {
-			if a == ActMining {
-				out[purYard] = true
-			}
-		}
-	}
-	return out
-}
-
 // ---- cache ----
 
 type divProfileEntry struct {
@@ -488,47 +455,25 @@ func (m *Mod) ensureCorpDivisions(ctx context.Context, c *corpCEO, facts *CorpFa
 	if !divisionProfilesOn.Load() || facts == nil {
 		return nil
 	}
-	have, err := m.loadDivProfile(ctx, c.CorpID)
+	base, err := m.divBaseNeeds(ctx, c.CorpID)
 	if err != nil {
-		return fmt.Errorf("divisions load: %w", err)
-	}
-	occ, err := m.divisionOccupancy(ctx, c.CorpID)
-	if err != nil {
-		return fmt.Errorf("divisions occupancy: %w", err)
+		return err
 	}
 	names, err := m.divisionNames(ctx, c.CorpID)
 	if err != nil {
 		return fmt.Errorf("divisions names: %w", err)
 	}
-
-	pins, err := m.divPins(ctx, c.CorpID)
-	if err != nil {
-		return fmt.Errorf("divisions pins: %w", err)
+	have := &divProfile{CorpID: c.CorpID, div: base.Have}
+	claimed := m.corpDeskNeeds(ctx, c.CorpID, facts)
+	for d := range base.DeskClaimed {
+		claimed[d] = true
 	}
-	borrowed := map[int]bool{}
-	for _, d := range have.div {
-		borrowed[d] = true
-	}
-	for _, d := range pins {
-		if d > 0 {
-			borrowed[d] = true // the chair chose it for the war chest, whatever it holds
-		}
-	}
-	claimed := legacyDeskNeeds(facts.Policy.Tags)
-	for d := range occ {
-		if !borrowed[d] {
-			claimed[d] = true // a desk's stock (or anyone's): not ours to borrow
-		}
-	}
-	human := map[int]bool{}
-	for d, n := range names {
-		if !moduleDivisionName(n) {
-			human[d] = true
-		}
-	}
+	human := base.HumanNamed
+	occ := base.Occupied
+	pins := base.Pin
 
 	next, moves := assignDivisions(divNeeds{
-		Need:        warChestNeeds(facts.Policy),
+		Need:        m.corpWarChestNeeds(ctx, c.CorpID, facts),
 		Have:        have.div,
 		DeskClaimed: claimed,
 		HumanNamed:  human,
@@ -581,6 +526,71 @@ func (m *Mod) ensureCorpDivisions(ctx context.Context, c *corpCEO, facts *CorpFa
 	p := &divProfile{CorpID: c.CorpID, div: next}
 	m.nameWarChestDivisions(ctx, c.CorpID, facts.Name, p, names, human)
 	return nil
+}
+
+// divBaseNeeds is a corporation's hangar snapshot without its desks or wants: the stored war
+// chest (Have), the chair's pins, the divisions a human named, the ones holding anything, and
+// as DeskClaimed every occupied division the war chest does not hold (somebody's stock: not
+// ours to borrow). ensureCorpDivisions adds the desks and wants; armFitsHangars dry-runs on it.
+func (m *Mod) divBaseNeeds(ctx context.Context, corpID int64) (divNeeds, error) {
+	have, err := m.loadDivProfile(ctx, corpID)
+	if err != nil {
+		return divNeeds{}, fmt.Errorf("divisions load: %w", err)
+	}
+	occ, err := m.divisionOccupancy(ctx, corpID)
+	if err != nil {
+		return divNeeds{}, fmt.Errorf("divisions occupancy: %w", err)
+	}
+	names, err := m.divisionNames(ctx, corpID)
+	if err != nil {
+		return divNeeds{}, fmt.Errorf("divisions names: %w", err)
+	}
+	pins, err := m.divPins(ctx, corpID)
+	if err != nil {
+		return divNeeds{}, fmt.Errorf("divisions pins: %w", err)
+	}
+	borrowed := map[int]bool{}
+	for _, d := range have.div {
+		borrowed[d] = true
+	}
+	for _, d := range pins {
+		if d > 0 {
+			borrowed[d] = true // the chair chose it for the war chest, whatever it holds
+		}
+	}
+	claimed := map[int]bool{}
+	for d := range occ {
+		if !borrowed[d] {
+			claimed[d] = true
+		}
+	}
+	human := map[int]bool{}
+	for d, n := range names {
+		if !moduleDivisionName(n) {
+			human[d] = true
+		}
+	}
+	return divNeeds{Have: have.div, DeskClaimed: claimed, HumanNamed: human, Occupied: occ, Pin: pins}, nil
+}
+
+// corpArmsNow is a corporation's justified departments: the last roles pass's (armMemo), else
+// worked out now the way the pass would.
+func (m *Mod) corpArmsNow(ctx context.Context, corpID int64, facts *CorpFacts) []corpArm {
+	if memo, ok := armMemoOf(corpID); ok {
+		return memo.Justified
+	}
+	return justifiedArms(m.gatherArmSignals(ctx, &corpCEO{CorpID: corpID}, facts))
+}
+
+// corpDeskNeeds is the desk divisions a corporation's departments claim (deskNeedsForArms).
+func (m *Mod) corpDeskNeeds(ctx context.Context, corpID int64, facts *CorpFacts) map[int]bool {
+	return deskNeedsForArms(m.corpArmsNow(ctx, corpID, facts), tradeDeskTagged(facts.Policy.Tags))
+}
+
+// corpWarChestNeeds is which war-chest purposes a corporation's departments keep.
+func (m *Mod) corpWarChestNeeds(ctx context.Context, corpID int64, facts *CorpFacts) map[divPurpose]bool {
+	return warChestNeedsForArms(m.corpArmsNow(ctx, corpID, facts),
+		slices.Contains(corpFleetActivities(facts.Policy), ActMining))
 }
 
 // divPins is the chair's own choices (corphangars.go): purpose to a division, or pinNone. A purpose

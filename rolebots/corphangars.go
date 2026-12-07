@@ -64,14 +64,14 @@ func parseHangarChoice(s string) (int, bool) {
 }
 
 // hangarChoiceRefusal is why a purpose may not stand in a hangar, "" when it may. deskClaimed is
-// what the corporation's desks use (legacyDeskNeeds); named is what a human named. Pure.
+// what the corporation's desks use (corpDeskNeeds); named is what a human named. Pure.
 func hangarChoiceRefusal(pur divPurpose, v int, deskClaimed, named map[int]bool) string {
 	label := warChestLabels[pur]
 	switch {
 	case v == 0 || v == pinNone:
 		return ""
 	case !containsDiv(borrowableDivs, v):
-		return "The " + label + " can stand in hangar 2, 3, 4 or 5 only."
+		return "The " + label + " can stand in hangar 2, 3, 4, 5 or 7 only."
 	case deskClaimed[v]:
 		return fmt.Sprintf("Hangar %d is in use by one of the corporation's desks; the %s cannot have it.", v, label)
 	case named[v]:
@@ -122,7 +122,7 @@ func (m *Mod) applyHangars(ctx context.Context, c corpCommand, p cmdHangarsPaylo
 	if err != nil {
 		return "", fmt.Errorf("the hangar names could not be read")
 	}
-	deskClaimed, named := legacyDeskNeeds(facts.Policy.Tags), humanNamedDivs(names)
+	deskClaimed, named := m.corpDeskNeeds(ctx, c.CorpID, facts), humanNamedDivs(names)
 	for _, pur := range hangarPurposes {
 		if why := hangarChoiceRefusal(pur, p.pin(pur), deskClaimed, named); why != "" {
 			return "", fmt.Errorf("%s", strings.TrimSuffix(strings.ToLower(why[:1])+why[1:], "."))

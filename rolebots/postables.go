@@ -58,6 +58,8 @@ func (m *Mod) saveStarbasePower(ctx context.Context, on bool) error {
 const (
 	corpDivStarbase = 120 // division 6
 	corpDivFuel     = 121 // division 7
+	// corpDivLogisticsNo is Logistics' division by number (corpDivStarbase).
+	corpDivLogisticsNo = 6
 )
 
 var starbaseDivisionNames = map[int]string{6: "Starbase Kit", 7: "Fuel"}

@@ -5,40 +5,8 @@ import (
 	"testing"
 )
 
-func TestFactoryMiningJustifiesMining(t *testing.T) {
-	cases := []struct {
-		name string
-		s    armSignals
-		want bool
-	}{
-		{"industry house mines beside its factory",
-			armSignals{Members: 20, Tags: []string{"industry"}, HasFactory: true}, true},
-		{"shipbuilder mines with no factory yet",
-			armSignals{Members: 20, Tags: []string{"shipbuilding"}}, true},
-		{"industry house too small for Industry",
-			armSignals{Members: 9, Tags: []string{"industry"}}, false},
-		{"laboratory without a staffed Industry arm",
-			armSignals{Members: 20, Tags: []string{"research"}, HasFactory: true}, false},
-		{"laboratory with Industry staffed",
-			armSignals{Members: 20, Tags: []string{"research"}, HasFactory: true, IndustryStaffed: 2}, true},
-		{"small laboratory with Industry staffed",
-			armSignals{Members: 12, Tags: []string{"research"}, HasFactory: true, IndustryStaffed: 3}, false},
-		{"research-led beside industry still waits on Industry",
-			armSignals{Members: 20, Tags: []string{"research", "industry"}}, false},
-		{"industry-led beside research mines at once",
-			armSignals{Members: 20, Tags: []string{"industry", "research"}}, true},
-		{"combat house with a factory does not",
-			armSignals{Members: 20, Tags: []string{tagCombat}, HasFactory: true}, false},
-	}
-	for _, c := range cases {
-		if got := armJustified(armMining, c.s); got != c.want {
-			t.Errorf("%s: armJustified(mining) = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 func TestIndustryHouseArmsIncludeMining(t *testing.T) {
-	s := armSignals{Members: 20, Tags: []string{"industry"}, HasFactory: true}
+	s := armSignals{Members: 20, Tags: []string{"industry"}}
 	got := justifiedArms(s)
 	if !slices.Contains(got, armIndustry) || !slices.Contains(got, armMining) {
 		t.Fatalf("justified = %v, want Industry and Mining", got)

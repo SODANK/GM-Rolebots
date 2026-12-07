@@ -698,7 +698,7 @@ func TestManagementOrders(t *testing.T) {
 		{"a head's hangars", tMiner, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "armory": {"4"}, "confirm": {"1"},
 			"n": {"0123456789abcdf5"}}, "", "not an order you can give"},
 		{"a hangar no war chest can stand in", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "armory": {"1"}, "confirm": {"1"},
-			"n": {"0123456789abcdf6"}}, "", "hangar 2, 3, 4 or 5 only"},
+			"n": {"0123456789abcdf6"}}, "", "hangar 2, 3, 4, 5 or 7 only"},
 		{"hangars as they stand", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "confirm": {"1"},
 			"n": {"0123456789abcdf7"}}, "", "already stand"},
 		{"a trade run at the going rate", tCEO, true, url.Values{"div": {"sales"}, "form": {"trade"}, "item": {"Tritanium"}, "qty": {"100"},

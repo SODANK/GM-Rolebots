@@ -513,7 +513,7 @@ func TestHangarChoiceRefusal(t *testing.T) {
 	for _, c := range []struct {
 		v    int
 		deny bool
-	}{{0, false}, {pinNone, false}, {2, false}, {4, false}, {3, true}, {5, true}, {6, true}, {7, true}, {1, true}} {
+	}{{0, false}, {pinNone, false}, {2, false}, {4, false}, {3, true}, {5, true}, {6, true}, {7, false}, {1, true}} {
 		if got := hangarChoiceRefusal(purArmory, c.v, desk, named) != ""; got != c.deny {
 			t.Errorf("hangar %d: refused %v, want %v", c.v, got, c.deny)
 		}
