@@ -283,8 +283,11 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 
 // keepPayload rewrites an order's payload: a setting remembers what it replaced.
 func (m *Mod) keepPayload(ctx context.Context, id int64, payload any) {
+	// The chair's standing instructions (corpkeep.go) ride beside the kind's fields: kept.
+	var old string
+	_ = m.db.QueryRowContext(ctx, `SELECT COALESCE(payload, '') FROM rolebot_corp_commands WHERE commandID = ?`, id).Scan(&old)
 	if _, err := m.db.ExecContext(ctx, `UPDATE rolebot_corp_commands SET payload = ? WHERE commandID = ?`,
-		encodeCommandPayload(payload), id); err != nil {
+		carryPersist(encodeCommandPayload(payload), old), id); err != nil {
 		rlogf("rolebots: order payload %d: %v", id, err)
 	}
 }
@@ -338,11 +341,15 @@ func (m *Mod) followOrgCommand(ctx context.Context, c corpCommand) bool {
 	if !cmdHoldKinds[c.Kind] {
 		return false
 	}
+	if m.followHold(ctx, c) {
+		return true // renewed by the chair's standing instruction (corpkeep.go)
+	}
 	if c.ExpiresAt > 0 && clock.Unix() >= c.ExpiresAt {
 		_ = m.setCommandStatus(ctx, c.CommandID, cmdDone, "the hold ran out")
 		if c.Kind == cmdKindArm {
 			m.refreshArmIndex(ctx)
 		}
+		m.mailHoldLapsed(ctx, c)
 	}
 	return true
 }

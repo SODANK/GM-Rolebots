@@ -60,6 +60,8 @@ func (p *mgPage) body(top string) string {
 		p.writeHeads(&b)
 	case p.div == mgPeople:
 		p.writePeople(&b, "")
+	case p.div == mgBrief:
+		p.writeBrief(&b)
 	case p.arm() != "":
 		p.writeDivision(&b, p.arm())
 	default:
@@ -109,6 +111,7 @@ func (p *mgPage) writeRail(b *strings.Builder) {
 	var cells []string
 	if p.scope.CEO {
 		cells = append(cells, p.railCell("", esp.CorpLogo(p.corpID, 32), "Desk", p.pg.pal.Title))
+		cells = append(cells, p.railCell(mgBrief, esp.UIIcon("07_13", 32, "Briefing"), "Briefing", p.pg.pal.Title))
 	}
 	for _, a := range divs {
 		label := armLabel(a)
@@ -173,6 +176,9 @@ func (p *mgPage) writeHome(b *strings.Builder) {
 		{Label: "Free to spend", Value: esp.ISKShort(m.chairFree(ctx, p.corpID)), Note: "ISK above the reserve"},
 	})
 	b.WriteString("<br>\n")
+	if n := len(p.briefNeeds()); n > 0 {
+		b.WriteString(p.pg.ordersBanner(fmt.Sprintf("%d thing(s) need you. ", n)+p.link(mgBrief, "<b>Open the Briefing &raquo;</b>"), false))
+	}
 
 	facts := m.deptFacts(ctx, p.corpID, pr, work, mfg, rnd, m.corpSnapshotFor(ctx, p.corpID, pr.CEOID))
 	esp.Section(b, p.pg.pal, "Divisions")
@@ -473,11 +479,24 @@ func (p *mgPage) writeOrders(b *strings.Builder, mine func(corpCommand) bool) {
 		if c.Result != "" && !(c.Kind == cmdKindWork && c.Status == cmdLive) {
 			status += "<br>" + p.pg.soft(esp.IGBText(c.Result))
 		}
+		if w := persistWords(c.persist()); w != "" {
+			what += "<br>" + p.pg.tint(p.pg.pal.Green, esp.IGBText(w))
+		}
+		id := strconv.FormatInt(c.CommandID, 10)
 		act := ""
 		switch {
 		case !c.Open():
+			if againable(c.Kind) && mayCancelCommand(p.scope, c) {
+				act = igbF3(p.link(p.div, "give again", "form", "again", "id", id))
+			}
 		case mayCancelCommand(p.scope, c):
-			act = igbF3(p.link(p.div, "withdraw", "form", "cancel", "id", strconv.FormatInt(c.CommandID, 10)))
+			act = igbF3(p.link(p.div, "withdraw", "form", "cancel", "id", id))
+			if c.Status == cmdLive && holdEnd(c) > 0 {
+				act += "<br>" + igbF3(p.link(p.div, "hold again", "form", "renew", "id", id))
+			}
+			if c.persist().any() {
+				act += "<br>" + igbF3(p.link(p.div, "stop", "form", "stop", "id", id))
+			}
 		case c.PosterCEO:
 			act = p.pg.dim("the CEO's")
 		}

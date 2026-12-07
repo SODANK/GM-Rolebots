@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 
@@ -171,6 +172,43 @@ func (m *Mod) mailPortalKey(ctx context.Context, charID, corpID int64) string {
 		return "The key was issued but the letter could not be delivered."
 	}
 	return "Your key is on its way to your inbox."
+}
+
+// portalSessionToken is the Management token a portal page carries in s, renewed for another half
+// hour, or "" when it carries none that is good. It lets the pages outside Management (Relations,
+// Alliance) take an order without the key being typed into every form, and so into every address.
+func (m *Mod) portalSessionToken(ctx context.Context, q url.Values, charID, corpID int64) string {
+	s := q.Get("s")
+	if s == "" || charID == 0 || corpID == 0 {
+		return ""
+	}
+	issued := m.portalKeyIssuedAt(ctx, charID, corpID)
+	now := clock.Unix()
+	if !manageTokenOK(deskKeyAny(), s, charID, corpID, issued, now) {
+		return ""
+	}
+	return manageToken(deskKeyAny(), charID, corpID, issued, now+manageTokenSec)
+}
+
+// portalSignIn signs a write in: the token the page carries, or else the key just typed, which then
+// opens a token for the forms that follow. Answers that token.
+func (m *Mod) portalSignIn(ctx context.Context, q url.Values, charID, corpID int64) (string, error) {
+	if tok := m.portalSessionToken(ctx, q, charID, corpID); tok != "" {
+		return tok, nil
+	}
+	if err := m.verifyPortalKey(ctx, charID, corpID, strings.TrimSpace(q.Get("key"))); err != nil {
+		return "", err
+	}
+	return manageToken(deskKeyAny(), charID, corpID, m.portalKeyIssuedAt(ctx, charID, corpID), clock.Unix()+manageTokenSec), nil
+}
+
+// portalKeyField is a confirmation's sign-in: the token carried on when the pilot is signed in, the
+// key field when not.
+func portalKeyField(token, typed string) string {
+	if token != "" {
+		return mgHidden("s", token)
+	}
+	return mgText("Portal key:", "key", typed, 22, "") + "<br>"
 }
 
 // getServerSettingInt is a whole-number server setting.

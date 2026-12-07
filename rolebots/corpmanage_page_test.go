@@ -532,7 +532,7 @@ func TestManagementPageIsForTheChair(t *testing.T) {
 		{"a bot Director", tBotSec, true, []string{"from your own terminal"}, []string{"<form"}},
 		{"a Director with no division", tSpare, true, []string{"no division"}, []string{"<form", "Orders in hand"}},
 		{"the CEO before the key", tCEO, false, []string{"Portal key", "Chief Executive Officer"}, []string{"Orders in hand", "Characters"}},
-		{"the CEO", tCEO, true, []string{"Your desk", "Divisions", "Orders in hand", "Aurelie Tachikov", "Heads", "Characters"}, nil},
+		{"the CEO", tCEO, true, []string{"Your desk", "Divisions", "Orders in hand", "Aurelie Tachikov", "Heads", "Characters", "Briefing"}, nil},
 		{"a head", tMiner, true, []string{"Mining", "You head it", "Give an order", "Pell Ostarik"},
 			[]string{"Give orders &raquo;", "Who heads", "Budget", "Renn Salvaje"}},
 	} {
@@ -553,7 +553,7 @@ func TestManagementPageIsForTheChair(t *testing.T) {
 }
 
 func TestManagementPages(t *testing.T) {
-	for _, div := range []string{"", "industry", "research", "mining", "security", "sales", "infrastructure", "hr", "finance", mgCorp, mgHeads, mgPeople} {
+	for _, div := range []string{"", "industry", "research", "mining", "security", "sales", "infrastructure", "hr", "finance", mgCorp, mgHeads, mgPeople, mgBrief} {
 		t.Run("page "+div, func(t *testing.T) {
 			managePage(t, newManageDB(), tCEO, true, url.Values{"div": {div}})
 		})
@@ -715,6 +715,29 @@ func TestManagementOrders(t *testing.T) {
 			"system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}}, "", "Is this right?"},
 		{"the CEO's budget", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "confirm": {"1"}, "n": {"0123456789abcdf2"}}, "|budget|",
 			"Order given"},
+		{"a budget that renews itself", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}, "confirm": {"1"},
+			"n": {"0123456789abcd10"}}, `"renew":true`, "Order given"},
+		{"a renewing budget says so first", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}}, "",
+			"renews itself until withdrawn"},
+		{"a fleet given again daily", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"},
+			"duration": {"120"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd11"}}, `"repeatSec":86400`, "Order given"},
+		{"a fleet given again hourly", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"},
+			"duration": {"120"}, "repeat": {"hour"}, "confirm": {"1"}, "n": {"0123456789abcd12"}}, "", "once, daily or weekly"},
+		{"a requisition kept on hand", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
+			"flag": {"1"}, "days": {"4"}, "stock": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd13"}}, `"stockTarget":1000`, "Order given"},
+		{"a requisition cannot be repeated", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
+			"flag": {"1"}, "days": {"4"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd14"}}, "", "cannot be repeated"},
+		{"a head's order given again", tMiner, true, url.Values{"form": {"again"}, "id": {"2"}, "confirm": {"1"}, "n": {"0123456789abcd15"}}, "|standing|",
+			"Order given"},
+		{"giving again is previewed", tCEO, true, url.Values{"form": {"again"}, "id": {"2"}}, "", "Give it again?"},
+		{"a head gives the CEO's again", tMiner, true, url.Values{"form": {"again"}, "id": {"3"}, "confirm": {"1"}, "n": {"0123456789abcd16"}}, "",
+			"No such order of yours"},
+		{"an appointment is not given again", tCEO, true, url.Values{"form": {"again"}, "id": {"4"}, "confirm": {"1"}, "n": {"0123456789abcd17"}}, "",
+			"given afresh from its form"},
+		{"a work order is not held again", tCEO, true, url.Values{"form": {"renew"}, "id": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd18"}}, "",
+			"Only a setting in force"},
+		{"an order without instructions is not stopped", tCEO, true, url.Values{"form": {"stop"}, "id": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd19"}}, "",
+			"no standing instruction"},
 		{"a budget of nonsense", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"NaN"}, "confirm": {"1"}, "n": {"0123456789abcdf3"}}, "",
 			"percentages"},
 	} {
@@ -905,6 +928,67 @@ func TestPlayedRosterPilotHeadsAsAPerson(t *testing.T) {
 			}
 			if m.mailSuppressed(tBotSec) == played {
 				t.Errorf("mailSuppressed = %v", !played)
+			}
+		})
+	}
+}
+
+// The Briefing is the CEO's: what needs them, what runs by itself, the settings held and the ledger.
+func TestManagementBriefing(t *testing.T) {
+	got := managePage(t, newManageDB(), tCEO, true, url.Values{"div": {mgBrief}})
+	for _, want := range []string{"Briefing", "Needs you", "Runs by itself", "Settings in force", "The ledger", "orders from the chair"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the Briefing lacks %q", want)
+		}
+	}
+	checkNoFormInTable(t, got)
+	// A head asking for it gets its own division.
+	if head := managePage(t, newManageDB(), tMiner, true, url.Values{"div": {mgBrief}}); strings.Contains(head, "The ledger") {
+		t.Error("a head was shown the Briefing")
+	}
+}
+
+// A closed order that repeats is given again once its time comes, once, by the same poster; before
+// then nothing is filed.
+func TestFollowOnRepeat(t *testing.T) {
+	now := clock.Unix()
+	closed := corpCommand{CommandID: 9, CorpID: tCorp, PosterID: tMiner, PosterHat: "Director", Kind: cmdKindStanding, Arm: "mining",
+		Payload: withPersist(encodeCommandPayload(cmdStandingPayload{Dept: portOperations, Ores: "Veldspar", Hours: 24}),
+			cmdPersist{RepeatSec: repeatDailySec}),
+		Status: cmdDone, ClosedAt: now - 60, ExpiresAt: now - 3600}
+	for _, c := range []struct {
+		name   string
+		posted int64
+		files  bool
+	}{
+		{"not yet due", now - 3600, false},
+		{"due", now - repeatDailySec - 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newManageDB()
+			db := sql.OpenDB(f)
+			defer db.Close()
+			m := &Mod{db: db}
+			o := closed
+			o.PostedAt = c.posted
+			m.followOn(context.Background(), o)
+			posted := strings.Join(f.posted(), "\n")
+			if c.files != (posted != "") {
+				t.Fatalf("filed %q, want a follow-on: %v", posted, c.files)
+			}
+			if !c.files {
+				return
+			}
+			if !strings.Contains(posted, "|standing|") || !strings.Contains(posted, `"repeatSec":86400`) ||
+				!strings.Contains(posted, fmt.Sprintf("|%d|Director|", tMiner)) {
+				t.Errorf("the follow-on is not the same order from the same poster: %s", posted)
+			}
+			noted := false
+			for _, w := range f.writes {
+				noted = noted || (strings.HasPrefix(w, "INSERT IGNORE INTO rolebot_corp_command_notice") && strings.Contains(w, "|9|followed|"))
+			}
+			if !noted {
+				t.Error("the old order was not noted followed")
 			}
 		})
 	}

@@ -109,12 +109,22 @@ and behavior.
 - On Galnet's **Corporate Portal** page, a player can see work orders and other
   ways to help a corporation they belong to that is run by a Rolebot CEO.
 - A player who is CEO of a corporation with Rolebots in it runs them from the
-  portal's **Management** tab, shown to the CEO and the Directors only: build,
+  portal's **Management** tab. Every member sees the tab; its desk opens only
+  for the CEO and the Directors, with a portal key mailed to them: build,
   research and copy orders, requisitions, hauls, buy orders, fleets, assignments
   and the rest of what a Rolebot CEO would ask of its members. The CEO puts a
   Director, bot or player, in charge of each division and assigns every
   character. A bot head runs its division's desk; a player head sees and orders
   that division alone.
+- The CEO's **Briefing** page gathers what needs them (orders refused or
+  lapsed, settings about to run out, diplomatic letters, applications, members
+  threatening to leave, wages owed, full bases), the standing instructions, the
+  settings in force and the corporation's ledger. Settings can renew themselves
+  until withdrawn; fleets, standing orders, surveys, hauls, trade runs and buy
+  orders can be given again daily or weekly; a requisition can keep a quantity
+  on hand. Any order can be given again with one link. A setting about to run
+  out is warned of a day ahead by mail, and the bulletins and weekly report go
+  out for a human-run corporation as they do for a bot-run one.
 
 ## Getting started
 

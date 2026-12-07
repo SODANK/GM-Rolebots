@@ -149,6 +149,8 @@ func (m *Mod) commandDeskPass(ctx context.Context) {
 			}
 		}()
 	}
+	// The closed orders that repeat or keep a stock (corpkeep.go).
+	m.commandFollowOnPass(ctx)
 }
 
 // commandTake carries a pending order out, or says why not yet.
@@ -205,6 +207,9 @@ func (m *Mod) commandFollow(ctx context.Context, c corpCommand) {
 			_ = m.setCommandStatus(ctx, c.CommandID, cmdLive, "under way — "+m.gangOpNote(ctx, g))
 		}
 	case cmdKindDirective:
+		if m.followHold(ctx, c) {
+			return // renewed by the chair's standing instruction (corpkeep.go)
+		}
 		p, _ := c.directive()
 		hold := c.ClaimedAt + int64(p.HoldDays)*86400
 		if now >= hold {
@@ -212,6 +217,7 @@ func (m *Mod) commandFollow(ctx context.Context, c corpCommand) {
 				`DELETE FROM rolebot_corp_directive WHERE corporationID = ? AND setBy = 'human'`, c.CorpID)
 			forgetCorpDirective(c.CorpID)
 			_ = m.setCommandStatus(ctx, c.CommandID, cmdDone, "the hold ran out; the chair may set a new one")
+			m.mailHoldLapsed(ctx, c)
 		}
 	case cmdKindWork:
 		var status string

@@ -1715,6 +1715,14 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 			KEY idx_rbcmd_corp (corporationID, status),
 			KEY idx_rbcmd_posted (corporationID, postedAt)
 		)`,
+		// What the order desk did about an order once (corpkeep.go): warned its hold was ending, or gave
+		// it again (or the chair stopped it being given again).
+		`CREATE TABLE IF NOT EXISTS rolebot_corp_command_notice (
+			commandID BIGINT NOT NULL,
+			kind      VARCHAR(12) NOT NULL,
+			at        BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (commandID, kind)
+		)`,
 		// What the corporation's finished goods actually cost it, per type: materials + fees + wages over units built. The company store prices from this.
 		`CREATE TABLE IF NOT EXISTS rolebot_corp_cost (
 			corporationID BIGINT NOT NULL,

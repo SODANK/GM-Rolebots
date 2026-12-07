@@ -18,6 +18,8 @@ import (
 // head's name. The CEO's own orders stand over a head's. A division headed by a person, or by nobody,
 // orders nothing by itself.
 //
+// The bulletins and the weekly report run here too (newsDesk), signed by the acting bot for the chair.
+//
 // What never runs here whoever is in charge: the think, tax, payroll, dividends and shares, offices
 // and headquarters, identity, diplomacy, war, sieges, planting or taking down a starbase, locking
 // prints down. What touches people or goods beyond the division's own orders (listing hangar stock,
@@ -118,6 +120,9 @@ func (m *Mod) humanChairDesks(ctx context.Context, corpID int64) {
 		m.chairLeftovers(ctx, c, heads)
 	}
 	m.chairBoards(ctx, c, ch)
+	// The bulletins and the weekly report: a bot CEO's staff desk posts them, and a human chair has
+	// none, so what queued for its members would otherwise only ever be read on the portal.
+	m.newsDesk(ctx, c)
 	for _, a := range armOrder {
 		h, ok := heads[a]
 		if !ok || ctx.Err() != nil || !m.botFlown(h.CharID) {

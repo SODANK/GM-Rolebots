@@ -143,7 +143,7 @@ func mgDivAllowed(s commandScope, div string) string {
 	}
 	if s.CEO {
 		switch div {
-		case mgCorp, mgHeads, mgPeople:
+		case mgCorp, mgHeads, mgPeople, mgBrief:
 			return div
 		}
 		return ""
@@ -326,7 +326,12 @@ func (p *mgPage) signIn(hasKey bool) string {
 		b.WriteString(p.pg.dim3(`Your desk opens with a portal key, mailed to you by the corporation: `+
 			`<a href="`+host+managePath+`?key=request">request your key</a>.`) + "<br>\n")
 	}
-	b.WriteString(`<form action="` + host + managePath + `" method="get">` + mgHidden("div", p.q.Get("div")) +
+	// A letter's link to act on one order (corpkeep.go) carries on through the sign-in.
+	carry := ""
+	if f := p.q.Get("form"); orderActionForms[f] && p.q.Get("id") != "" {
+		carry = mgHidden("form", f) + mgHidden("id", p.q.Get("id"))
+	}
+	b.WriteString(`<form action="` + host + managePath + `" method="get">` + mgHidden("div", p.q.Get("div")) + carry +
 		mgText("Portal key:", "key", "", 22, "") + `<input type="submit" value="Open the desk"></form>`)
 	return b.String()
 }
@@ -398,8 +403,15 @@ func manageFormFor(s commandScope, form string, a corpArm) *mgForm {
 // act answers a sent form: the refusal, the preview, or that it is done.
 func (p *mgPage) act() string {
 	form := p.q.Get("form")
-	if form == "cancel" {
+	switch form {
+	case "cancel":
 		return p.cancel()
+	case "renew":
+		return p.renewOrder()
+	case "again":
+		return p.giveAgain()
+	case "stop":
+		return p.stopFollowOn()
 	}
 	a := p.arm()
 	var f *mgForm
@@ -424,6 +436,11 @@ func (p *mgPage) act() string {
 	if bad != "" {
 		return p.refuse(bad)
 	}
+	standing, bad := p.persistFromForm(cmds, hidden)
+	if bad != "" {
+		return p.refuse(bad)
+	}
+	preview += standing
 	for i := range cmds {
 		c := &cmds[i]
 		c.CorpID, c.PosterID, c.PosterCEO = p.corpID, p.charID, p.scope.CEO
@@ -478,7 +495,7 @@ func (p *mgPage) confirm(title, preview, form string, hidden map[string]string, 
 	b.WriteString(mgHidden("confirm", "1") + mgHidden("n", newNonce()))
 	b.WriteString(`<input type="submit" value="` + attrEsc(button) + `"></form>`)
 	// Back to the form as it was filled in, or away from it.
-	if form != "cancel" {
+	if !orderActionForms[form] {
 		kv := []string{"o", form, "pre", form}
 		for _, k := range keys {
 			kv = append(kv, "pre_"+k, hidden[k])
@@ -488,6 +505,9 @@ func (p *mgPage) confirm(title, preview, form string, hidden map[string]string, 
 	b.WriteString(igbF3(p.link(p.div, "never mind")) + "<br><br>\n")
 	return b.String()
 }
+
+// orderActionForms are the confirmations that act on an order already given, not a form of a page.
+var orderActionForms = map[string]bool{"cancel": true, "renew": true, "again": true, "stop": true}
 
 // overruled is why a division head may not give an order the CEO has spoken on, "" when it may.
 func (m *Mod) overruled(ctx context.Context, s commandScope, cmds []corpCommand) string {

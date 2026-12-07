@@ -5,8 +5,9 @@ package rolebots
 // rival or enemy, who counts it one, the pacts and wars standing, recent events, and for an
 // officer the letters on the desk with the answer to give. Public information only: an
 // identity header is a display hint, never authorization, so it shows tiers, never numbers.
-// The answer is the one write and takes the portal key (portalkey.go) through the
-// preview-then-confirm shape of the Management page, with GET forms each outside any table.
+// The answer is the one write and takes the portal key (portalkey.go), or the Management token the
+// page carries, through the preview-then-confirm shape of the Management page, with GET forms each
+// outside any table; a confirmation is taken once (useNonce).
 
 import (
 	"context"
@@ -36,18 +37,22 @@ func (m *Mod) handleIGBCorpRelations(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	officer := charID != 0 && !m.isSynthetic(charID) && m.isCorpOfficer(ctx, corpID, charID)
 
+	token := ""
+	if officer {
+		token = m.portalSessionToken(ctx, q, charID, corpID)
+	}
 	var top strings.Builder
 	if q.Get("form") == "answer" {
-		top.WriteString(m.relationsAnswerSubmit(ctx, pg, charID, corpID, officer, q))
+		top.WriteString(m.relationsAnswerSubmit(ctx, pg, charID, corpID, officer, q, &token))
 	}
-	esp.WriteCorpPortalPage(w, r, "relations", top.String()+m.relationsBody(ctx, pg, charID, corpID, officer, q))
+	esp.WriteCorpPortalPage(w, r, "relations", top.String()+m.relationsBody(ctx, pg, charID, corpID, officer, token))
 }
 
 // relationsBody is the page: the standing, the desk, the record.
-func (m *Mod) relationsBody(ctx context.Context, pg igbPage, charID, corpID int64, officer bool, q url.Values) string {
+func (m *Mod) relationsBody(ctx context.Context, pg igbPage, charID, corpID int64, officer bool, token string) string {
 	var b strings.Builder
 	m.writeRelationsStanding(ctx, &b, pg, corpID)
-	m.writeRelationsDesk(ctx, &b, pg, charID, corpID, officer, q)
+	m.writeRelationsDesk(ctx, &b, pg, corpID, officer, token)
 	m.writeRelationsRecord(ctx, &b, pg, corpID)
 	return b.String()
 }
@@ -119,7 +124,7 @@ func (m *Mod) writeRelationsStanding(ctx context.Context, b *strings.Builder, pg
 
 // writeRelationsDesk is the letters on the corporation's desk, with the
 // answer to give for an officer; the letters it has out are listed too.
-func (m *Mod) writeRelationsDesk(ctx context.Context, b *strings.Builder, pg igbPage, charID, corpID int64, officer bool, q url.Values) {
+func (m *Mod) writeRelationsDesk(ctx context.Context, b *strings.Builder, pg igbPage, corpID int64, officer bool, token string) {
 	host := esp.IGBHost()
 	in, _ := m.lettersWhere(ctx, `toCorpID = ? AND status = ?`, corpID, letterDelivered)
 	out, _ := m.lettersWhere(ctx, `fromCorpID = ? AND status IN (?, ?, ?, ?)`, corpID, letterDrafted, letterSent, letterDelivered, letterAccepted)
@@ -133,8 +138,12 @@ func (m *Mod) writeRelationsDesk(ctx context.Context, b *strings.Builder, pg igb
 		b.WriteString(igbF3("<b>"+esp.IGBText(from)+"</b> proposes "+esp.IGBText(letterKindWords(l.Kind))) + "<br>")
 		b.WriteString(pg.dim3(esp.IGBText(l.Terms)+" "+esp.IGBText(letterOfferWords(l))) + "<br>")
 		if officer {
-			b.WriteString(igbF3(fmt.Sprintf(`<a href="%s%s?form=answer&letter=%d&do=accept">Accept</a> &middot; `+
-				`<a href="%s%s?form=answer&letter=%d&do=reject">Decline</a>`, host, relationsPath, l.ID, host, relationsPath, l.ID)))
+			sess := ""
+			if token != "" {
+				sess = "&s=" + url.QueryEscape(token)
+			}
+			b.WriteString(igbF3(fmt.Sprintf(`<a href="%s%s?form=answer&letter=%d&do=accept%s">Accept</a> &middot; `+
+				`<a href="%s%s?form=answer&letter=%d&do=reject%s">Decline</a>`, host, relationsPath, l.ID, sess, host, relationsPath, l.ID, sess)))
 		} else {
 			b.WriteString(pg.dim3("The chair — the CEO and the Directors — answers it."))
 		}
@@ -154,7 +163,7 @@ func (m *Mod) writeRelationsDesk(ctx context.Context, b *strings.Builder, pg igb
 
 // relationsAnswerSubmit is the one write: preview, then on confirm the answer through
 // answerLetter, the function the bot pass uses.
-func (m *Mod) relationsAnswerSubmit(ctx context.Context, pg igbPage, charID, corpID int64, officer bool, q url.Values) string {
+func (m *Mod) relationsAnswerSubmit(ctx context.Context, pg igbPage, charID, corpID int64, officer bool, q url.Values, token *string) string {
 	if !officer {
 		return pg.ordersBanner("Letters are answered by the chair — the CEO and the Directors.", true)
 	}
@@ -181,15 +190,19 @@ func (m *Mod) relationsAnswerSubmit(ctx context.Context, pg igbPage, charID, cor
 				"withdraws in the Wars tab or retracts. They may withdraw too, if the fight goes cold or turns on them.") + "<br>")
 		}
 		b.WriteString(`<form action="` + esp.IGBHost() + relationsPath + `" method="get">`)
-		for k, v := range map[string]string{"form": "answer", "letter": strconv.FormatInt(l.ID, 10), "do": q.Get("do"), "confirm": "1"} {
-			b.WriteString(`<input type="hidden" name="` + k + `" value="` + attrEsc(v) + `">`)
-		}
-		b.WriteString(mgText("Portal key:", "key", q.Get("key"), 22, "") + "<br>")
+		b.WriteString(mgHidden("form", "answer") + mgHidden("letter", strconv.FormatInt(l.ID, 10)) + mgHidden("do", q.Get("do")) +
+			mgHidden("confirm", "1") + mgHidden("n", newNonce()))
+		b.WriteString(portalKeyField(*token, ""))
 		b.WriteString(`<input type="submit" value="` + strings.ToUpper(verb[:1]) + verb[1:] + ` the proposal"></form><br>`)
 		return b.String()
 	}
-	if err := m.verifyPortalKey(ctx, charID, corpID, strings.TrimSpace(q.Get("key"))); err != nil {
+	tok, err := m.portalSignIn(ctx, q, charID, corpID)
+	if err != nil {
 		return pg.keyAskBanner()
+	}
+	*token = tok
+	if !useNonce(charID, q.Get("n")) {
+		return pg.ordersBanner("That letter has already been answered.", true)
 	}
 	why := "answered on the Corporate Portal by " + m.charNameOr(ctx, charID)
 	if err := m.answerLetter(ctx, l, charID, accept, why); err != nil {

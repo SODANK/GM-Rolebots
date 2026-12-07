@@ -50,6 +50,8 @@ func TestMgDivAllowedIgnoresAHandEditedAddress(t *testing.T) {
 		{"a head asking for the settings", mining, mgCorp, "mining"},
 		{"a head asking for the appointments", mining, mgHeads, "mining"},
 		{"a head asking for everybody", mining, mgPeople, "mining"},
+		{"a head asking for the Briefing", mining, mgBrief, "mining"},
+		{"the CEO's Briefing", ceoScope, mgBrief, mgBrief},
 		{"a head asking for nothing", mining, "", "mining"},
 		{"the CEO's desk", ceoScope, "", ""},
 		{"the CEO in a division", ceoScope, "research", "research"},
@@ -542,5 +544,81 @@ func TestGroupOwed(t *testing.T) {
 	}
 	if wageNote(true) == "" || wageNote(false) != "" {
 		t.Error("the going-rate note")
+	}
+}
+
+// The standing instructions ride beside a payload's own fields, keep its numbers exact, and come off
+// again whole.
+func TestWithPersist(t *testing.T) {
+	p := withPersist(`{"itemID":1000000000123,"qty":5,"note":"a <b>"}`, cmdPersist{Renew: true, RepeatSec: repeatDailySec})
+	for _, want := range []string{`"itemID":1000000000123`, `"qty":5`, `"renew":true`, `"repeatSec":86400`, `"note":"a <b>"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("%s lacks %s", p, want)
+		}
+	}
+	k := corpCommand{Payload: p}.persist()
+	if !k.Renew || k.RepeatSec != repeatDailySec || k.StockTarget != 0 || !k.any() {
+		t.Errorf("read back %+v", k)
+	}
+	if cleared := withPersist(p, cmdPersist{}); strings.Contains(cleared, "renew") || strings.Contains(cleared, "repeatSec") ||
+		!strings.Contains(cleared, `"itemID":1000000000123`) {
+		t.Errorf("cleared to %s", cleared)
+	}
+	// The desk rewriting a payload keeps the instructions; a payload without any is left as it is.
+	if got := carryPersist(`{"tags":["x"],"holdDays":3}`, p); !strings.Contains(got, `"renew":true`) || !strings.Contains(got, `"holdDays":3`) {
+		t.Errorf("carried to %s", got)
+	}
+	if got := carryPersist(`{"tags":["x"]}`, `{"qty":1}`); got != `{"tags":["x"]}` {
+		t.Errorf("an order without instructions was rewritten: %s", got)
+	}
+	if got := withPersist("", cmdPersist{StockTarget: 40}); got != `{"stockTarget":40}` {
+		t.Errorf("an empty payload: %s", got)
+	}
+}
+
+func TestPersistWords(t *testing.T) {
+	for _, c := range []struct {
+		k    cmdPersist
+		want string
+	}{
+		{cmdPersist{}, ""},
+		{cmdPersist{Renew: true}, "renews itself until withdrawn"},
+		{cmdPersist{RepeatSec: repeatWeeklySec}, "given again weekly"},
+		{cmdPersist{StockTarget: 1200}, "keeps 1,200 on hand"},
+	} {
+		if got := persistWords(c.k); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.k, got, c.want)
+		}
+	}
+}
+
+func TestHoldEnd(t *testing.T) {
+	dir := corpCommand{Kind: cmdKindDirective, ClaimedAt: 1000, Payload: encodeCommandPayload(cmdDirectivePayload{HoldDays: 2})}
+	if got := holdEnd(dir); got != 1000+2*86400 {
+		t.Errorf("a directive ends at %d", got)
+	}
+	if got := holdEnd(corpCommand{Kind: cmdKindBudget, ExpiresAt: 5000}); got != 5000 {
+		t.Errorf("a budget ends at %d", got)
+	}
+	if got := holdEnd(corpCommand{Kind: cmdKindFleet, ExpiresAt: 5000}); got != 0 {
+		t.Errorf("a fleet holds nothing, ends at %d", got)
+	}
+	if !renewable(cmdKindDirective) || !renewable(cmdKindOreDrop) || renewable(cmdKindFleet) {
+		t.Error("renewable kinds")
+	}
+	if againable(cmdKindHead) || againable(cmdKindChat) || !againable(cmdKindReq) || !againable(cmdKindBudget) {
+		t.Error("againable kinds")
+	}
+}
+
+func TestFollowOnSpan(t *testing.T) {
+	for _, c := range []struct{ posted, expires, want int64 }{
+		{100, 100, followOnMinSpan},
+		{0, 7200, 7200},
+		{0, 90 * 86400, followOnMaxSpan},
+	} {
+		if got := followOnSpan(corpCommand{PostedAt: c.posted, ExpiresAt: c.expires}); got != c.want {
+			t.Errorf("%d..%d: %d, want %d", c.posted, c.expires, got, c.want)
+		}
 	}
 }

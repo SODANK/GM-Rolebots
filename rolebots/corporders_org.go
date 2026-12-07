@@ -149,7 +149,7 @@ func writeTagsForm(p *mgPage, b *strings.Builder, _ corpArm) {
 		}
 		b.WriteString(`</select> `)
 	}
-	b.WriteString(holdField(p.cur("tags", "days", ""), "30") + `<br>` + p.submit("Preview identity"))
+	b.WriteString(holdField(p.cur("tags", "days", ""), "30") + p.renewField("tags") + `<br>` + p.submit("Preview identity"))
 }
 
 func parseTagsForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -189,7 +189,7 @@ func writeBudgetForm(p *mgPage, b *strings.Builder, _ corpArm) {
 	b.WriteString(mgText("Buyback:", "buyback", p.cur("budget", "buyback", ""), 3, "% of value"))
 	b.WriteString(`<font size=3>Levy: </font><select name="levy">` + selOpt("", "off", p.cur("budget", "levy", "") == "") +
 		selOpt("1", "on", p.cur("budget", "levy", "") == "1") + `</select>`)
-	b.WriteString(holdField(p.cur("budget", "days", ""), "30") + `<br>` + p.submit("Preview budget"))
+	b.WriteString(holdField(p.cur("budget", "days", ""), "30") + p.renewField("budget") + `<br>` + p.submit("Preview budget"))
 }
 
 func parseBudgetForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -241,7 +241,7 @@ func writeOreDropForm(p *mgPage, b *strings.Builder, _ corpArm) {
 		}
 	}
 	b.WriteString(now + p.open("oredrop") + `<font size=3>Fleet ore to: </font>` + sel +
-		holdField(p.cur("oredrop", "days", ""), "30") + `<br>` + p.submit("Preview drop-off"))
+		holdField(p.cur("oredrop", "days", ""), "30") + p.renewField("oredrop") + `<br>` + p.submit("Preview drop-off"))
 }
 
 func parseOreDropForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -265,7 +265,7 @@ func writeOreDeskForm(p *mgPage, b *strings.Builder, _ corpArm) {
 	for _, s := range []struct{ v, l string }{{"0", "nothing — sell it all"}, {"25", "a quarter"}, {"50", "half"}, {"75", "three quarters"}, {"100", "all of it for production"}} {
 		b.WriteString(selOpt(s.v, s.l, p.cur("oredesk", "share", "50") == s.v))
 	}
-	b.WriteString(`</select>` + holdField(p.cur("oredesk", "days", ""), "30") + `<br>` + p.submit("Preview ore desk"))
+	b.WriteString(`</select>` + holdField(p.cur("oredesk", "days", ""), "30") + p.renewField("oredesk") + `<br>` + p.submit("Preview ore desk"))
 }
 
 func parseOreDeskForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {

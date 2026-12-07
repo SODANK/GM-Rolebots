@@ -287,7 +287,7 @@ func (m *Mod) newsDesk(ctx context.Context, c *corpCEO) {
 		return
 	}
 	corpName := m.corpNameOf(ctx, c.CorpID)
-	body := bulletinBody(lines) + m.signature(ctx, c.CharID, "Chief Executive Officer", corpName) +
+	body := bulletinBody(lines) + m.newsSignature(ctx, c, corpName) +
 		"<br><br>" + igbLink("/corp/bulletins", "Corporation bulletins, in full")
 	if m.postCorpNews(ctx, c.CorpID, c.CharID, corpName+" - Bulletin", body) == 0 {
 		return
@@ -658,11 +658,31 @@ func digestBody(s corpSnapshot, pending []newsLine, routine []string) string {
 	return b.String()
 }
 
+// newsChief is the corporation's CEO for the bulletins: the bot CEO, or a human chair's person (the
+// in-memory chair's CharID is only the bot that acts for it).
+func (m *Mod) newsChief(ctx context.Context, c *corpCEO) int64 {
+	if c.Origin == ceoOriginHuman {
+		if id := m.corpCEOID(ctx, c.CorpID); id != 0 {
+			return id
+		}
+	}
+	return c.CharID
+}
+
+// newsSignature signs a bulletin. A human chair's go out from the bot that acts for the chair, signed
+// for the CEO: the person never put their own name to them.
+func (m *Mod) newsSignature(ctx context.Context, c *corpCEO, corpName string) string {
+	if c.Origin == ceoOriginHuman {
+		return m.signature(ctx, c.CharID, "Chief of Staff, for "+m.charNameOr(ctx, m.newsChief(ctx, c)), corpName)
+	}
+	return m.signature(ctx, c.CharID, "Chief Executive Officer", corpName)
+}
+
 // postCorpDigest writes the weekly letter, folding in anything queued, and retires every line it covered,
 // the routine ones included, which it summed rather than listed.
 func (m *Mod) postCorpDigest(ctx context.Context, c *corpCEO) error {
 	cut := clock.Unix()
-	s := m.corpSnapshotFor(ctx, c.CorpID, c.CharID)
+	s := m.corpSnapshotFor(ctx, c.CorpID, m.newsChief(ctx, c))
 	pending, err := m.pendingNews(ctx, c.CorpID)
 	if err != nil {
 		return err
@@ -675,7 +695,7 @@ func (m *Mod) postCorpDigest(ctx context.Context, c *corpCEO) error {
 		"<br>" + igbLink("/corp/bulletins", "Corporation bulletins") + " &middot; " +
 		igbLink("/corp/assignments", "Assignments") + " &middot; " +
 		igbLink("/corp/industry", "Industry") +
-		m.signature(ctx, c.CharID, "Chief Executive Officer", s.Name)
+		m.newsSignature(ctx, c, s.Name)
 	if m.postCorpNews(ctx, c.CorpID, c.CharID, s.Name+" - Weekly report", body) == 0 {
 		return fmt.Errorf("digest not written")
 	}

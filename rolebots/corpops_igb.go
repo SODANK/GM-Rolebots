@@ -13,7 +13,7 @@ import (
 	"gurimoon/server/gangsta"
 )
 
-// /corp/ops (old address /ig/corpops) â€” Operations, the "what's up" page of
+// /corp/ops (old address /ig/corpops) — Operations, the "what's up" page of
 // the Corporate Portal: the fleets in the field and a seat in each, where
 // every member is right now, the standing orders in force, the orders
 // members have posted, and what happened lately. Any corporation: the fleets
@@ -44,7 +44,7 @@ func (m *Mod) handleIGBCorpOps(w http.ResponseWriter, r *http.Request) {
 			if refusal := m.requestSeat(ctx, g, charID, q.Get("role")); refusal != "" {
 				banner = refusal
 			} else {
-				banner = "Your invitation is on its way â€” accept it in your fleet window."
+				banner = "Your invitation is on its way — accept it in your fleet window."
 			}
 		}
 	}
@@ -84,8 +84,8 @@ func (m *Mod) fleetBelongsTo(ctx context.Context, g *Gang, corpID int64) bool {
 	return n > 0
 }
 
-// corpFleets lists the live module fleets of a corporation â€” its own, then
-// any it has seconded escorts to â€” newest first.
+// corpFleets lists the live module fleets of a corporation — its own, then
+// any it has seconded escorts to — newest first.
 func (m *Mod) corpFleets(ctx context.Context, corpID int64) []*Gang {
 	ids := map[int64]bool{}
 	var order []int64

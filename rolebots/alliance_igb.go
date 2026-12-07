@@ -7,7 +7,8 @@ package rolebots
 // Public information only (esp/corpportal.go): an identity header is a display hint, never authorization.
 // The writes are an executor officer's orders (sovereignty target, war request, defend call), each a
 // rolebot_alliance_requests row the alliance power consumes (alliancesov.go, alliancewar.go, gangalliance.go).
-// They take the portal key (portalkey.go) through preview-then-confirm GET forms outside any table.
+// They take the portal key (portalkey.go), or the Management token the page carries, through
+// preview-then-confirm GET forms outside any table; a confirmation is taken once (useNonce).
 
 import (
 	"context"
@@ -44,15 +45,19 @@ func (m *Mod) handleIGBCorpAlliance(w http.ResponseWriter, r *http.Request) {
 	officer := charID != 0 && !m.isSynthetic(charID) && m.isCorpOfficer(ctx, corpID, charID)
 	execOfficer := officer && seat.IsExecutor
 
+	token := ""
+	if execOfficer {
+		token = m.portalSessionToken(ctx, q, charID, corpID)
+	}
 	var top strings.Builder
 	if q.Get("form") != "" {
-		top.WriteString(m.allianceOrderSubmit(ctx, pg, charID, corpID, seat, execOfficer, q))
+		top.WriteString(m.allianceOrderSubmit(ctx, pg, charID, corpID, seat, execOfficer, q, &token))
 	}
-	esp.WriteCorpPortalPage(w, r, "alliance", top.String()+m.allianceBody(ctx, pg, corpID, seat, execOfficer, q))
+	esp.WriteCorpPortalPage(w, r, "alliance", top.String()+m.allianceBody(ctx, pg, corpID, seat, execOfficer, token))
 }
 
 // allianceBody is the page.
-func (m *Mod) allianceBody(ctx context.Context, pg igbPage, corpID int64, seat *allianceSeat, execOfficer bool, q url.Values) string {
+func (m *Mod) allianceBody(ctx context.Context, pg igbPage, corpID int64, seat *allianceSeat, execOfficer bool, token string) string {
 	var b strings.Builder
 	role := "a member"
 	if seat.IsExecutor {
@@ -129,7 +134,7 @@ func (m *Mod) allianceBody(ctx context.Context, pg igbPage, corpID int64, seat *
 	}
 	// Open requests.
 	qp := esp.Panel{Title: "Before the executor", Width: []string{"", "90"}, Empty: "Nothing awaits a decision."}
-	for _, kind := range []string{allianceReqWar, allianceReqDefend, allianceReqSov, allianceReqMuster} {
+	for _, kind := range []string{allianceReqWar, allianceReqDefend, allianceReqSov} {
 		reqs, _ := m.allianceRequestsPending(ctx, seat.AllianceID, kind)
 		for _, r := range reqs {
 			qp.Rows = append(qp.Rows, []string{esp.IGBText(allianceRequestLine(ctx, m, r)), pg.dim(fmtDuration(clock.Unix()-r.PostedAt) + " ago")})
@@ -139,7 +144,7 @@ func (m *Mod) allianceBody(ctx context.Context, pg igbPage, corpID int64, seat *
 
 	// The executor officer's desk.
 	if execOfficer {
-		m.writeAllianceDesk(ctx, &b, pg, seat)
+		m.writeAllianceDesk(&b, pg, seat, token)
 	}
 
 	// The book.
@@ -169,22 +174,29 @@ func allianceRequestLine(ctx context.Context, m *Mod, r allianceRequest) string 
 	return r.Kind
 }
 
-// writeAllianceDesk is the executor officer's three orders.
-func (m *Mod) writeAllianceDesk(ctx context.Context, b *strings.Builder, pg igbPage, seat *allianceSeat) {
+// writeAllianceDesk is the executor officer's three orders. token is the sign-in the forms carry on,
+// "" while the officer has not given the key yet.
+func (m *Mod) writeAllianceDesk(b *strings.Builder, pg igbPage, seat *allianceSeat, token string) {
 	esp.Section(b, pg.pal, "The executor's desk")
-	host := esp.IGBHost()
-	b.WriteString(pg.dim3("Each order is put before the member corporations' CEOs, who carry it out as their own charters allow. Every form asks for your portal key.") + "<br><br>")
-	b.WriteString(`<form action="` + host + alliancePortalPath + `" method="get"><input type="hidden" name="form" value="sov">` +
-		igbF3("Name a system to hold: ") + `<input type="text" name="system" size="14"> <input type="submit" value="Name it"></form><br>`)
-	b.WriteString(`<form action="` + host + alliancePortalPath + `" method="get"><input type="hidden" name="form" value="war">` +
-		igbF3("Ask for war on a corporation or alliance: ") + `<input type="text" name="target" size="24"> <input type="submit" value="Put it to the executor"></form><br>`)
-	b.WriteString(`<form action="` + host + alliancePortalPath + `" method="get"><input type="hidden" name="form" value="muster">` +
-		igbF3("Call the alliance to a system: ") + `<input type="text" name="system" size="14"> <input type="submit" value="Call them"></form><br>`)
-	_ = seat
+	sign := "The order's preview asks for your portal key once; you are then signed in for half an hour."
+	if token != "" {
+		sign = "You are signed in: orders need no key for half an hour."
+	}
+	b.WriteString(pg.dim3("Each order is put before the CEOs of "+esp.IGBText(seat.Name)+"'s member corporations, who carry it out as their own charters allow. "+sign) + "<br><br>")
+	open := func(form string) string {
+		s := `<form action="` + esp.IGBHost() + alliancePortalPath + `" method="get">` + mgHidden("form", form)
+		if token != "" {
+			s += mgHidden("s", token)
+		}
+		return s
+	}
+	b.WriteString(open("sov") + igbF3("Name a system to hold: ") + `<input type="text" name="system" size="14"> <input type="submit" value="Name it"></form><br>`)
+	b.WriteString(open("war") + igbF3("Ask for war on a corporation or alliance: ") + `<input type="text" name="target" size="24"> <input type="submit" value="Put it to the executor"></form><br>`)
+	b.WriteString(open("muster") + igbF3("Call the alliance to a system: ") + `<input type="text" name="system" size="14"> <input type="submit" value="Call them"></form><br>`)
 }
 
 // allianceOrderSubmit is the write: preview, then on confirm a request row.
-func (m *Mod) allianceOrderSubmit(ctx context.Context, pg igbPage, charID, corpID int64, seat *allianceSeat, execOfficer bool, q url.Values) string {
+func (m *Mod) allianceOrderSubmit(ctx context.Context, pg igbPage, charID, corpID int64, seat *allianceSeat, execOfficer bool, q url.Values, token *string) string {
 	if !execOfficer {
 		return pg.ordersBanner("Only the executor corporation's chair — its CEO and Directors — orders the alliance.", true)
 	}
@@ -196,7 +208,12 @@ func (m *Mod) allianceOrderSubmit(ctx context.Context, pg igbPage, charID, corpI
 		name := strings.TrimSpace(q.Get("system"))
 		sysID = m.systemIDByName(ctx, name)
 		if sysID == 0 {
-			return pg.ordersBanner("No such solar system: "+esp.IGBText(name)+".", true)
+			// A slip of the keys: take the plain best match, else offer the likely ones.
+			hits := m.findSystems(ctx, name, 6)
+			if !findClear(hits) {
+				return pg.ordersBanner("No such solar system: "+esp.IGBText(name)+".", true) + allianceDidYouMean(pg, form, *token, hits)
+			}
+			sysID = hits[0].ID
 		}
 		if form == "sov" {
 			kind, line = allianceReqSov, "name <b>"+esp.IGBText(systemNameOf(ctx, m, sysID))+"</b> a system the alliance holds; its corporations' towers go there"
@@ -218,40 +235,66 @@ func (m *Mod) allianceOrderSubmit(ctx context.Context, pg igbPage, charID, corpI
 		esp.Section(&b, pg.pal, "Preview")
 		b.WriteString(igbF3("You will "+line+".") + "<br>")
 		b.WriteString(`<form action="` + esp.IGBHost() + alliancePortalPath + `" method="get">`)
-		for k, v := range map[string]string{"form": form, "system": q.Get("system"), "target": q.Get("target"), "confirm": "1"} {
-			if v != "" {
-				b.WriteString(`<input type="hidden" name="` + k + `" value="` + attrEsc(v) + `">`)
+		for _, k := range []string{"form", "system", "target"} {
+			if v := map[string]string{"form": form, "system": q.Get("system"), "target": q.Get("target")}[k]; v != "" {
+				b.WriteString(mgHidden(k, v))
 			}
 		}
-		b.WriteString(mgText("Portal key:", "key", q.Get("key"), 22, "") + "<br>")
+		b.WriteString(mgHidden("confirm", "1") + mgHidden("n", newNonce()))
+		b.WriteString(portalKeyField(*token, ""))
 		b.WriteString(`<input type="submit" value="Give the order"></form><br>`)
 		return b.String()
 	}
-	if err := m.verifyPortalKey(ctx, charID, corpID, strings.TrimSpace(q.Get("key"))); err != nil {
+	tok, err := m.portalSignIn(ctx, q, charID, corpID)
+	if err != nil {
 		return pg.keyAskBanner()
+	}
+	*token = tok
+	if !useNonce(charID, q.Get("n")) {
+		return pg.ordersBanner("That order has already been given.", true)
 	}
 	now := clock.Unix()
 	note := "ordered on the Corporate Portal by " + m.charNameOr(ctx, charID)
 	payload := ""
-	if kind == allianceReqWar {
+	ttl := int64(allianceWarRequestTTLSec)
+	switch kind {
+	case allianceReqWar:
 		payload = fmt.Sprintf(`{"motive":"grievance","score":%.1f,"why":%q}`, 10.0, note)
+	case allianceReqMuster:
+		// A muster is answered by every member as a defend call without a timer (gangalliance.go,
+		// allianceDefendOrderFor): filed under that kind, with that call's flat TTL, so the wings
+		// form up at once rather than wait out a war request's fortnight.
+		kind, ttl, note = allianceReqDefend, allianceDefendTTLSec, "muster called — "+note
 	}
 	if _, err := m.db.ExecContext(ctx, `
 		INSERT INTO rolebot_alliance_requests
 		  (allianceID, fromCorpID, posterID, kind, targetID, systemID, payload, note, postedAt, expiresAt, status)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-		seat.AllianceID, corpID, charID, kind, targetID, sysID, payload, truncate(note, 255), now, now+allianceWarRequestTTLSec); err != nil {
+		seat.AllianceID, corpID, charID, kind, targetID, sysID, payload, truncate(note, 255), now, now+ttl); err != nil {
 		rlogf("rolebots: portal alliance order: %v", err)
 		return pg.ordersBanner("The order could not be filed. Try again shortly.", true)
 	}
 	m.allianceBook(ctx, seat.AllianceID, corpID, "order", targetID+sysID, 0, "%s — %s", allianceRequestLine(ctx, m, allianceRequest{Kind: kind, FromCorp: corpID, TargetID: targetID, SystemID: sysID, Note: note}), note)
-	if kind == allianceReqMuster {
-		// A muster is answered by every member on its next think, like a
-		// defend call; file it under the defend kind so the same duty takes it.
-		_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_alliance_requests SET kind = ? WHERE allianceID = ? AND kind = ? AND systemID = ? AND status = 'pending'`,
-			allianceReqDefend, seat.AllianceID, allianceReqMuster, sysID)
-	}
 	return pg.ordersBanner("Ordered. The CEOs read it on their next review.", false)
+}
+
+// allianceDidYouMean is the systems a refused name might have meant, each a link that previews the
+// same order for it. Pure.
+func allianceDidYouMean(pg igbPage, form, token string, hits []findHit) string {
+	if len(hits) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(igbF3("Did you mean:") + "<br>\n")
+	for _, h := range hits {
+		v := url.Values{"form": {form}, "system": {h.Name}}
+		if token != "" {
+			v.Set("s", token)
+		}
+		b.WriteString(igbF3(`<a href="`+attrEsc(esp.IGBHost()+alliancePortalPath+"?"+v.Encode())+`">`+esp.IGBText(h.Name)+`</a>`) +
+			" " + pg.dim(esp.IGBText(h.Group)) + "<br>\n")
+	}
+	return b.String() + "<br>\n"
 }
 
 // systemIDByName and ownerIDByName resolve typed names, case-folded.
