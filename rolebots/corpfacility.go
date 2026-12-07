@@ -56,9 +56,9 @@ func researchTagged(tags []string) bool {
 	return false
 }
 
-// facilityNeedsFor reads the needs off the tags. Pure.
-func facilityNeedsFor(tags []string) facilityNeeds {
-	if !hasIndustryDesk(tags) {
+// facilityNeedsFor reads the needs off the industry desk (corpHasIndustryDesk) and the tags. Pure.
+func facilityNeedsFor(tags []string, desk bool) facilityNeeds {
+	if !desk {
 		return facilityNeeds{}
 	}
 	return facilityNeeds{Mfg: true, Lab: true, LabUrgent: researchTagged(tags)}
@@ -213,7 +213,7 @@ func (m *Mod) facilitySites(ctx context.Context, corpID, hq int64, cands []estat
 // it rented or re-pinned this think and the rest of estate waits.
 func (m *Mod) ceoSecureFacilities(ctx context.Context, c *corpCEO, facts *CorpFacts, ch Charter,
 	cands []estateCandidate, hq int64) (bool, error) {
-	needs := facilityNeedsFor(facts.Policy.Tags)
+	needs := facilityNeedsFor(facts.Policy.Tags, m.corpHasIndustryDesk(ctx, c.CorpID, facts.Policy.Tags))
 	if !needs.Mfg {
 		return false, nil
 	}

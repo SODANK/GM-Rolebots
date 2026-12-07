@@ -179,7 +179,7 @@ const refineryBackhaulMinISK = 20 * haulMinWage
 // an industry desk, else of its ore office (corpDepositTarget), where the business pass lists
 // them for its wing and anyone else to buy.
 func (m *Mod) refineryMineralHome(ctx context.Context, corpID int64) int64 {
-	if facts, err := getAnyCorpFacts(ctx, m.db, corpID); err == nil && facts != nil && hasIndustryDesk(facts.Policy.Tags) {
+	if facts, err := getAnyCorpFacts(ctx, m.db, corpID); err == nil && facts != nil && m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags) {
 		if st, _ := m.corpFactoryOffice(ctx, corpID); st != 0 {
 			return st
 		}

@@ -140,7 +140,7 @@ func (m *Mod) ceoIndustryStaff(ctx context.Context, c *corpCEO, ch Charter, fact
 	if err != nil {
 		return err
 	}
-	desk := hasIndustryDesk(facts.Policy.Tags)
+	desk := m.corpHasIndustryDesk(ctx, c.CorpID, facts.Policy.Tags)
 	all, err := m.corpMembers(ctx, c.CorpID, c.CharID)
 	if err != nil {
 		return err

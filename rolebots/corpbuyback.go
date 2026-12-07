@@ -555,7 +555,7 @@ func (m *Mod) corpWantsMemberOre(ctx context.Context, corpID int64) bool {
 // 0 when none: the miner lists or refines as before.
 func (m *Mod) allianceWantsMemberOre(ctx context.Context, b *botRun) int64 {
 	facts, err := getAnyCorpFacts(ctx, m.db, b.CorpID)
-	if err != nil || facts.AllianceID == 0 || hasIndustryDesk(facts.Policy.Tags) {
+	if err != nil || facts.AllianceID == 0 || m.corpHasIndustryDesk(ctx, b.CorpID, facts.Policy.Tags) {
 		return 0
 	}
 	mates := m.allianceMemberCorps(ctx, b.CorpID)
@@ -796,18 +796,18 @@ func (m *Mod) corpFlipsOre(ctx context.Context, corpID int64) bool {
 	if err != nil {
 		return false
 	}
-	return flipsOre(facts.Policy.Tags)
+	return flipsOre(facts.Policy.Tags, m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags))
 }
 
-// flipsOre is the tag rule behind corpFlipsOre. Pure, for the test.
-func flipsOre(tags []string) bool {
+// flipsOre is the rule behind corpFlipsOre: mining-tagged with no industry desk. Pure, for the test.
+func flipsOre(tags []string, desk bool) bool {
 	mine := false
 	for _, t := range tags {
 		if t == "mining" {
 			mine = true
 		}
 	}
-	return mine && !hasIndustryDesk(tags)
+	return mine && !desk
 }
 
 // ceoMiningBuyback is a mining outfit's buyback: it bids at its headquarters

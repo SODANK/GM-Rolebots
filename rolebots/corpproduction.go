@@ -274,7 +274,7 @@ func (m *Mod) prodOpen(ctx context.Context, c *corpCEO, ch Charter) (*prodWindow
 		return nil, err
 	}
 	// A human chair's desk is its appointment, not its tags.
-	if !human && !hasIndustryDesk(facts.Policy.Tags) {
+	if !human && !m.corpHasIndustryDesk(ctx, c.CorpID, facts.Policy.Tags) {
 		for _, w := range open {
 			if w.Source == fleetOrderHuman {
 				continue // the chair's own order stands whatever the CEO's desks are

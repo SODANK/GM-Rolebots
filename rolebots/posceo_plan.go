@@ -1028,7 +1028,7 @@ func (m *Mod) purposeSignals(ctx context.Context, c *corpCEO, facts *CorpFacts, 
 	// industry desk's share, or its wing's, oredesk.go) locally at the array's yield, when that
 	// beats its refiner at a station. A house that sells all its rock raw has nothing to refine.
 	if amenity && have[purposeRefinery] == 0 {
-		keeps := corpKeepsOre(tags, armCount(c.CorpID, armIndustry))
+		keeps := corpKeepsOre(tags, m.corpHasIndustryDesk(ctx, c.CorpID, tags), armCount(c.CorpID, armIndustry))
 		wins := keeps && m.refineryBeatsStation(ctx, c.CorpID, m.refineryArrayYield(ctx))
 		if need := refineryWanted(containsStr(tags, "mining"), armCount(c.CorpID, armMining), keeps, wins); need > 0 {
 			out = append(out, purposeSignal{Purpose: purposeRefinery, Need: need,

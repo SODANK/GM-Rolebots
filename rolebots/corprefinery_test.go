@@ -46,14 +46,14 @@ func TestWingKeepShare(t *testing.T) {
 		{[]string{"combat"}, 2, 0},                 // not a mining house
 	}
 	for _, c := range cases {
-		if got := wingKeepShare(c.tags, c.arm); got != c.want {
+		if got := wingKeepShare(c.tags, hasIndustryDesk(c.tags), c.arm); got != c.want {
 			t.Errorf("wingKeepShare(%v, %d) = %v, want %v", c.tags, c.arm, got, c.want)
 		}
 	}
-	if corpKeepsOre([]string{"mining"}, 0) {
+	if corpKeepsOre([]string{"mining"}, false, 0) {
 		t.Error("a career mining house keeps no ore")
 	}
-	if !corpKeepsOre([]string{"mining"}, 1) || !corpKeepsOre([]string{"industry"}, 0) {
+	if !corpKeepsOre([]string{"mining"}, false, 1) || !corpKeepsOre([]string{"industry"}, true, 0) {
 		t.Error("a wing house and an industry house keep ore")
 	}
 }

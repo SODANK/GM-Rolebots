@@ -186,7 +186,7 @@ func (m *Mod) miningBody(ctx context.Context, r *http.Request, corpID, viewer in
 		desk.Rows = append(desk.Rows, []string{pg.dim3("Delivered to"), pg.soft("no ore office yet")})
 	}
 	if facts, err := getAnyCorpFacts(ctx, m.db, corpID); err == nil && facts != nil {
-		bounds := oreBoundsFor(facts.Policy.Tags)
+		bounds := deskOreBounds(facts.Policy.Tags, m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags))
 		use := "keeps its ore and refines it at the factory to build"
 		if bounds.Max < 0.5 {
 			use = "sells most of its ore where it lies"

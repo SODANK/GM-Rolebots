@@ -60,7 +60,7 @@ type corpMineralLister struct {
 func (m *Mod) newCorpMineralLister(ctx context.Context, corpID int64) *corpMineralLister {
 	l := &corpMineralLister{m: m, corpID: corpID, bills: map[int64]map[int64]int64{}}
 	if facts, err := getAnyCorpFacts(ctx, m.db, corpID); err == nil && facts != nil {
-		l.desk = hasIndustryDesk(facts.Policy.Tags)
+		l.desk = m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags)
 	}
 	return l
 }

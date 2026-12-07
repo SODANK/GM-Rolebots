@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"time"
 
 	evedb "gurimoon/db"
 )
@@ -40,9 +42,9 @@ const (
 
 // wingKeepShare is the share a deskless mining house keeps for its industry
 // wing: oreWingShare while its Industry arm has anybody in it, else 0. A corp
-// with an industry desk is the desk's to judge (0 here). Pure.
-func wingKeepShare(tags []string, industryArm int) float64 {
-	if hasIndustryDesk(tags) || industryArm < 1 || !containsStr(tags, "mining") {
+// with an industry desk (desk, corpHasIndustryDesk) is the desk's to judge (0 here). Pure.
+func wingKeepShare(tags []string, desk bool, industryArm int) float64 {
+	if desk || industryArm < 1 || !containsStr(tags, "mining") {
 		return 0
 	}
 	return oreWingShare
@@ -50,8 +52,8 @@ func wingKeepShare(tags []string, industryArm int) float64 {
 
 // corpKeepsOre reports whether a corporation keeps any of its ore at all: an
 // industry desk, or a mining house's wing. Pure.
-func corpKeepsOre(tags []string, industryArm int) bool {
-	return oreBoundsFor(tags).Max > 0 || wingKeepShare(tags, industryArm) > 0
+func corpKeepsOre(tags []string, desk bool, industryArm int) bool {
+	return desk || wingKeepShare(tags, desk, industryArm) > 0
 }
 
 // oreBounds is the band the tags allow the build share to move in.
@@ -75,10 +77,38 @@ func oreBoundsFor(tags []string) oreBounds {
 	return oreBounds{0, 0}
 }
 
-// hasIndustryDesk reports whether a corporation's tags give it an industry
-// desk at all: a Director, a library, a work board, a factory. The one gate
-// every desk path reads (estate, roles, production, donations, the panel).
+// hasIndustryDesk reports whether a corporation's tags alone give it an industry desk. The
+// gate the desks read is corpHasIndustryDesk, which also counts an Industry department.
 func hasIndustryDesk(tags []string) bool { return oreBoundsFor(tags).Max > 0 }
+
+// corpHasIndustryDesk reports whether a corporation has an industry desk at all: a Director,
+// a library, a work board, a factory. The one gate every desk path reads (estate, roles,
+// production, donations, the panel). An industry tag gives one; so does an Industry
+// department formed by the department ladder (corpfocus.go), so a Security, Trade, Research
+// or Mining house builds its own doctrine parts once it has one. The department is read off
+// the roles pass's memo, or, before that pass has run since a restart, off who sits in the arm.
+func (m *Mod) corpHasIndustryDesk(ctx context.Context, corpID int64, tags []string) bool {
+	if hasIndustryDesk(tags) {
+		return true
+	}
+	if memo, ok := armMemoOf(corpID); ok {
+		return slices.Contains(memo.Justified, armIndustry)
+	}
+	corps, _ := snapshotFor(snapKey("industry-dept-corps"), 2*time.Minute, func() (map[int64]bool, error) {
+		return m.corpIDsWhere(ctx, `SELECT DISTINCT corporationID FROM rolebot_corp_arm_members WHERE arm = ?`,
+			string(armIndustry))
+	})
+	return corps[corpID]
+}
+
+// deskOreBounds is the ore band of a corporation whose desk is known: its tags' band, or for a
+// desk that only its Industry department gives, the whole range, judged by the desk. Pure.
+func deskOreBounds(tags []string, desk bool) oreBounds {
+	if b := oreBoundsFor(tags); b.Max > 0 || !desk {
+		return b
+	}
+	return oreBounds{0, 1}
+}
 
 // factorySecFloor is the security floor for an industry desk's factory: the
 // CEO's own, never above the headquarters' system, so a corporation already
@@ -328,7 +358,8 @@ func (m *Mod) ceoOreDesk(ctx context.Context, c *corpCEO, ch Charter) error {
 	if err != nil {
 		return err
 	}
-	bounds := oreBoundsFor(facts.Policy.Tags)
+	desk := m.corpHasIndustryDesk(ctx, c.CorpID, facts.Policy.Tags)
+	bounds := deskOreBounds(facts.Policy.Tags, desk)
 
 	orders, err := m.openBuildOrderValues(ctx, c.CorpID)
 	if err != nil {
@@ -352,7 +383,7 @@ func (m *Mod) ceoOreDesk(ctx context.Context, c *corpCEO, ch Charter) error {
 		f = oreDeskStep(p.OreShare, target, now-p.OreAt, ch.OreHalfLifeSec)
 	}
 	f = math.Max(bounds.Min, math.Min(bounds.Max, f))
-	wing := wingKeepShare(facts.Policy.Tags, armCount(c.CorpID, armIndustry))
+	wing := wingKeepShare(facts.Policy.Tags, desk, armCount(c.CorpID, armIndustry))
 	if wing > 0 {
 		f, target = wing, wing
 	}

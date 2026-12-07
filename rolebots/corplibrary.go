@@ -281,7 +281,7 @@ func (m *Mod) donatePrintToCorp(ctx context.Context, b *botRun) {
 	}
 	// Only a corporation with an industry desk builds from a library; a
 	// print given to any other would sit on a shelf nothing reads.
-	if facts, err := getAnyCorpFacts(ctx, m.db, b.CorpID); err != nil || !hasIndustryDesk(facts.Policy.Tags) {
+	if facts, err := getAnyCorpFacts(ctx, m.db, b.CorpID); err != nil || !m.corpHasIndustryDesk(ctx, b.CorpID, facts.Policy.Tags) {
 		return
 	}
 	stationID, officeID := m.corpFactoryOffice(ctx, b.CorpID)

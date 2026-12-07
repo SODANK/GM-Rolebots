@@ -39,10 +39,10 @@ type ceoDeptRow struct {
 	Days, Perf  string
 }
 
-// ceoIndustryView reads the card, or nil when the corporation's tags give it
-// no industry desk.
+// ceoIndustryView reads the card, or nil when the corporation has no industry
+// desk (corpHasIndustryDesk).
 func (m *Mod) ceoIndustryView(ctx context.Context, corpID int64, facts *CorpFacts) *ceoIndustryView {
-	if facts == nil || !hasIndustryDesk(facts.Policy.Tags) {
+	if facts == nil || !m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags) {
 		return nil
 	}
 	p, err := m.loadCorpPolicy(ctx, corpID)

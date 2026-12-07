@@ -213,7 +213,7 @@ func (m *Mod) allianceMatchSupply(ctx context.Context, c *corpCEO, ch Charter, s
 			continue
 		}
 		home[f.CorpID] = facts.SystemID
-		if !hasIndustryDesk(facts.Policy.Tags) {
+		if !m.corpHasIndustryDesk(ctx, f.CorpID, facts.Policy.Tags) {
 			continue
 		}
 		station, office := m.corpFactoryOffice(ctx, f.CorpID)

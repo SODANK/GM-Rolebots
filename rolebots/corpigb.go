@@ -39,7 +39,7 @@ func (m *Mod) handleIGBCorpIndustry(w http.ResponseWriter, r *http.Request) {
 	}
 	if c != nil {
 		facts, err := getAnyCorpFacts(ctx, m.db, corpID)
-		if err != nil || !hasIndustryDesk(facts.Policy.Tags) {
+		if err != nil || !m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags) {
 			if work, _ := m.openWorkFor(ctx, corpID); len(work) == 0 {
 				esp.WriteCorpPortalPage(w, r, "industry", "<font size=3>Your corporation does not build &mdash; "+
 					"it posts no build orders.</font>")
@@ -262,7 +262,7 @@ func (m *Mod) onOfficeDeposit(corpID, charID, itemID, typeID, flag int64) {
 // into its corporation's hangar, and records it in the library as a donation.
 func (m *Mod) creditPrintDeposit(ctx context.Context, corpID, charID, itemID, typeID int64) {
 	facts, err := getAnyCorpFacts(ctx, m.db, corpID)
-	if err != nil || !hasIndustryDesk(facts.Policy.Tags) {
+	if err != nil || !m.corpHasIndustryDesk(ctx, corpID, facts.Policy.Tags) {
 		return
 	}
 	var isBP, isCopy int

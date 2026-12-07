@@ -85,7 +85,7 @@ func rankBranchSites(sites []branchSite, floor float64) []branchSite {
 // facilitiesSatisfied reports whether an industry desk's factory needs are met, the gate a
 // branch waits behind.
 func (m *Mod) facilitiesSatisfied(ctx context.Context, corpID int64, tags []string) bool {
-	needs := facilityNeedsFor(tags)
+	needs := facilityNeedsFor(tags, m.corpHasIndustryDesk(ctx, corpID, tags))
 	if !needs.Mfg {
 		return true
 	}

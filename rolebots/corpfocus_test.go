@@ -194,3 +194,27 @@ func TestDoctrineKitBuiltFirst(t *testing.T) {
 		t.Fatalf("a cheaper build should win on price")
 	}
 }
+
+// An Industry department gives a corporation an industry desk whatever its tags: a factory to
+// find, ore the desk may keep, no ore flipping.
+func TestIndustryDepartmentGivesDesk(t *testing.T) {
+	sec := []string{"security"}
+	if facilityNeedsFor(sec, false).Mfg || !facilityNeedsFor(sec, true).Mfg {
+		t.Fatalf("a factory follows the desk, not the tag")
+	}
+	if b := deskOreBounds(sec, false); b.Max != 0 {
+		t.Fatalf("no desk keeps no ore: %+v", b)
+	}
+	if b := deskOreBounds([]string{"mining"}, true); b.Min != 0 || b.Max != 1 {
+		t.Fatalf("a department's desk judges the whole band: %+v", b)
+	}
+	if b := deskOreBounds([]string{"industry"}, true); b != oreBoundsFor([]string{"industry"}) {
+		t.Fatalf("a tagged desk keeps its tags' band: %+v", b)
+	}
+	if !flipsOre([]string{"mining"}, false) || flipsOre([]string{"mining"}, true) {
+		t.Fatalf("a mining house with an Industry department builds its ore instead of flipping it")
+	}
+	if wingKeepShare([]string{"mining"}, true, 3) != 0 {
+		t.Fatalf("a desk judges the ore, not the wing share")
+	}
+}
