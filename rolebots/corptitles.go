@@ -215,8 +215,10 @@ func (m *Mod) corpTitlePlan(ctx context.Context, corpID int64, facts *CorpFacts,
 
 	// A bot CEO leads its human members too (corpmembers.go), so they are titled like
 	// anyone else; in an opted-in corporation only the roster is.
+	// A human chair titles its capsuleers too, the chair having asked for titles.
+	_, chaired := humanChaired(corpID)
 	humans := 0
-	if leadsHumans(corpID) {
+	if leadsHumans(corpID) || chaired {
 		humans = 1
 	}
 	rows, err := m.db.QueryContext(ctx, `
@@ -254,8 +256,15 @@ func (m *Mod) corpTitlePlan(ctx context.Context, corpID int64, facts *CorpFacts,
 	// A member with no position wears its merit rank (corpmerit.go), in a
 	// corporation a bot CEO runs, with the ladder on.
 	var ranks map[int64]int
-	if leadsHumans(corpID) {
+	if leadsHumans(corpID) || chaired {
 		ranks = m.meritRanksOf(ctx, corpID)
+	}
+	// A human chair's heads are its appointments (corpheads.go).
+	chairHeads := map[int64]corpArm{}
+	if chaired {
+		for a, h := range m.corpHeads(ctx, corpID) {
+			chairHeads[h.CharID] = a
+		}
 	}
 
 	for i := range out {
@@ -272,7 +281,11 @@ func (m *Mod) corpTitlePlan(ctx context.Context, corpID int64, facts *CorpFacts,
 		// A department head wears its department; the slot it holds is
 		// still the plain Director.
 		if mt.Key == titleKindDirector {
-			if k := headKeyOfPortfolio(staffRows[mt.CharID].Portfolio); k != "" {
+			if a, ok := chairHeads[mt.CharID]; ok {
+				if k := chairHeadKey(a, slotName); k != "" {
+					mt.Key = k
+				}
+			} else if k := headKeyOfPortfolio(staffRows[mt.CharID].Portfolio); k != "" {
 				mt.Key = k
 			} else if humans == 1 && slotName[titleKindFactory] && holders[titleKindFactory][mt.CharID] {
 				mt.Key = titleKindFactory
@@ -291,7 +304,7 @@ func (m *Mod) corpTitlePlan(ctx context.Context, corpID int64, facts *CorpFacts,
 				// Every arm member wears a rung, the bottom one with the
 				// merit ladder off: "every bot is flagged".
 				if _, has := titleLadderPools[rankLadderKey(s.Arm)]; has {
-					mt.Key = rankTitleKey(s.Arm, ranks[mt.CharID])
+					mt.Key = rankTitleKey(s.Arm, chairRung(ranks[mt.CharID], s.Tier, chaired))
 				}
 			} else if ranks != nil {
 				if r, ok := ranks[mt.CharID]; ok {
@@ -541,6 +554,17 @@ func (m *Mod) titleHolders(ctx context.Context, corpID int64, facts *CorpFacts) 
 		}
 	}
 
+	// A human chair's Industry and Finance heads hold the Factory and Treasurer slots.
+	if _, chaired := humanChaired(corpID); chaired && !leadsHumans(corpID) {
+		heads := m.corpHeads(ctx, corpID)
+		if h, ok := heads[armIndustry]; ok && h.CharID != facts.CEOID {
+			add(titleKindFactory, h.CharID)
+		}
+		if h, ok := heads[armFinance]; ok && h.CharID != facts.CEOID {
+			add(titleKindTreasurer, h.CharID)
+		}
+		return out, nil
+	}
 	// A corporation a bot CEO runs has a real Industry Director (corpdirector.go); an
 	// opted-in one gets the derived overseer, a title and nothing more.
 	if leadsHumans(corpID) {
@@ -620,4 +644,58 @@ func setManageTitles(ctx context.Context, db *sql.DB, corpID int64, on bool) err
 		}
 	}
 	return nil
+}
+
+// afterChairOrders is what a page does once orders it gave were carried out: a placement or an
+// appointment changes who holds which position, so the titles follow at once rather than at the
+// next pass.
+func (m *Mod) afterChairOrders(ctx context.Context, corpID int64, cmds []corpCommand) {
+	for _, c := range cmds {
+		switch c.Kind {
+		case cmdKindHead, cmdKindArm, cmdKindPosting, cmdKindSeat:
+			m.syncCorpTitles(ctx, corpID)
+			return
+		}
+	}
+}
+
+// chairHeadKey is the title key of a human chair's appointed head of a department: the head keys,
+// with Industry's head the Factory slot (when the module holds it) and Finance's the Treasurer's.
+// Pure.
+func chairHeadKey(a corpArm, slotName map[string]bool) string {
+	switch a {
+	case armSecurity:
+		return tkHeadSecurity
+	case armMining:
+		return tkHeadMining
+	case armSales:
+		return tkHeadSales
+	case armHR:
+		return tkHeadHR
+	case armInfrastructure:
+		return tkHeadInfra
+	case armResearch:
+		return tkHeadResearch
+	case armIndustry:
+		if slotName[titleKindFactory] {
+			return titleKindFactory
+		}
+	case armFinance:
+		if slotName[titleKindTreasurer] {
+			return titleKindTreasurer
+		}
+	}
+	return ""
+}
+
+// chairOfficerRung is the lowest rung an officer of a department wears under a human chair.
+const chairOfficerRung = 3
+
+// chairRung is the rung a department member wears: its merit rank, and under a human chair an
+// officer at least chairOfficerRung. Pure.
+func chairRung(merit, tier int, chaired bool) int {
+	if chaired && tier >= armTierJunior && merit < chairOfficerRung {
+		return chairOfficerRung
+	}
+	return merit
 }

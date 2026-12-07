@@ -116,3 +116,39 @@ func TestFleetOrderPlace(t *testing.T) {
 		t.Error("a new area is not a new order, or the same one is")
 	}
 }
+
+// A review that fell due during downtime is spread across the catch-up window after boot; one
+// due since boot, or never scheduled, keeps its time.
+func TestCorpReviewCatchupDue(t *testing.T) {
+	const boot = 1_000_000
+	if got := corpReviewCatchupDue(7, boot+50, boot); got != boot+50 {
+		t.Fatalf("due after boot moved: %d", got)
+	}
+	if got := corpReviewCatchupDue(7, 0, boot); got != 0 {
+		t.Fatalf("unscheduled moved: %d", got)
+	}
+	seen := map[int64]bool{}
+	for id := int64(955000000); id < 955000200; id++ {
+		got := corpReviewCatchupDue(id, boot-86400, boot)
+		if got < boot || got >= boot+corpReviewCatchupSec {
+			t.Fatalf("char %d backlog slot %d outside window", id, got)
+		}
+		seen[got] = true
+	}
+	if len(seen) < 150 {
+		t.Fatalf("backlog not spread: %d distinct slots of 200", len(seen))
+	}
+}
+
+// The queue gate shuts on live counts: what applyToPlayerCorp re-checks before writing.
+func TestPlayerCorpQueueGate(t *testing.T) {
+	p := pilotIdentity{}
+	c := CorpFacts{Name: "Isotope", MemberLimit: 40, Members: 36, Pending: 16}
+	if v := playerCorpRefusal(p, c); v == nil || v.Rule != "queue" {
+		t.Fatalf("36+16 against 40+4 should shut the queue, got %+v", v)
+	}
+	c.Pending = 7
+	if v := playerCorpRefusal(p, c); v != nil {
+		t.Fatalf("36+7 against 40+4 should be open, got %+v", v)
+	}
+}

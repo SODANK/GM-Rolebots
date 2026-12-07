@@ -86,7 +86,7 @@ func writeFleetForm(p *mgPage, b *strings.Builder, a corpArm) {
 	if a == armMining {
 		b.WriteString(mgText("Ores, best first (optional):", "ore", p.cur("fleet", "ore", ""), 36, "separate with commas") + `<br>`)
 	}
-	b.WriteString(p.repeatField("fleet") + p.submit("Preview fleet order"))
+	b.WriteString(p.repeatField("fleet") + p.submit("Raise fleet"))
 }
 
 // parseOres reads a comma-separated ore list.
@@ -187,7 +187,7 @@ func writeStandingForm(p *mgPage, b *strings.Builder, a corpArm) {
 	for _, h := range standingOrderHours {
 		b.WriteString(selOpt(strconv.Itoa(h), durationWords(h*60), p.cur("standing", "hours", "24") == strconv.Itoa(h)))
 	}
-	b.WriteString(`</select> ` + p.repeatField("standing") + p.submit("Preview standing order"))
+	b.WriteString(`</select> ` + p.repeatField("standing") + p.submit("Give standing order"))
 }
 
 func parseStandingForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -236,7 +236,7 @@ func writeDirectiveForm(p *mgPage, b *strings.Builder, _ corpArm) {
 	for _, x := range []string{"gentle", "firm", "hard"} {
 		b.WriteString(selOpt(x, x, p.cur("directive", "push", "firm") == x))
 	}
-	b.WriteString(`</select>` + holdField(p.cur("directive", "days", ""), "7") + p.renewField("directive") + `<br>` + p.submit("Preview directive"))
+	b.WriteString(`</select>` + holdField(p.cur("directive", "days", ""), "7") + p.renewField("directive") + `<br>` + p.submit("Set directive"))
 }
 
 // directiveActivities is what the chair may weigh: the catalogue's own

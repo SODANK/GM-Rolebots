@@ -155,6 +155,10 @@ func (m *Mod) popProtected(b *botRun) bool {
 	if armsHeld(b.CharID) {
 		return true
 	}
+	// Nor one held for its corporation's human CEO (humanceomuster.go).
+	if ceoMusterHeld(b.CharID) {
+		return true
+	}
 	// Nor a pilot inside its crimewatch PvP window (crimewatch.go): a player
 	// cannot log out of a fight either.
 	if botInPvP(b.CharID) {
@@ -253,6 +257,10 @@ func (m *Mod) applyPopCap(ctx context.Context, bots []*botRun) []*botRun {
 	}
 	popMu.Unlock()
 
+	// The human CEO muster (humanceomuster.go) picks who its CEO's corporation keeps on, so the
+	// hours and the cap below both see this pass's holds.
+	m.ceoMusterPass(ctx, bots, now)
+
 	// Hours first (timezone.go): a pilot outside them is logged off whatever
 	// the cap says, and the cap divides its seats among the rest.
 	bots = m.applyTimezones(ctx, bots, now, false)
@@ -271,9 +279,9 @@ func (m *Mod) applyPopCap(ctx context.Context, bots []*botRun) []*botRun {
 	var online, benched []*botRun
 	popMu.Lock()
 	for _, b := range bots {
-		if _, off := popOffline[b.CharID]; off && (clashErrandActive(b.CharID) || armsHeld(b.CharID)) {
-			// A booked fighter (clash_travel.go) or a pilot answering a call to arms (armsping.go)
-			// takes a seat ahead of any idle bot.
+		if _, off := popOffline[b.CharID]; off && (clashErrandActive(b.CharID) || armsHeld(b.CharID) || ceoMusterHeld(b.CharID)) {
+			// A booked fighter (clash_travel.go), a pilot answering a call to arms (armsping.go) or one
+			// mustered for its human CEO (humanceomuster.go) takes a seat ahead of any idle bot.
 			delete(popOffline, b.CharID)
 			popOnlineAt[b.CharID] = now
 			rosterWakeClear(b.CharID) // answers this pass (rosterwake.go)

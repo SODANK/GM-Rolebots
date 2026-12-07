@@ -2,6 +2,7 @@ package rolebots
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	evedb "gurimoon/db"
@@ -186,6 +187,10 @@ func (m *Mod) considerLeaving(ctx context.Context, b *botRun, rev *corpReviewRow
 	switch how {
 	case "apply":
 		if err := m.applyToPlayerCorp(ctx, b, offer, pilot); err != nil {
+			if errors.Is(err, errCorpDoorShut) {
+				rev.NextReviewAt = now + leaveDeferSec
+				return false, nil
+			}
 			return false, err
 		}
 		rev.NextReviewAt = now + 2*leaveDeferSec

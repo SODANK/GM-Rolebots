@@ -68,7 +68,7 @@ func writeDispatchForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.lineHTML("Contract", sel.String(),
 		"Contracts made out to the corporation ([ours]) come first. The pilot pays the collateral and keeps the reward."))
 	b.WriteString(p.lineHTML("Pilot", pilots, "A tower leg it could take still goes first."))
-	b.WriteString(p.submit("Preview dispatch"))
+	b.WriteString(p.submit("Dispatch"))
 }
 
 func parseDispatchForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -141,7 +141,7 @@ func writeHaulAssignForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.open("haulassign") + "<br>")
 	b.WriteString(p.lineHTML("Leg", sel.String(), "A leg nobody has loaded yet."))
 	b.WriteString(p.lineHTML("Pilot", pilots, "It flies the leg at its next errand, before any courier contract."))
-	b.WriteString(p.submit("Preview hand-over"))
+	b.WriteString(p.submit("Hand over"))
 }
 
 func parseHaulAssignForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {

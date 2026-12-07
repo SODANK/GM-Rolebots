@@ -585,12 +585,19 @@ func (m *Mod) divBaseNeeds(ctx context.Context, corpID int64) (divNeeds, error) 
 }
 
 // corpArmsNow is a corporation's justified departments: the last roles pass's (armMemo), else
-// worked out now the way the pass would.
+// worked out now the way the pass would; under a human chair, with the departments it staffed.
 func (m *Mod) corpArmsNow(ctx context.Context, corpID int64, facts *CorpFacts) []corpArm {
+	var arms []corpArm
 	if memo, ok := armMemoOf(corpID); ok {
-		return memo.Justified
+		arms = memo.Justified
+	} else {
+		arms = justifiedArms(m.gatherArmSignals(ctx, &corpCEO{CorpID: corpID}, facts))
 	}
-	return justifiedArms(m.gatherArmSignals(ctx, &corpCEO{CorpID: corpID}, facts))
+	// A human chair's departments are the ones it staffed by hand as well (corphangarsetup.go).
+	if _, ok := humanChaired(corpID); ok {
+		arms = unionArms(arms, m.chairArms(ctx, corpID))
+	}
+	return arms
 }
 
 // corpDeskNeeds is the desk divisions a corporation's departments claim (deskNeedsForArms).

@@ -116,9 +116,7 @@ func (p *mgPage) writeHeads(b *strings.Builder) {
 	b.WriteString("<br>\n")
 
 	if p.q.Get("o") == "head" || p.q.Get("form") == "head" {
-		if !p.previewing {
-			p.writeAppoint(b, corpArm(p.cur("head", "arm", string(armOrder[0]))), heads, directors, pendingChar)
-		}
+		p.writeAppoint(b, corpArm(p.cur("head", "arm", string(armOrder[0]))), heads, directors, pendingChar)
 	}
 	var bands [][]esp.Panel
 	var band []esp.Panel
@@ -227,7 +225,7 @@ func (p *mgPage) writeAppoint(b *strings.Builder, a corpArm, heads map[corpArm]c
 		b.WriteString(`<font size=3>A bot head ` + esp.IGBText(label) + `: </font><select name="extra">` +
 			selOpt("", "no", p.cur("head", "extra", "") == "") + selOpt("1", "yes", p.cur("head", "extra", "") == "1") + `</select><br>`)
 	}
-	b.WriteString(p.submit("Preview appointment"))
+	b.WriteString(p.submit("Appoint"))
 }
 
 func parseHeadForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -406,49 +404,10 @@ func (p *mgPage) writePeople(b *strings.Builder, a corpArm) {
 	from := page * mgPeoplePerPage
 	to := min(from+mgPeoplePerPage, len(shown))
 
-	if who := p.picked(people); who != nil && !p.previewing {
+	if who := p.picked(people); who != nil {
 		p.writeAssignForm(b, a, *who)
 	}
-
-	t := esp.Panel{Title: fmt.Sprintf("%d character(s)", len(shown)), Align: []string{"", "", "", "", ""},
-		Width: []string{"36", "", "170", "", "70"}, Empty: "Nobody."}
-	for _, r := range shown[from:to] {
-		kind := "bot"
-		if r.Human() {
-			kind = "capsuleer"
-		}
-		who := igbF3(esp.PilotLink(r.CharID, esp.IGBText(r.Name))) + "<br>" + p.pg.dim(kind)
-		if r.Title != "" {
-			who += " " + p.pg.dim(esp.IGBText(r.Title))
-		}
-		arm := armName(r.Arm)
-		switch r.Tier {
-		case armTierHead:
-			if r.Arm != "" {
-				arm += " " + p.pg.dim("head")
-			}
-		case armTierJunior:
-			arm += " " + p.pg.dim("officer")
-		}
-		work := p.pg.dim("no base")
-		if r.BaseID != 0 {
-			work = p.pg.soft(esp.IGBText(p.m.stationLabel(p.ctx, r.BaseID)))
-		}
-		if r.Seat != "" {
-			work += "<br>" + p.pg.dim("commands "+strings.ToLower(activityLabel(r.Seat))+" fleets")
-		}
-		act := ""
-		if why := p.assignRefusal(r, r.Arm); why == "" {
-			act = igbF3(p.link(p.div, "assign", "o", "people", "pre", "people", "pre_member", strconv.FormatInt(r.CharID, 10)))
-		}
-		t.Rows = append(t.Rows, []string{deptFace(r.portalMember, r.Title), who, arm, work, act})
-		shade := ""
-		if r.CharID == p.charID {
-			shade = igbShadeMine
-		}
-		t.Shades = append(t.Shades, shade)
-	}
-	esp.PanelGrid(b, p.pg.pal, [][]esp.Panel{{t}})
+	p.writeRosterGrid(b, a, shown[from:to], filter, page)
 	if pages > 1 {
 		var links []string
 		for i := 0; i < pages; i++ {
@@ -460,6 +419,130 @@ func (p *mgPage) writePeople(b *strings.Builder, a corpArm) {
 		}
 		b.WriteString(igbF3("Page "+strings.Join(links, " ")) + "<br>\n")
 	}
+}
+
+// rosterArms is the divisions a page may place a character into, in the order the picker lists them.
+func (p *mgPage) rosterArms(a corpArm) []corpArm {
+	var out []corpArm
+	for _, x := range armOrder {
+		if (a == "" || x == a) && p.scope.Commands(x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// fitLine words what a character is suited for: the department its skills lean to, in that
+// department's colour, and how far.
+func fitLine(f skillFit) string {
+	if f.Best == "" || f.SP == 0 {
+		return "<font size=2 color=" + igbSoftText + ">no telling yet</font>"
+	}
+	return armName(f.Best) + "<br><font size=2 color=" + igbSoftText + ">" +
+		strconv.Itoa(int(f.Share*100+0.5)) + "% of " + esp.IGBText(spShort(f.SP)) + " SP</font>"
+}
+
+// writeRosterGrid is the characters as one form: a division and a base picker on every row a page
+// may change, what each is suited for, and one button that saves the lot. A table inside a form,
+// never a form inside a cell.
+func (p *mgPage) writeRosterGrid(b *strings.Builder, a corpArm, rows []peopleRow, filter string, page int) {
+	fits := p.m.skillFitOf(p.ctx, p.corpID)
+	offices, _ := p.m.loadPostOffices(p.ctx, p.corpID)
+	sort.Slice(offices, func(i, j int) bool { return offices[i].StationID < offices[j].StationID })
+	arms := p.rosterArms(a)
+	suggest := p.q.Get("suggest") == "1"
+	if len(rows) > 0 {
+		b.WriteString(igbF3(p.link(p.div, "Fill the unassigned with what they are suited for", "suggest", "1", "f", filter, "page", strconv.Itoa(page))) +
+			" " + p.pg.soft("(nothing changes until you save)") + "<br><br>\n")
+	}
+	b.WriteString(p.open("roster") + mgHidden("f", filter) + mgHidden("page", strconv.Itoa(page)))
+	var ids []string
+	t := esp.Panel{Title: fmt.Sprintf("%d character(s)", len(rows)), Align: []string{"", "", "", "", "", ""},
+		Width: []string{"36", "", "110", "130", "", "50"}, Empty: "Nobody."}
+	for _, r := range rows {
+		id := strconv.FormatInt(r.CharID, 10)
+		kind := "bot"
+		if r.Human() {
+			kind = "capsuleer"
+		}
+		who := igbF3(esp.PilotLink(r.CharID, esp.IGBText(r.Name))) + "<br>" + p.pg.dim(kind)
+		if r.Title != "" {
+			who += " " + p.pg.dim(esp.IGBText(r.Title))
+		}
+		fit := fits[r.CharID]
+		div := armName(r.Arm)
+		base := p.pg.dim("no base")
+		if r.BaseID != 0 {
+			base = p.pg.soft(esp.IGBText(p.m.stationLabel(p.ctx, r.BaseID)))
+		}
+		if why := p.assignRefusal(r, r.Arm); why != "" {
+			switch r.Tier {
+			case armTierHead:
+				div += " " + p.pg.dim("head") + "<br>" + p.pg.dim("stand down under Heads to move")
+			default:
+				div += "<br>" + p.pg.dim(esp.IGBText(why))
+			}
+		} else {
+			ids = append(ids, id)
+			cur := string(r.Arm)
+			if cur == "" {
+				cur = "pool"
+				if suggest && fit.Best != "" && slicesContainsArm(arms, fit.Best) {
+					cur = string(fit.Best)
+				}
+			}
+			cur = p.cur("roster", "arm_"+id, cur)
+			div = `<select name="arm_` + id + `">` + selOpt("pool", "none (pool)", cur == "pool")
+			for _, x := range arms {
+				div += selOpt(string(x), armLabel(x), cur == string(x))
+			}
+			div += `</select>`
+			if r.Tier == armTierJunior {
+				div += "<br>" + p.pg.dim("officer")
+			}
+			if p.m.ceoHasSaid(p.ctx, p.scope, p.corpID, cmdKindPosting, r.CharID) == "" && len(offices) > 0 {
+				curB := p.cur("roster", "base_"+id, strconv.FormatInt(r.BaseID, 10))
+				base = `<select name="base_` + id + `">`
+				if r.BaseID == 0 {
+					base += selOpt("0", "no base", curB == "0")
+				}
+				for _, o := range offices {
+					v := strconv.FormatInt(o.StationID, 10)
+					base += selOpt(v, p.m.stationLabel(p.ctx, o.StationID), curB == v)
+				}
+				base += `</select>`
+			}
+		}
+		act := ""
+		if r.Seat != "" {
+			act = p.pg.dim("commands "+strings.ToLower(activityLabel(r.Seat))+" fleets") + "<br>"
+		}
+		if p.assignRefusal(r, r.Arm) == "" && len(seatActivities(a)) > 0 {
+			act += igbF3(p.link(p.div, "fleet", "o", "people", "pre", "people", "pre_member", id))
+		}
+		t.Rows = append(t.Rows, []string{deptFace(r.portalMember, r.Title), who, fitLine(fit), div, base, act})
+		shade := ""
+		if r.CharID == p.charID {
+			shade = igbShadeMine
+		}
+		t.Shades = append(t.Shades, shade)
+	}
+	esp.PanelGrid(b, p.pg.pal, [][]esp.Panel{{t}})
+	b.WriteString(mgHidden("ids", strings.Join(ids, ",")))
+	if len(ids) > 0 {
+		b.WriteString(p.submit("Save all"))
+	} else {
+		b.WriteString("</form><br>\n")
+	}
+}
+
+func slicesContainsArm(xs []corpArm, a corpArm) bool {
+	for _, x := range xs {
+		if x == a {
+			return true
+		}
+	}
+	return false
 }
 
 // picked is the character the page has open for assignment, nil for none.
@@ -510,7 +593,7 @@ func (p *mgPage) writeAssignForm(b *strings.Builder, a corpArm, r peopleRow) {
 		}
 		b.WriteString(`</select><br>`)
 	}
-	b.WriteString(p.submit("Preview assignment"))
+	b.WriteString(p.submit("Assign"))
 }
 
 // assignRefusal is why a page's holder may not place a character into an arm, "" when they may.
@@ -583,78 +666,136 @@ func parsePeopleForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpComm
 	for _, k := range []string{"member", "arm", "station", "seat"} {
 		hidden[k] = p.q.Get(k)
 	}
-	name := esp.IGBText(who.Name)
-	var cmds []corpCommand
-	var lines []string
-
-	to := who.Arm
-	switch v := p.q.Get("arm"); v {
-	case "", "keep":
-	case "pool":
-		to = ""
-	default:
-		to = corpArm(v)
-		if !validArm(to) {
-			return nil, "", "Pick a division."
-		}
-	}
-	if why := p.assignRefusal(*who, to); why != "" {
-		return nil, "", why
-	}
-	if to != who.Arm {
-		cmds = append(cmds, corpCommand{Kind: cmdKindArm, Payload: encodeCommandPayload(cmdArmPayload{CharID: id, Arm: string(to)})})
-		if to == "" {
-			lines = append(lines, fmt.Sprintf("Release <b>%s</b> from %s to the pool.", name, esp.IGBText(armLabel(who.Arm))))
-		} else {
-			line := fmt.Sprintf("Place <b>%s</b> in <b>%s</b>.", name, esp.IGBText(armLabel(to)))
-			if roles := armGrantShort(p.m.corpDivs(p.ctx, p.corpID), to, armTierMember, p.m.baseRolesActive(p.ctx)); roles != "" {
-				line += " It gives them: " + esp.IGBText(roles) + "."
-			}
-			lines = append(lines, line)
-		}
-	}
-	if st, _ := strconv.ParseInt(p.q.Get("station"), 10, 64); st != 0 && st != who.BaseID {
-		if why := p.m.ceoHasSaid(p.ctx, p.scope, p.corpID, cmdKindPosting, id); why != "" {
-			return nil, "", why
-		}
-		if !p.m.corpHasOfficeAt(p.ctx, p.corpID, st) {
-			return nil, "", "Pick one of the corporation's offices."
-		}
-		cmds = append(cmds, corpCommand{Kind: cmdKindPosting, Payload: encodeCommandPayload(cmdPostingPayload{CharID: id, StationID: st})})
-		lines = append(lines, fmt.Sprintf("Post <b>%s</b> to <b>%s</b>.", name, esp.IGBText(p.m.stationLabel(p.ctx, st))))
-	}
-	switch v := p.q.Get("seat"); v {
-	case "", "keep":
-	case "none":
-		if why := p.seatRefusal(*who, a); why != "" {
-			return nil, "", why
-		}
-		if who.Seat != "" {
-			cmds = append(cmds, corpCommand{Kind: cmdKindSeat, Payload: encodeCommandPayload(cmdSeatPayload{CharID: id, Activity: who.Seat, Release: true})})
-			lines = append(lines, fmt.Sprintf("Release <b>%s</b> from fleet command.", name))
-		}
-	default:
-		ok := false
-		for _, x := range seatActivities(a) {
-			ok = ok || x.slug == v
-		}
-		if !ok {
-			return nil, "", "Pick a fleet you may give command of."
-		}
-		if why := p.seatRefusal(*who, a); why != "" {
-			return nil, "", why
-		}
-		if v != who.Seat {
-			cmds = append(cmds, corpCommand{Kind: cmdKindSeat, Payload: encodeCommandPayload(cmdSeatPayload{CharID: id, Activity: v})})
-			lines = append(lines, fmt.Sprintf("Seat <b>%s</b> as <b>%s</b> fleet commander.", name, strings.ToLower(activityLabel(v))))
-		}
+	cmds, lines, bad := p.placementCmds(*who, a, p.q.Get("arm"), p.q.Get("station"), p.q.Get("seat"))
+	if bad != "" {
+		return nil, "", bad
 	}
 	if len(cmds) == 0 {
 		return nil, "", "That changes nothing."
 	}
-	note := "They work that way from their next plan, and the placement is kept until you change it."
-	if who.Human() {
-		note = "They are told by letter, and the placement is kept until you change it."
+	return cmds, igbF3(strings.Join(lines, "<br>")) + "<br>", ""
+}
+
+// parseRosterForm reads the Characters grid: each row the page drew (ids) whose division or base
+// differs from where the character stands is an order. A row the rules refuse is named and left as
+// it was; the rest are given.
+func parseRosterForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
+	byID := map[int64]peopleRow{}
+	for _, r := range p.peopleFor(a) {
+		byID[r.CharID] = r
 	}
-	return cmds, igbF3(strings.Join(lines, "<br>")) + "<br>" + p.pg.dim3(note) + "<br><br>", ""
+	var cmds []corpCommand
+	var lines, skipped []string
+	for _, f := range strings.Split(p.q.Get("ids"), ",") {
+		id, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		who, ok := byID[id]
+		if !ok {
+			continue
+		}
+		key := strconv.FormatInt(id, 10)
+		armVal, baseVal := p.q.Get("arm_"+key), p.q.Get("base_"+key)
+		hidden["arm_"+key], hidden["base_"+key] = armVal, baseVal
+		if baseVal == "0" {
+			baseVal = ""
+		}
+		c, l, bad := p.placementCmds(who, a, armVal, baseVal, "keep")
+		if bad != "" {
+			skipped = append(skipped, who.Name+": "+bad)
+			continue
+		}
+		cmds = append(cmds, c...)
+		lines = append(lines, l...)
+	}
+	hidden["ids"] = p.q.Get("ids")
+	if len(cmds) == 0 {
+		if len(skipped) > 0 {
+			return nil, "", "Nothing was saved. " + strings.Join(skipped, "; ") + "."
+		}
+		return nil, "", "Nothing changed."
+	}
+	preview := igbF3(strings.Join(lines, "<br>")) + "<br>"
+	if len(skipped) > 0 {
+		preview += p.pg.dim3("Left as they were: "+esp.IGBText(strings.Join(skipped, "; "))+".") + "<br>"
+	}
+	return cmds, preview, ""
+}
+
+// placementCmds is the orders that put one character where a form says: its division (keep, pool or
+// an arm's slug), its base (a station ID, "" to keep) and its fleet command (keep, none or an
+// activity). A character moved out of the division whose fleets it commands is stood down from that
+// command too. lines words each order; bad is why none may be given.
+func (p *mgPage) placementCmds(who peopleRow, a corpArm, armVal, stationVal, seatVal string) (cmds []corpCommand, lines []string, bad string) {
+	id := who.CharID
+	name := esp.IGBText(who.Name)
+	to := who.Arm
+	switch armVal {
+	case "", "keep":
+	case "pool":
+		to = ""
+	default:
+		to = corpArm(armVal)
+		if !validArm(to) {
+			return nil, nil, "Pick a division."
+		}
+	}
+	if to != who.Arm {
+		if why := p.assignRefusal(who, to); why != "" {
+			return nil, nil, why
+		}
+		cmds = append(cmds, corpCommand{Kind: cmdKindArm, Payload: encodeCommandPayload(cmdArmPayload{CharID: id, Arm: string(to)})})
+		if to == "" {
+			lines = append(lines, fmt.Sprintf("<b>%s</b> released from %s to the pool.", name, esp.IGBText(armLabel(who.Arm))))
+		} else {
+			line := fmt.Sprintf("<b>%s</b> placed in <b>%s</b>.", name, esp.IGBText(armLabel(to)))
+			if roles := armGrantShort(p.m.corpDivs(p.ctx, p.corpID), to, armTierMember, p.m.baseRolesActive(p.ctx)); roles != "" {
+				line += " " + p.pg.dim("Roles: "+esp.IGBText(roles)+".")
+			}
+			lines = append(lines, line)
+		}
+	}
+	if st, _ := strconv.ParseInt(stationVal, 10, 64); st != 0 && st != who.BaseID {
+		if why := p.m.ceoHasSaid(p.ctx, p.scope, p.corpID, cmdKindPosting, id); why != "" {
+			return nil, nil, why
+		}
+		if !p.m.corpHasOfficeAt(p.ctx, p.corpID, st) {
+			return nil, nil, "Pick one of the corporation's offices."
+		}
+		cmds = append(cmds, corpCommand{Kind: cmdKindPosting, Payload: encodeCommandPayload(cmdPostingPayload{CharID: id, StationID: st})})
+		lines = append(lines, fmt.Sprintf("<b>%s</b> based at <b>%s</b>.", name, esp.IGBText(p.m.stationLabel(p.ctx, st))))
+	}
+	switch seatVal {
+	case "", "keep":
+		// A move out of the division whose fleets it commands ends that command.
+		if to != who.Arm && who.Seat != "" && armOfSeatActivity(who.Seat) != to && p.seatRefusal(who, a) == "" {
+			cmds = append(cmds, corpCommand{Kind: cmdKindSeat, Payload: encodeCommandPayload(cmdSeatPayload{CharID: id, Activity: who.Seat, Release: true})})
+			lines = append(lines, fmt.Sprintf("<b>%s</b> no longer commands %s fleets.", name, strings.ToLower(activityLabel(who.Seat))))
+		}
+	case "none":
+		if why := p.seatRefusal(who, a); why != "" {
+			return nil, nil, why
+		}
+		if who.Seat != "" {
+			cmds = append(cmds, corpCommand{Kind: cmdKindSeat, Payload: encodeCommandPayload(cmdSeatPayload{CharID: id, Activity: who.Seat, Release: true})})
+			lines = append(lines, fmt.Sprintf("<b>%s</b> released from fleet command.", name))
+		}
+	default:
+		ok := false
+		for _, x := range seatActivities(a) {
+			ok = ok || x.slug == seatVal
+		}
+		if !ok {
+			return nil, nil, "Pick a fleet you may give command of."
+		}
+		if why := p.seatRefusal(who, a); why != "" {
+			return nil, nil, why
+		}
+		if seatVal != who.Seat {
+			cmds = append(cmds, corpCommand{Kind: cmdKindSeat, Payload: encodeCommandPayload(cmdSeatPayload{CharID: id, Activity: seatVal})})
+			lines = append(lines, fmt.Sprintf("<b>%s</b> commands %s fleets.", name, strings.ToLower(activityLabel(seatVal))))
+		}
+	}
+	return cmds, lines, ""
 }

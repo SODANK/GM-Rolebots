@@ -49,6 +49,10 @@ func (m *Mod) portalRosterFor(ctx context.Context, corpID int64) *portalRoster {
 	members, _ := m.corpMembers(ctx, corpID, 0)
 	arms, _ := m.loadArmRows(ctx, corpID)
 	positions := m.armPositions(ctx, corpID)
+	heads := map[int64]bool{}
+	for _, h := range m.corpHeads(ctx, corpID) {
+		heads[h.CharID] = true
+	}
 	pr.Present = m.corpPresence(corpID)
 	pr.Fleets = m.corpFleets(ctx, corpID)
 	fleetOf := map[int64]string{}
@@ -60,13 +64,12 @@ func (m *Mod) portalRosterFor(ctx context.Context, corpID int64) *portalRoster {
 	}
 	for _, cm := range members {
 		pm := portalMember{corpMember: cm, Fleet: fleetOf[cm.CharID]}
-		if r, ok := arms[cm.CharID]; ok {
+		r, placed := arms[cm.CharID]
+		if placed {
 			pm.Arm, pm.Tier = r.Arm, r.Tier
 		}
-		// A position places its holder whatever the row says: the head of a
-		// department is in it.
-		if p, ok := positions[cm.CharID]; ok && p.Arm != "" && (pm.Arm == "" || p.Tier > pm.Tier) {
-			pm.Arm, pm.Tier = p.Arm, p.Tier
+		if p, ok := positions[cm.CharID]; ok {
+			pm.Arm, pm.Tier = overlayPosition(pm.Arm, pm.Tier, placed && r.SetBy == postSetHuman, p, heads[cm.CharID])
 		}
 		if s, ok := pr.Present[cm.CharID]; ok {
 			pm.Present, pm.Session = true, s
@@ -78,6 +81,24 @@ func (m *Mod) portalRosterFor(ctx context.Context, corpID int64) *portalRoster {
 		pr.ByArm[pm.Arm] = append(pr.ByArm[pm.Arm], pm)
 	}
 	return pr
+}
+
+// overlayPosition is where a member shows given its row (arm, tier) and a position it holds. A
+// position places its holder whatever the row says (the head of a department is in it), except
+// over the chair's own placement: a member the chair put in Security who still commands mining
+// fleets shows in Security, where the bots already treat it. An appointed head still shows as the
+// head of its department, and a position in the same department still raises the tier. Pure.
+func overlayPosition(arm corpArm, tier int, chairPlaced bool, p armPlacement, appointedHead bool) (corpArm, int) {
+	if p.Arm == "" {
+		return arm, tier
+	}
+	if chairPlaced && arm != "" && p.Arm != arm && !(appointedHead && p.Tier == armTierHead) {
+		return arm, tier
+	}
+	if arm == "" || p.Tier > tier {
+		return p.Arm, p.Tier
+	}
+	return arm, tier
 }
 
 // sortPortalMembers orders a list the way every panel reads it: heads first,

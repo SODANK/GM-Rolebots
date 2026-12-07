@@ -35,8 +35,8 @@ func fleetTileIcon(int64) string { return esp.ShipIcon(622, 32) } // Stabber
 
 // ── the frame ───────────────────────────────────────────────────────────────
 
-// body is the whole page. top is what the request came to, under the rail: a banner, or a preview
-// waiting to be confirmed.
+// body is the whole page. top is what the request came to, under the rail: a banner saying what the
+// order just given became, or why it was refused.
 func (p *mgPage) body(top string) string {
 	var b strings.Builder
 	p.writeRail(&b)
@@ -62,6 +62,8 @@ func (p *mgPage) body(top string) string {
 		p.writePeople(&b, "")
 	case p.div == mgBrief:
 		p.writeBrief(&b)
+	case p.div == mgDesk:
+		p.writeHome(&b)
 	case p.arm() != "":
 		p.writeDivision(&b, p.arm())
 	default:
@@ -101,8 +103,8 @@ func (p *mgPage) railCell(div, icon, label, color string) string {
 	return "<td align=center valign=middle bgcolor=" + bg + ">" + p.link(div, icon) + "<br>" + p.link(div, text) + "</td>"
 }
 
-// writeRail is the way round: the desk, the divisions commanded, and for the CEO the corporation's
-// own pages. A head with one division has nowhere else to go and gets no rail.
+// writeRail is the way round: for the CEO the corporation's own page first, then the desk and the
+// briefing; the divisions commanded; then the appointments and the characters. A head with one division has nowhere else to go and gets no rail.
 func (p *mgPage) writeRail(b *strings.Builder) {
 	divs := p.scope.Divisions()
 	if !p.scope.CEO && len(divs) < 2 {
@@ -110,7 +112,8 @@ func (p *mgPage) writeRail(b *strings.Builder) {
 	}
 	var cells []string
 	if p.scope.CEO {
-		cells = append(cells, p.railCell("", esp.CorpLogo(p.corpID, 32), "Desk", p.pg.pal.Title))
+		cells = append(cells, p.railCell(mgCorp, esp.UIIcon("07_12", 32, "The corporation"), "Corporation", p.pg.pal.Title))
+		cells = append(cells, p.railCell(mgDesk, esp.CorpLogo(p.corpID, 32), "Desk", p.pg.pal.Title))
 		cells = append(cells, p.railCell(mgBrief, esp.UIIcon("07_13", 32, "Briefing"), "Briefing", p.pg.pal.Title))
 	}
 	for _, a := range divs {
@@ -126,7 +129,6 @@ func (p *mgPage) writeRail(b *strings.Builder) {
 		cells = append(cells, p.railCell(string(a), armIcon(a, p.corpID, 32), label, armColor(a)))
 	}
 	if p.scope.CEO {
-		cells = append(cells, p.railCell(mgCorp, esp.UIIcon("07_12", 32, "The corporation"), "Corporation", p.pg.pal.Title))
 		if !p.botCEO {
 			cells = append(cells, p.railCell(mgHeads, esp.UIIcon("12_01", 32, "Appointments"), "Heads", p.pg.pal.Title))
 		}
@@ -359,8 +361,7 @@ func (p *mgPage) openForm(a corpArm) *mgForm {
 	return nil
 }
 
-// writeTiles is the orders a page gives as tiles, and the open one under them. A preview waiting to be
-// confirmed is above already, so its form is not drawn twice.
+// writeTiles is the orders a page gives as tiles, and the open one under them.
 func (p *mgPage) writeTiles(b *strings.Builder, a corpArm) {
 	var forms []*mgForm
 	for i := range manageForms {
@@ -409,7 +410,7 @@ func (p *mgPage) writeTiles(b *strings.Builder, a corpArm) {
 		b.WriteString("</tr>\n<tr><td><font size=1>&nbsp;</font></td></tr>\n")
 	}
 	b.WriteString("</table>\n")
-	if open != nil && !p.previewing {
+	if open != nil {
 		p.openStrip(b, color, open.Title, open.Note)
 		open.Write(p, b, a)
 	}
@@ -733,6 +734,8 @@ func (p *mgPage) writeCorp(b *strings.Builder) {
 	}
 	esp.PanelGrid(b, p.pg.pal, [][]esp.Panel{{t}})
 	b.WriteString("<br>\n")
+	p.writeHangarPlan(b)
+	p.writeTitlesPanel(b)
 	p.writeTiles(b, "")
 	p.writeOrders(b, func(c corpCommand) bool { return c.Arm == "" })
 }

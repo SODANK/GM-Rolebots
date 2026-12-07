@@ -27,6 +27,7 @@ const (
 	tkHeadSales    = "head.sales"
 	tkHeadHR       = "head.hr"
 	tkHeadInfra    = "head.infrastructure"
+	tkHeadResearch = "head.research"
 
 	tkSeatFueler   = "seat.fueler"
 	tkSeatProcurer = "seat.procurer"
@@ -47,7 +48,7 @@ const (
 var titleSlotKeys = []string{titleKindCEO, titleKindDirector, titleKindPersonnel,
 	titleKindTreasurer, titleKindCombat, titleKindMining, titleKindFactory}
 
-var titleHeadKeys = []string{tkHeadSecurity, tkHeadMining, tkHeadSales, tkHeadHR, tkHeadInfra}
+var titleHeadKeys = []string{tkHeadSecurity, tkHeadMining, tkHeadSales, tkHeadHR, tkHeadInfra, tkHeadResearch}
 
 var titleSeatKeys = []string{tkSeatFueler, tkSeatProcurer, tkSeatAdmin, tkSeatSales}
 
@@ -144,6 +145,8 @@ func titleKeyLabel(k string) string {
 		return "Head of Personnel"
 	case tkHeadInfra:
 		return "Head of Logistics"
+	case tkHeadResearch:
+		return "Head of Research"
 	case tkSeatFueler:
 		return "Starbase fuel seat"
 	case tkSeatProcurer:
@@ -426,6 +429,11 @@ var titleNamePools = map[string][]tvPool{
 		tvn("navy militia", "", "Adjutant", "Personnel Adjutant"),
 		tvn(tvMerc, "", "Head of Talent", "Director of Personnel"),
 		tvn("pirate cartel", "", "Press-Gang Boss", "Head of Crews"),
+	},
+	tkHeadResearch: {
+		tvn("", "", "Director of Research", "Head of Research"),
+		tvn("", tvCaldari, "Chief Science Officer", "Director of Research"),
+		tvn("", tvAmarr, "Master of the Scriptorium", "Director of Research"),
 	},
 	tkHeadInfra: {
 		tvn("", "", "Director of Logistics", "Head of Logistics"),

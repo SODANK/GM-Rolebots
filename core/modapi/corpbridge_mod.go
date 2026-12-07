@@ -11,6 +11,12 @@ type CorpHooks struct {
 	// the row); any other as a status UPDATE carrying the updater.
 	ApplicationChanged func(corpID, applicantID, oldStatus, newStatus, updaterID int64)
 
+	// ApplicationAdded pushes the OnCorporationApplicationChanged ADD for a row the
+	// module wrote with evedb.InsertApplication, to the online members and the
+	// applicant, as the client's own InsertApplication does (bound_corp.go). Without
+	// it an open corp window never hears of the application until its cache reloads.
+	ApplicationAdded func(corpID, applicantID int64)
+
 	// TitleChanged pushes OnTitleChanged for a title whose name changed, so an open
 	// Titles tab updates in place.
 	TitleChanged func(corpID, titleID int64, oldName, newName string)

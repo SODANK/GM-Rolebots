@@ -374,7 +374,7 @@ func writeBuildForm(p *mgPage, b *strings.Builder, a corpArm) {
 		v := strconv.Itoa(d)
 		b.WriteString(selOpt(v, p.m.divLabelAt(p.ctx, p.corpID, divFlag(d)), p.cur("build", "dest", "") == v))
 	}
-	b.WriteString(`</select> ` + mgText("note:", "note", p.cur("build", "note", ""), 30, "") + `<br>` + p.submit("Preview build order"))
+	b.WriteString(`</select> ` + mgText("note:", "note", p.cur("build", "note", ""), 30, "") + `<br>` + p.submit("Post build order"))
 }
 
 func (p *mgPage) prioritySelect(form string) string {
@@ -491,7 +491,7 @@ func writeResearchForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(`</select> <font size=3>of </font>` + p.printSelect("research", "print", labs) + `<br>`)
 	b.WriteString(mgText("Levels, or copies:", "runs", p.cur("research", "runs", ""), 5, ""))
 	b.WriteString(mgText("wage for each:", "wage", p.cur("research", "wage", ""), 10, "ISK, empty for the going rate"))
-	b.WriteString(p.prioritySelect("research") + `<br>` + p.submit("Preview research order"))
+	b.WriteString(p.prioritySelect("research") + `<br>` + p.submit("Post research order"))
 }
 
 func parseResearchForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -581,7 +581,7 @@ func writeBidForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.line("How many", "qty", p.cur("bid", "qty", ""), 10, "", ""))
 	b.WriteString(p.line("Highest price each (ISK)", "price", p.cur("bid", "price", ""), 12, "The buy order is placed at this price.", ""))
 	b.WriteString(p.lineHTML("Delivered at", off, "The office the goods are brought to."))
-	b.WriteString(p.repeatField("bid") + p.submit("Preview buy order"))
+	b.WriteString(p.repeatField("bid") + p.submit("Post buy order"))
 }
 
 func parseBidForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -634,7 +634,7 @@ func writeReqForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.line("Within how many days", "days", p.cur("req", "days", "4"), 3, "1 to 9.", ""))
 	b.WriteString(p.lineHTML("Built or bought", `<select name="buy">`+
 		selOpt("", "built if that is cheaper", p.cur("req", "buy", "") == "")+selOpt("1", "bought, never built", p.cur("req", "buy", "") == "1")+`</select>`, ""))
-	b.WriteString(p.stockField() + p.submit("Preview requisition"))
+	b.WriteString(p.stockField() + p.submit("Post requisition"))
 }
 
 func parseReqForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -695,7 +695,7 @@ func writeHaulForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.line("Hauler's wage (ISK)", "wage", p.cur("haul", "wage", ""), 12,
 		"Leave empty for the going rate for the distance and the load. The Treasury pays it.", ""))
 	b.WriteString(p.line("Within how many days", "days", p.cur("haul", "days", "3"), 3, "1 to 7.", ""))
-	b.WriteString(p.repeatField("haul") + p.submit("Preview haul"))
+	b.WriteString(p.repeatField("haul") + p.submit("Post haul"))
 }
 
 func parseHaulForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -777,7 +777,7 @@ func writeTradeForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.lineHTML("Bring them to", off, "The Trade division of this office."))
 	b.WriteString(p.line("Hauler's wage (ISK)", "wage", p.cur("trade", "wage", ""), 12,
 		"Leave empty for the going rate for the distance and the load. The Treasury pays it.", ""))
-	b.WriteString(p.repeatField("trade") + p.submit("Preview trade run"))
+	b.WriteString(p.repeatField("trade") + p.submit("Post trade run"))
 }
 
 // bestSeller is the station of a system with the cheapest ask for a type, and that ask.
@@ -849,7 +849,7 @@ func writePrintBuyForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.lineHTML("Original or copy", `<select name="copy">`+selOpt("", "an original", p.cur("printbuy", "copy", "") == "")+
 		selOpt("1", "an original or a copy", p.cur("printbuy", "copy", "") == "1")+`</select>`, ""))
 	b.WriteString(p.lineHTML("Bought by", memberSelect("buyer", p.m.orgMembers(p.ctx, p.corpID), p.cur("printbuy", "buyer", ""), ""), "The bot that goes and buys it."))
-	b.WriteString(p.submit("Preview purchase"))
+	b.WriteString(p.submit("Purchase"))
 }
 
 func parsePrintBuyForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -959,7 +959,7 @@ func writePrintMoveForm(p *mgPage, b *strings.Builder, a corpArm) {
 		b.WriteString(p.pg.dim3("There is no print on the shelves to move.") + "<br>")
 		return
 	}
-	b.WriteString(p.open("printmove") + p.copySelect("printmove", prints) + `<br>` + off + p.submit("Preview move"))
+	b.WriteString(p.open("printmove") + p.copySelect("printmove", prints) + `<br>` + off + p.submit("Move"))
 }
 
 func parsePrintMoveForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -993,7 +993,7 @@ func writePrintSaleForm(p *mgPage, b *strings.Builder, a corpArm) {
 		b.WriteString(p.pg.dim3("There is no copy on the shelves to sell.") + "<br>")
 		return
 	}
-	b.WriteString(p.open("printsale") + p.copySelect("printsale", copies) + ` ` + p.submit("Preview sale"))
+	b.WriteString(p.open("printsale") + p.copySelect("printsale", copies) + ` ` + p.submit("Sell"))
 }
 
 func parsePrintSaleForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -1015,7 +1015,7 @@ func parsePrintSaleForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpC
 // ── the rest ────────────────────────────────────────────────────────────────
 
 func writeSurveyForm(p *mgPage, b *strings.Builder, a corpArm) {
-	b.WriteString(p.open("survey") + "<br>" + p.line("Which system", "system", p.cur("survey", "system", ""), 20, hintSystem, "system") + p.repeatField("survey") + p.submit("Preview survey"))
+	b.WriteString(p.open("survey") + "<br>" + p.line("Which system", "system", p.cur("survey", "system", ""), 20, hintSystem, "system") + p.repeatField("survey") + p.submit("Order survey"))
 }
 
 func parseSurveyForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -1099,7 +1099,7 @@ func writeAssignmentForm(p *mgPage, b *strings.Builder, a corpArm) {
 			b.WriteString(form + mgText("Build", "qty", cur("qty"), 4, "run(s) of") + `<select name="work">` + opts.String() + `</select> ` +
 				mgText("for a bonus of", "reward", cur("reward"), 10, "ISK over the wages"))
 		}
-		b.WriteString(p.submit("Preview assignment"))
+		b.WriteString(p.submit("Assign"))
 	}
 }
 
@@ -1164,7 +1164,7 @@ func parseAssignmentForm(p *mgPage, a corpArm, hidden map[string]string) ([]corp
 }
 
 func writeInviteForm(p *mgPage, b *strings.Builder, a corpArm) {
-	b.WriteString(p.open("invite") + mgText("Pilot:", "pilot", p.cur("invite", "pilot", ""), 24, "") + p.submit("Preview invitation"))
+	b.WriteString(p.open("invite") + mgText("Pilot:", "pilot", p.cur("invite", "pilot", ""), 24, "") + p.submit("Invite"))
 }
 
 func parseInviteForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -1200,7 +1200,7 @@ func writeFactoryForm(p *mgPage, b *strings.Builder, a corpArm) {
 	if st := p.m.corpFactoryStation(p.ctx, p.corpID); st != 0 {
 		b.WriteString(p.pg.dim3("Now: "+esp.IGBText(p.m.stationLabel(p.ctx, st))) + "<br>")
 	}
-	b.WriteString(p.open("factory") + off + p.submit("Preview factory"))
+	b.WriteString(p.open("factory") + off + p.submit("Set factory"))
 }
 
 func parseFactoryForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {

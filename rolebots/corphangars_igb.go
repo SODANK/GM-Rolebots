@@ -98,7 +98,7 @@ func writeHangarsForm(p *mgPage, b *strings.Builder, _ corpArm) {
 		}
 		b.WriteString(`</select><br>`)
 	}
-	b.WriteString(p.submit("Preview hangars"))
+	b.WriteString(p.submit("Save hangars"))
 }
 
 func parseHangarsForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {

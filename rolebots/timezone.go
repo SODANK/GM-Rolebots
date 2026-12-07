@@ -609,9 +609,10 @@ func tzReady(b *botRun, st tzState, c tzConfig) bool {
 func tzUnitWantsOff(u []*botRun, day, minute int64, c tzConfig) bool {
 	past, ready := 0, 0
 	for _, b := range u {
-		// A booked Mind Clash fighter, a pilot serving a player and one held
-		// by a call to arms (armsping.go) stay on.
-		if clashErrandActive(b.CharID) || b.BossID != 0 || armsHeld(b.CharID) {
+		// A booked Mind Clash fighter, a pilot serving a player, one held
+		// by a call to arms (armsping.go) and one mustered for its human CEO
+		// (humanceomuster.go) stay on.
+		if clashErrandActive(b.CharID) || b.BossID != 0 || armsHeld(b.CharID) || ceoMusterHeld(b.CharID) {
 			return false
 		}
 		st := tzStateAt(b.CharID, tzSlotOf(b.CharID), day, minute, c)
@@ -701,7 +702,7 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 			if at, ok := offAt[b.CharID]; ok {
 				off, since = true, max(since, at)
 			}
-			called = called || armsHeld(b.CharID)
+			called = called || armsHeld(b.CharID) || ceoMusterHeld(b.CharID)
 		}
 		want := c.On && tzUnitWantsOff(u, day, minute, c)
 		switch {
@@ -828,8 +829,8 @@ func (m *Mod) applyTimezones(ctx context.Context, bots []*botRun, now int64, boo
 			m.logBot(b.CharID, logInfo, "presence", "logged back in — timezones are off")
 			continue
 		}
-		if armsHeld(b.CharID) {
-			continue // armsping.go wrote the line
+		if armsHeld(b.CharID) || ceoMusterHeld(b.CharID) {
+			continue // armsping.go or humanceomuster.go wrote the line
 		}
 		st := tzStateAt(b.CharID, tzSlotOf(b.CharID), day, minute, c)
 		m.logBot(b.CharID, logInfo, "presence", "logged in for its hours (%s left, away %s)",

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	evedb "gurimoon/db"
+	"gurimoon/modapi"
 )
 
 // Applying to a player corporation: the door the module knocks on rather than opens.
@@ -131,8 +132,23 @@ func (m *Mod) applyToPlayerCorp(ctx context.Context, b *botRun, pick *corpCandid
 	now := clock.Unix()
 	text := corpApplicationText(p, pick.Corp, pick.Score)
 
+	// The ranking read the corporation from a snapshot up to corpCatalogueTTL old, so its
+	// member and applicant counts lag. After a downtime many reviews fall due together and
+	// every one of them saw the same stale queue, so the door is asked again on live counts.
+	if fresh, err := getPlayerCorpFacts(ctx, m.db, pick.Corp.CorpID); err == nil && fresh != nil {
+		if v := playerCorpRefusal(p, *fresh); v != nil {
+			m.logBot(b.CharID, logInfo, "corp", "meant to apply to %s, but %s", pick.Corp.Name, v.Why)
+			return errCorpDoorShut
+		}
+	}
+
 	if err := evedb.InsertApplication(ctx, m.db, b.CharID, pick.Corp.CorpID, text); err != nil {
 		return fmt.Errorf("applying to %s: %w", pick.Corp.Name, err)
+	}
+	// The client's own InsertApplication pushes the new row to the corporation; a database
+	// write does not, so an open corp window would only see it after a relog.
+	if h := modapi.Corp().ApplicationAdded; h != nil {
+		h(pick.Corp.CorpID, b.CharID)
 	}
 	if _, err := m.db.ExecContext(ctx, `
 		INSERT INTO rolebot_corp_applications
@@ -171,12 +187,13 @@ func (m *Mod) mailCEOAboutApplication(ctx context.Context, b *botRun, c CorpFact
 	body := fmt.Sprintf("%s<br><br>--<br>%s has applied to join %s. "+
 		"The application is in your corporation window, under Applications.",
 		strings.ReplaceAll(text, "\n", "<br>"), b.Name, c.Name)
-	if _, err := evedb.SendEveMail(ctx, m.db, c.CEOID, b.CharID,
-		mailSubject("Application to "+c.Name), body, win32From(clock.Now())); err != nil {
-		m.logBot(b.CharID, logError, "corp",
-			"could not mail %s's CEO about the application: %v", c.Name, err)
-	}
+	// mailPilot rings the inbox (OnMessage); a bare SendEveMail only shows at the next login.
+	m.mailPilot(ctx, c.CEOID, b.CharID, "Application to "+c.Name, body)
 }
+
+// errCorpDoorShut is applyToPlayerCorp declining on live counts: the corporation filled
+// or its queue closed since the ranking snapshot. Nothing was written.
+var errCorpDoorShut = errors.New("the corporation's door shut since the ranking was read")
 
 // corpApplicationText is what the director reads, written from the pilot's identity (the work
 // it wants and where it stands) so applications differ. It is deterministic in the character

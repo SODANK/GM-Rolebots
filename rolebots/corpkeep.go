@@ -208,7 +208,7 @@ func mgDivOf(c corpCommand) string {
 	if c.Kind == cmdKindDirective || cmdHoldKinds[c.Kind] {
 		return mgCorp
 	}
-	return ""
+	return mgDesk
 }
 
 // mailHoldLapsed tells the poster a held setting ran out.
@@ -464,10 +464,10 @@ func (p *mgPage) renewOrder() string {
 		return p.pg.ordersBanner("Only a setting in force can be held again. Give a lapsed one again instead.", true)
 	}
 	days := c.persist().HoldDays
-	if p.q.Get("confirm") != "1" {
+	if p.q.Get("n") == "" {
 		preview := igbF3(fmt.Sprintf("Hold <b>%s</b> — %s — for another <b>%d</b> day(s) from now?",
 			esp.IGBText(c.Title(p.m, p.ctx)), esp.IGBText(c.Summary(p.m, p.ctx)), max(days, 1))) + "<br>"
-		return p.confirm("Hold it again?", preview, "renew", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Hold it again")
+		return p.askOnce("Hold it again?", preview, "renew", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Hold it again")
 	}
 	if !useNonce(p.charID, p.q.Get("n")) {
 		return p.pg.ordersBanner("That setting has already been held again.", true)
@@ -501,12 +501,12 @@ func (p *mgPage) giveAgain() string {
 	if why := p.m.overruled(p.ctx, p.scope, []corpCommand{nc}); why != "" {
 		return p.pg.ordersBanner(why, true)
 	}
-	if p.q.Get("confirm") != "1" {
+	if p.q.Get("n") == "" {
 		preview := igbF3("Give again: <b>"+esp.IGBText(c.Title(p.m, p.ctx))+"</b> — "+esp.IGBText(c.Summary(p.m, p.ctx))+".") + "<br>"
 		if w := persistWords(c.persist()); w != "" {
 			preview += p.pg.dim3("It "+esp.IGBText(w)+", as before.") + "<br>"
 		}
-		return p.confirm("Give it again?", preview, "again", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Give the order")
+		return p.askOnce("Give it again?", preview, "again", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Give the order")
 	}
 	if !useNonce(p.charID, p.q.Get("n")) {
 		return p.pg.ordersBanner("That order has already been given.", true)
@@ -517,15 +517,16 @@ func (p *mgPage) giveAgain() string {
 		return p.pg.ordersBanner("The order could not be filed. Try again shortly.", true)
 	}
 	p.m.logBot(0, logInfo, "order", "%s gave order #%d again as #%d for corporation %d", p.m.charNameOr(p.ctx, p.charID), c.CommandID, id, p.corpID)
+	after := p.m.takeCommandsNow(p.ctx, p.corpID, []int64{id})
 	p.q.Del("form")
-	return p.pg.ordersBanner("Order given. The desk takes it up within a minute.", false)
+	return p.outcomeBanner(after, "")
 }
 
 // againable is the kinds a copy of can be given: not placements, chat lines or orders bound to one
 // item that has since moved. Pure.
 func againable(kind string) bool {
 	switch kind {
-	case cmdKindChat, cmdKindHead, cmdKindSeat, cmdKindArm, cmdKindPosting, cmdKindMove, cmdKindSale, cmdKindFactory, cmdKindHangars:
+	case cmdKindChat, cmdKindHead, cmdKindSeat, cmdKindArm, cmdKindPosting, cmdKindMove, cmdKindSale, cmdKindFactory, cmdKindHangars, cmdKindHangarSetup:
 		return false
 	}
 	return true
@@ -542,10 +543,10 @@ func (p *mgPage) stopFollowOn() string {
 	if !k.any() {
 		return p.pg.ordersBanner("That order has no standing instruction.", true)
 	}
-	if p.q.Get("confirm") != "1" {
+	if p.q.Get("n") == "" {
 		preview := igbF3("Stop <b>"+esp.IGBText(c.Title(p.m, p.ctx))+"</b> — it "+esp.IGBText(persistWords(k))+"?") + "<br>" +
 			p.pg.dim3("An order in hand runs its course as given; nothing is given again after it.") + "<br>"
-		return p.confirm("Stop the standing instruction?", preview, "stop", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Stop it")
+		return p.askOnce("Stop the standing instruction?", preview, "stop", map[string]string{"id": strconv.FormatInt(c.CommandID, 10)}, "Stop it")
 	}
 	if !useNonce(p.charID, p.q.Get("n")) {
 		return p.pg.ordersBanner("That has already been stopped.", true)

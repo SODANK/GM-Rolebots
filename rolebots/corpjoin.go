@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 
 	evedb "gurimoon/db"
 )
@@ -205,6 +206,27 @@ var corpReviewNextAt sync.Map // charID to unix
 
 func init() { registerCharForget("corpReviewNextAt", func(id int64) { corpReviewNextAt.Delete(id) }) }
 
+// corpReviewCatchupSec is the window after boot across which reviews that fell due during the
+// downtime are spread, by character ID.
+const corpReviewCatchupSec = 3 * 3600
+
+// corpReviewBootAt is when this process first ran a review: reviews due before it are backlog.
+var corpReviewBootAt atomic.Int64
+
+func corpReviewEpoch(now int64) int64 {
+	corpReviewBootAt.CompareAndSwap(0, now)
+	return corpReviewBootAt.Load()
+}
+
+// corpReviewCatchupDue is when a review due at nextAt actually runs: on time if it fell due
+// since boot, else at its slot in the catch-up window. Pure.
+func corpReviewCatchupDue(charID, nextAt, bootAt int64) int64 {
+	if nextAt == 0 || nextAt >= bootAt {
+		return nextAt
+	}
+	return bootAt + charID%corpReviewCatchupSec
+}
+
 func (m *Mod) corpReview(ctx context.Context, b *botRun) (bool, error) {
 	// This review carries recruitment (always on) and self-founding (CorpFound, corpfound.go).
 	if b.StationID == 0 {
@@ -250,6 +272,13 @@ func (m *Mod) corpReview(ctx context.Context, b *botRun) (bool, error) {
 		return false, saveCorpReview(ctx, m.db, rev)
 	}
 	if now < rev.NextReviewAt {
+		return false, nil
+	}
+	// The cadence runs on the wall clock, so every review that fell due while the server was down
+	// is due at once when it comes back, and the whole backlog would land in the first minute (a
+	// player CEO's corporation got its applications only at boot). Spread the backlog instead.
+	if due := corpReviewCatchupDue(b.CharID, rev.NextReviewAt, corpReviewEpoch(now)); now < due {
+		corpReviewNextAt.Store(b.CharID, due)
 		return false, nil
 	}
 
@@ -452,6 +481,9 @@ func (m *Mod) corpReview(ctx context.Context, b *botRun) (bool, error) {
 	if pick.Corp.Player {
 		if err := m.applyToPlayerCorp(ctx, b, pick, pilots[0]); err != nil {
 			_ = saveCorpReview(ctx, m.db, rev)
+			if errors.Is(err, errCorpDoorShut) {
+				return false, nil
+			}
 			return false, err
 		}
 		// Fill the remaining hands from the same ranking with further player offers only, each a fresh draw.
@@ -465,6 +497,9 @@ func (m *Mod) corpReview(ctx context.Context, b *botRun) (bool, error) {
 			}
 			pick = next
 			if err := m.applyToPlayerCorp(ctx, b, pick, pilots[0]); err != nil {
+				if errors.Is(err, errCorpDoorShut) {
+					continue // a shut door costs this hand nothing; draw again
+				}
 				_ = saveCorpReview(ctx, m.db, rev)
 				return false, err
 			}

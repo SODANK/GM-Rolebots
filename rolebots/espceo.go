@@ -196,14 +196,31 @@ func (m *Mod) handleCEOs(w http.ResponseWriter, r *http.Request) {
 		dials = append(dials, humanDialRow{d.key, d.label, d.get()})
 	}
 
+	// The human CEO muster (humanceomuster.go): the last pass's corporations, named here and not in the pass.
+	type ceoMusterRow struct {
+		CorpID                       int64
+		CorpName, CEO                string
+		Bots, Need, Online, LoggedIn int
+	}
+	var musters []ceoMusterRow
+	for _, st := range ceoMusterSnapshot() {
+		musters = append(musters, ceoMusterRow{CorpID: st.CorpID, CorpName: corpNameOf(ctx, m.db, st.CorpID),
+			CEO: m.charName(ctx, st.CEOID), Bots: st.Bots, Need: st.Need, Online: st.Online, LoggedIn: st.LoggedIn})
+	}
+
 	espRender(w, "rolebots_ceos.html", map[string]any{
-		"Page":        "rolebot-corps",
-		"Tab":         "ceos",
-		"Msg":         r.URL.Query().Get("msg"),
-		"Err":         r.URL.Query().Get("err"),
-		"Rows":        rows,
-		"HumanSwitch": sws,
-		"HumanDials":  dials,
+		"Page":         "rolebot-corps",
+		"Tab":          "ceos",
+		"Msg":          r.URL.Query().Get("msg"),
+		"Err":          r.URL.Query().Get("err"),
+		"Rows":         rows,
+		"HumanSwitch":  sws,
+		"HumanDials":   dials,
+		"MusterOn":     ceoMusterOn(),
+		"MusterPct":    ceoMusterPct(),
+		"MusterLinger": ceoMusterLingerMin(),
+		"Musters":      musters,
+		"MusterMax":    ceoMusterMaxLoginsPerPass,
 	})
 }
 
@@ -224,6 +241,35 @@ func (m *Mod) handleCEOPost(w http.ResponseWriter, r *http.Request, ctx context.
 			return
 		}
 		redirect(w, r, back, "saved "+key, "")
+		return
+	case "muster":
+		on := r.FormValue("on") == "1"
+		if err := m.setCEOMusterOn(ctx, on); err != nil {
+			redirect(w, r, back, "", err.Error())
+			return
+		}
+		if on {
+			redirect(w, r, back, fmt.Sprintf("human CEO muster ON — %d%% of a corporation's rolebots stay online with its human CEO", ceoMusterPct()), "")
+		} else {
+			redirect(w, r, back, "human CEO muster OFF — rolebots keep their own hours", "")
+		}
+		return
+	case "musterpct", "musterlinger":
+		n, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("value")), 10, 64)
+		if err != nil {
+			redirect(w, r, back, "", "not a whole number")
+			return
+		}
+		if r.FormValue("action") == "musterpct" {
+			err = m.setCEOMusterPct(ctx, n)
+		} else {
+			err = m.setCEOMusterLinger(ctx, n)
+		}
+		if err != nil {
+			redirect(w, r, back, "", err.Error())
+			return
+		}
+		redirect(w, r, back, "saved", "")
 		return
 	case "humandial":
 		key := r.FormValue("key")
@@ -459,6 +505,44 @@ const tmplCEOs = corpTabs + `{{define "content"}}` + castTabsStyle + rbCardStyle
   {{else}}
   <p class="rb-empty">No player corporation has a rostered pilot as its CEO.</p>
   {{end}}
+</div>
+
+<div class="card">
+<details{{if .Musters}} open{{end}}>
+<summary style="cursor:pointer;font-size:15px;font-weight:600">Human CEO corporations
+  <span style="font-size:12px;font-weight:400;color:#6b7280">({{if .MusterOn}}muster ON &middot; {{.MusterPct}}%{{else}}muster OFF{{end}})</span></summary>
+  <p style="font-size:12px;color:#6b7280;margin-top:8px">A corporation whose CEO is a player, not a bot. While that CEO is online,
+  this share of the corporation's rolebots is kept online with them, past their own hours and the online cap, the way a call to arms holds its responders.
+  Members already on count first; the rest log in nearest their own hours first, at most {{.MusterMax}} per pass.
+  When the CEO logs off the hold lasts the linger, then members go back to their own hours.</p>
+  <table class="tbl" style="font-size:12px">
+    <tr><td>Muster rolebots while their human CEO is online</td>
+      <td>{{if .MusterOn}}<b style="color:#16a34a">on</b>{{else}}<span style="color:#6b7280">off</span>{{end}}</td>
+      <td><form method="post" style="margin:0">
+        <input type="hidden" name="action" value="muster"><input type="hidden" name="on" value="{{if .MusterOn}}0{{else}}1{{end}}">
+        <button class="btn btn-sm">{{if .MusterOn}}Turn off{{else}}Turn on{{end}}</button></form></td></tr>
+    <tr><td>Mandatory online while the CEO is on (percent of the corporation's rolebots, rounded up)</td><td colspan="2"><form method="post" style="margin:0">
+        <input type="hidden" name="action" value="musterpct">
+        <input name="value" value="{{.MusterPct}}" size="5"> % <button class="btn btn-sm">Save</button></form></td></tr>
+    <tr><td>Hold lingers after the CEO logs off (minutes)</td><td colspan="2"><form method="post" style="margin:0">
+        <input type="hidden" name="action" value="musterlinger">
+        <input name="value" value="{{.MusterLinger}}" size="5"> <button class="btn btn-sm">Save</button></form></td></tr>
+  </table>
+  {{if .Musters}}
+  <table class="tbl" style="font-size:12px;margin-top:10px">
+    <tr><th>Corporation</th><th>CEO (online)</th><th style="text-align:right">Rolebots</th><th style="text-align:right">Required</th>
+      <th style="text-align:right">Online</th><th style="text-align:right">Logged in this pass</th></tr>
+    {{range .Musters}}
+    <tr><td><a href="/rolebots/corp/{{.CorpID}}">{{.CorpName}}</a></td><td>{{.CEO}}</td>
+      <td style="text-align:right">{{.Bots}}</td><td style="text-align:right">{{.Need}}</td>
+      <td style="text-align:right">{{if lt .Online .Need}}<span style="color:#f59e0b">{{.Online}}</span>{{else}}{{.Online}}{{end}}</td>
+      <td style="text-align:right">{{.LoggedIn}}</td></tr>
+    {{end}}
+  </table>
+  {{else if .MusterOn}}
+  <p class="rb-empty">No human CEO with rolebot members is online.</p>
+  {{end}}
+</details>
 </div>
 
 <div class="card">

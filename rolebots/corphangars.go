@@ -221,6 +221,10 @@ func (m *Mod) chairHangars(ctx context.Context, c *corpCEO) {
 			rlogf("rolebots: arm roles of corp %d: %v", c.CorpID, err)
 		}
 	}
+	// The chair's titles follow its members' divisions and ranks (corptitles.go), when it asked for it.
+	if deskDue(c.CorpID, "chair.titles", chairRolesEverySec) {
+		m.syncCorpTitles(ctx, c.CorpID)
+	}
 }
 
 // refreshArmRoles brings every placed member's roles in line with their division's bundle, as it

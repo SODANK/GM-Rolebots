@@ -184,6 +184,7 @@ func (m *Mod) Init(ctx *modapi.Context) error {
 	// the alliance layer is always on.
 	m.loadAllianceSettings(bctx)
 	m.loadHumanSettings(bctx)
+	m.loadCEOMusterSettings(bctx)
 	// How often a capsule is finished (pod.go). Read here because
 	// resolveTuning consults it per pilot and has no database on that path.
 	m.loadPodKillChance(bctx)

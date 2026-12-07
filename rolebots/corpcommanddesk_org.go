@@ -225,6 +225,16 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s set the hangars: %s", who, result)
 		return true
 
+	case cmdKindHangarSetup:
+		result, err := m.applyHangarSetup(ctx, c.CorpID)
+		if err != nil {
+			refuse(err.Error())
+			return true
+		}
+		done("hangars", c.CorpID, result)
+		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s created the hangar divisions: %s", who, result)
+		return true
+
 	case cmdKindBudget:
 		p, ok := c.budget()
 		if !ok {

@@ -40,6 +40,8 @@ const (
 	mgCorp   = "corp"
 	mgHeads  = "heads"
 	mgPeople = "people"
+	// mgDesk is the CEO's desk of division cards. The Corporation page is the one a CEO opens on.
+	mgDesk = "desk"
 )
 
 // ── the session ─────────────────────────────────────────────────────────────
@@ -116,13 +118,11 @@ type mgPage struct {
 	corpID int64
 	ceoID  int64
 	scope  commandScope
-	div    string // "", an arm's slug, or one of mgCorp, mgHeads, mgPeople
+	div    string // "", an arm's slug, or one of mgCorp, mgDesk, mgHeads, mgPeople, mgBrief
 	token  string // "" while signed out
 	botCEO bool
 	// suggest is what a refused form might have meant: links that send it back filled in.
 	suggest []string
-	// previewing is set while a preview waits above to be confirmed.
-	previewing bool
 	// roster is the corporation's people (people), nil until a part of the page asks.
 	roster *portalRoster
 }
@@ -143,10 +143,10 @@ func mgDivAllowed(s commandScope, div string) string {
 	}
 	if s.CEO {
 		switch div {
-		case mgCorp, mgHeads, mgPeople, mgBrief:
+		case mgCorp, mgHeads, mgPeople, mgBrief, mgDesk:
 			return div
 		}
-		return ""
+		return mgCorp
 	}
 	if ds := s.Divisions(); len(ds) > 0 {
 		return string(ds[0])
@@ -163,6 +163,11 @@ func (p *mgPage) url(div string, kv ...string) string {
 	for i := 0; i+1 < len(kv); i += 2 {
 		v.Set(kv[i], kv[i+1])
 	}
+	// A link that acts on an order acts at once, so it carries a nonce of its own: a reload does
+	// nothing twice.
+	if orderActionForms[v.Get("form")] && v.Get("n") == "" {
+		v.Set("n", newNonce())
+	}
 	return esp.IGBHost() + managePath + "?" + v.Encode()
 }
 
@@ -170,10 +175,11 @@ func (p *mgPage) link(div, label string, kv ...string) string {
 	return `<a href="` + attrEsc(p.url(div, kv...)) + `">` + label + `</a>`
 }
 
-// open starts a form of this page. Never inside a table.
+// open starts a form of this page. Never inside a table. Every form carries a nonce: it is given
+// the moment it is sent, and a reload must not give it twice.
 func (p *mgPage) open(form string) string {
 	return `<form action="` + esp.IGBHost() + managePath + `" method="get">` +
-		mgHidden("form", form) + mgHidden("div", p.div) + mgHidden("s", p.token)
+		mgHidden("form", form) + mgHidden("div", p.div) + mgHidden("s", p.token) + mgHidden("n", newNonce())
 }
 
 func (p *mgPage) submit(label string) string {
@@ -303,7 +309,7 @@ func (p *mgPage) again(label, field, value string) string {
 	kv := []string{"o", form, "pre", form}
 	for k := range p.q {
 		switch k {
-		case "form", "div", "s", "o", "confirm", "n", "key", "pre", field:
+		case "form", "div", "s", "o", "n", "key", "pre", field:
 			continue
 		}
 		if !strings.HasPrefix(k, "pre_") && !strings.HasPrefix(k, "find_") {
@@ -412,6 +418,8 @@ func (p *mgPage) act() string {
 		return p.giveAgain()
 	case "stop":
 		return p.stopFollowOn()
+	case "titles", "titleranks":
+		return p.saveTitles(form)
 	}
 	a := p.arm()
 	var f *mgForm
@@ -420,6 +428,10 @@ func (p *mgPage) act() string {
 		f = &mgForm{Form: form, Title: "Appointment", Parse: parseHeadForm}
 	case form == "people" && (p.scope.CEO || a != ""):
 		f = &mgForm{Form: form, Title: "Assignment", Parse: parsePeopleForm}
+	case form == "hangarsetup" && p.scope.CEO && p.div == mgCorp:
+		f = &mgForm{Form: form, Title: "Hangar divisions", Parse: parseHangarSetupForm}
+	case form == "roster" && (p.scope.CEO || a != ""):
+		f = &mgForm{Form: form, Title: "Characters", Parse: parseRosterForm}
 	default:
 		f = manageFormFor(p.scope, form, a)
 	}
@@ -446,7 +458,7 @@ func (p *mgPage) act() string {
 		c.CorpID, c.PosterID, c.PosterCEO = p.corpID, p.charID, p.scope.CEO
 		c.PosterHat = p.m.officerHat(p.ctx, p.corpID, p.charID)
 		c.Arm = string(a)
-		if f.Form == "people" && p.scope.CEO {
+		if (f.Form == "people" || f.Form == "roster") && p.scope.CEO {
 			c.Arm = ""
 		}
 		if c.ExpiresAt == 0 {
@@ -456,30 +468,96 @@ func (p *mgPage) act() string {
 	if why := p.m.overruled(p.ctx, p.scope, cmds); why != "" {
 		return p.pg.ordersBanner(why, true)
 	}
-	if p.q.Get("confirm") != "1" {
-		return p.confirm("Is this right?", preview, form, hidden, "Give the order")
-	}
+	// No preview: a sent form is the order. The nonce every form carries keeps a reload from giving
+	// it twice.
 	if !useNonce(p.charID, p.q.Get("n")) {
 		return p.pg.ordersBanner("That order has already been given.", true)
 	}
+	return p.giveNow(cmds, preview)
+}
+
+// giveNow files orders and carries them out at once (takeCommandsNow), answering what became of
+// them: done, refused, under way, or waiting on the desk's next pass.
+func (p *mgPage) giveNow(cmds []corpCommand, preview string) string {
+	var ids []int64
 	for _, c := range cmds {
 		id, err := p.m.postCorpCommand(p.ctx, c)
 		if err != nil {
 			rlogf("rolebots: post order: %v", err)
 			return p.pg.ordersBanner("The order could not be filed. Try again shortly.", true)
 		}
+		ids = append(ids, id)
 		p.m.logBot(0, logInfo, "order", "%s (%s) posted %s #%d for corporation %d: %s",
 			p.m.charNameOr(p.ctx, p.charID), c.PosterHat, c.Kind, id, p.corpID, c.Summary(p.m, p.ctx))
 	}
+	after := p.m.takeCommandsNow(p.ctx, p.corpID, ids)
 	// The filed form is not drawn back filled in.
 	p.q.Del("form")
 	p.q.Del("o")
-	return p.pg.ordersBanner("Order given. The desk takes it up within a minute.", false)
+	p.m.afterChairOrders(p.ctx, p.corpID, cmds)
+	return p.outcomeBanner(after, preview)
 }
 
-// confirm draws a preview with its confirmation form.
-func (p *mgPage) confirm(title, preview, form string, hidden map[string]string, button string) string {
-	p.previewing = true
+// outcomeBanner words what became of orders just given. Pure over its input but for the page's
+// palette.
+func (p *mgPage) outcomeBanner(after []*corpCommand, preview string) string {
+	var refused, under []string
+	for _, c := range after {
+		if c == nil {
+			continue // filed, and not read back: the desk's next pass has it
+		}
+		switch c.Status {
+		case cmdDone:
+		case cmdRefused, cmdExpired, cmdCancelled:
+			refused = append(refused, esp.IGBText(c.Title(p.m, p.ctx))+": "+esp.IGBText(c.Result))
+		case cmdClaimed, cmdLive:
+			line := esp.IGBText(c.Title(p.m, p.ctx))
+			if c.Result != "" {
+				line += " — " + esp.IGBText(c.Result)
+			}
+			under = append(under, line)
+		default:
+			line := esp.IGBText(c.Title(p.m, p.ctx))
+			if c.Result != "" {
+				line += " — " + esp.IGBText(c.Result)
+			}
+			under = append(under, line+" (the desk retries each minute)")
+		}
+	}
+	var b strings.Builder
+	if len(refused) > 0 {
+		b.WriteString(p.htmlBanner("Refused.", igbF3(strings.Join(refused, "<br>")), true))
+		if len(refused) == len(after) {
+			return b.String()
+		}
+	}
+	body := ""
+	if len(refused) == 0 {
+		body = preview
+	}
+	if len(under) > 0 {
+		body += p.pg.dim3(strings.Join(under, "<br>")) + "<br>"
+	}
+	b.WriteString(p.htmlBanner("Order given.", body, false))
+	return b.String()
+}
+
+// htmlBanner is ordersBanner with a body of markup under its line: what an order became.
+func (p *mgPage) htmlBanner(title, body string, bad bool) string {
+	color := p.pg.pal.Accent
+	if bad {
+		color = p.pg.pal.Red
+	}
+	s := "<table width=100% bgcolor=" + p.pg.pal.Panel + "><tr><td>" + p.pg.tint(color, esp.IGBText(title))
+	if body != "" {
+		s += "<br>" + body
+	}
+	return s + "</td></tr></table><br>\n"
+}
+
+// askOnce is the one button an order action reached without a nonce (a letter's link) shows:
+// a link from a letter must not act on its own when the page is reloaded or prefetched.
+func (p *mgPage) askOnce(title, preview, form string, hidden map[string]string, button string) string {
 	var b strings.Builder
 	b.WriteString("<table width=100% bgcolor=" + igbShadeMuster + "><tr><td><font size=5 color=" + p.pg.pal.Amber + "><b>" + title +
 		"</b></font><br>" + preview + "</td></tr></table>\n")
@@ -492,16 +570,7 @@ func (p *mgPage) confirm(title, preview, form string, hidden map[string]string, 
 	for _, k := range keys {
 		b.WriteString(mgHidden(k, hidden[k]))
 	}
-	b.WriteString(mgHidden("confirm", "1") + mgHidden("n", newNonce()))
 	b.WriteString(`<input type="submit" value="` + attrEsc(button) + `"></form>`)
-	// Back to the form as it was filled in, or away from it.
-	if !orderActionForms[form] {
-		kv := []string{"o", form, "pre", form}
-		for _, k := range keys {
-			kv = append(kv, "pre_"+k, hidden[k])
-		}
-		b.WriteString(igbF3(p.link(p.div, "change it", kv...) + " &nbsp; "))
-	}
 	b.WriteString(igbF3(p.link(p.div, "never mind")) + "<br><br>\n")
 	return b.String()
 }
@@ -549,12 +618,12 @@ func (p *mgPage) cancel() string {
 	if !c.Open() {
 		return p.pg.ordersBanner("That order is already closed.", true)
 	}
-	if p.q.Get("confirm") != "1" {
+	if p.q.Get("n") == "" {
 		preview := igbF3("Withdraw <b>"+esp.IGBText(c.Title(p.m, p.ctx))+"</b> — "+esp.IGBText(c.Summary(p.m, p.ctx))+"?") + "<br>"
 		if c.Kind == cmdKindFleet && c.RefID != 0 {
 			preview += p.pg.dim3("The fleet it raised winds down and settles up.") + "<br>"
 		}
-		return p.confirm("Withdraw this order?", preview, "cancel", map[string]string{"id": strconv.FormatInt(id, 10)}, "Withdraw the order")
+		return p.askOnce("Withdraw this order?", preview, "cancel", map[string]string{"id": strconv.FormatInt(id, 10)}, "Withdraw the order")
 	}
 	if !useNonce(p.charID, p.q.Get("n")) {
 		return p.pg.ordersBanner("That order has already been withdrawn.", true)

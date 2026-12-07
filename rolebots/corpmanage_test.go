@@ -51,12 +51,14 @@ func TestMgDivAllowedIgnoresAHandEditedAddress(t *testing.T) {
 		{"a head asking for the appointments", mining, mgHeads, "mining"},
 		{"a head asking for everybody", mining, mgPeople, "mining"},
 		{"a head asking for the Briefing", mining, mgBrief, "mining"},
+		{"a head asking for the desk", mining, mgDesk, "mining"},
 		{"the CEO's Briefing", ceoScope, mgBrief, mgBrief},
 		{"a head asking for nothing", mining, "", "mining"},
-		{"the CEO's desk", ceoScope, "", ""},
+		{"the CEO opens on the corporation", ceoScope, "", mgCorp},
+		{"the CEO's desk", ceoScope, mgDesk, mgDesk},
 		{"the CEO in a division", ceoScope, "research", "research"},
 		{"the CEO's appointments", ceoScope, mgHeads, mgHeads},
-		{"the CEO asking for rubbish", ceoScope, "pool", ""},
+		{"the CEO asking for rubbish", ceoScope, "pool", mgCorp},
 		{"a Director with no division", commandScope{}, "mining", ""},
 	} {
 		if got := mgDivAllowed(c.scope, c.ask); got != c.want {

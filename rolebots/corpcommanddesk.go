@@ -153,6 +153,38 @@ func (m *Mod) commandDeskPass(ctx context.Context) {
 	m.commandFollowOnPass(ctx)
 }
 
+// takeCommandsNow carries out orders just filed from the Management page, at once, the way a desk
+// pass would: under the corporation's lock, each still pending. A page shows the result the moment
+// it is given instead of a minute later. It answers each order as it stands afterwards (nil where it
+// could not be read); an order the desk could not take yet stays pending for its next pass.
+func (m *Mod) takeCommandsNow(ctx context.Context, corpID int64, ids []int64) []*corpCommand {
+	out := make([]*corpCommand, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	if Master() {
+		lk := corpOpLock(corpID)
+		if lockWithin(lk, 5*time.Second) {
+			func() {
+				defer lk.Unlock()
+				for _, id := range ids {
+					cur, err := m.getCorpCommand(ctx, id)
+					if err != nil || cur == nil || cur.Status != cmdPending {
+						continue
+					}
+					cctx, cancel := context.WithTimeout(context.WithoutCancel(withOpLockHeld(ctx)), commandOneTimeout)
+					m.commandTake(cctx, *cur)
+					cancel()
+				}
+			}()
+		}
+	}
+	for i, id := range ids {
+		out[i], _ = m.getCorpCommand(ctx, id)
+	}
+	return out
+}
+
 // commandTake carries a pending order out, or says why not yet.
 func (m *Mod) commandTake(ctx context.Context, c corpCommand) {
 	now := clock.Unix()

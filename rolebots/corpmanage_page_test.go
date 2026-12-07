@@ -532,7 +532,7 @@ func TestManagementPageIsForTheChair(t *testing.T) {
 		{"a bot Director", tBotSec, true, []string{"from your own terminal"}, []string{"<form"}},
 		{"a Director with no division", tSpare, true, []string{"no division"}, []string{"<form", "Orders in hand"}},
 		{"the CEO before the key", tCEO, false, []string{"Portal key", "Chief Executive Officer"}, []string{"Orders in hand", "Characters"}},
-		{"the CEO", tCEO, true, []string{"Your desk", "Divisions", "Orders in hand", "Aurelie Tachikov", "Heads", "Characters", "Briefing"}, nil},
+		{"the CEO", tCEO, true, []string{"The corporation", "Orders in hand", "Desk", "Heads", "Characters", "Briefing"}, nil},
 		{"a head", tMiner, true, []string{"Mining", "You head it", "Give an order", "Pell Ostarik"},
 			[]string{"Give orders &raquo;", "Who heads", "Budget", "Renn Salvaje"}},
 	} {
@@ -553,7 +553,7 @@ func TestManagementPageIsForTheChair(t *testing.T) {
 }
 
 func TestManagementPages(t *testing.T) {
-	for _, div := range []string{"", "industry", "research", "mining", "security", "sales", "infrastructure", "hr", "finance", mgCorp, mgHeads, mgPeople, mgBrief} {
+	for _, div := range []string{"", "industry", "research", "mining", "security", "sales", "infrastructure", "hr", "finance", mgCorp, mgDesk, mgHeads, mgPeople, mgBrief} {
 		t.Run("page "+div, func(t *testing.T) {
 			managePage(t, newManageDB(), tCEO, true, url.Values{"div": {div}})
 		})
@@ -644,7 +644,7 @@ func TestManagementOrders(t *testing.T) {
 		posts    string // a piece of the command filed, "" for none
 		has      string
 	}{
-		{"a preview files nothing", tCEO, true, build, "", "Is this right?"},
+		{"a form without its nonce files nothing", tCEO, true, build, "", "already been given"},
 		{"a confirmation files it", tCEO, true, with(build, "confirm", "1", "n", "0123456789abcdef"), "|work|", "Order given"},
 		{"not without a nonce", tCEO, true, with(build, "confirm", "1"), "", "already been given"},
 		{"not signed out", tCEO, false, with(build, "confirm", "1", "n", "0123456789abcde0"), "", "Portal key"},
@@ -659,7 +659,7 @@ func TestManagementOrders(t *testing.T) {
 		{"a requisition by a head", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}, "confirm": {"1"}, "n": {"0123456789abcde9"}}, "|mining|false|", "Order given"},
 		{"an item half named", tCEO, true, url.Values{"div": {"mining"}, "form": {"req"}, "item": {"rifter"}, "qty": {"1"}, "station": {fmt.Sprint(tStation)},
-			"flag": {"1"}, "days": {"4"}}, "", "Is this right?"},
+			"flag": {"1"}, "days": {"4"}, "n": {"0123456789abcd20"}}, "|req|", "Order given"},
 		{"an item misnamed", tCEO, true, url.Values{"div": {"mining"}, "form": {"req"}, "item": {"control"}, "qty": {"1"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}}, "", "Did you mean"},
 		{"a fleet", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"}, "duration": {"120"},
@@ -674,7 +674,7 @@ func TestManagementOrders(t *testing.T) {
 		{"nowhere", tCEO, true, secFleet("zzzzqq", ""), "", "No system, constellation or region"},
 		{"a Find button lists places", tCEO, true, with(secFleet("ale", ""), "find_place", "Find location"), "", "Click the one you mean"},
 		{"a fleet's leader", tCEO, true, secFleet("alentene", fmt.Sprint(tBotSec)), fmt.Sprintf(`"leaderID":%d`, tBotSec), "Order given"},
-		{"a leader's Leadership in the preview", tCEO, true, with(secFleet("alentene", fmt.Sprint(tBotSec)), "confirm", ""), "", "</b> (Leadership 4)"},
+		{"a leader's Leadership in what was given", tCEO, true, with(secFleet("alentene", fmt.Sprint(tBotSec)), "confirm", ""), `"leaderID":`, "</b> (Leadership 4)"},
 		{"a leader out with a fleet", tCEO, true, secFleet("alentene", fmt.Sprint(tBotLead)), "", "is out with Test Corp Patrol"},
 		{"a leader of another division", tCEO, true, secFleet("alentene", fmt.Sprint(tBotPlain)), "", "Pick a member of Security"},
 		{"a standing patrol of a region", tCEO, true, url.Values{"div": {"security"}, "form": {"standing"}, "place": {"Sinq Laison"}, "hours": {"24"},
@@ -710,14 +710,14 @@ func TestManagementOrders(t *testing.T) {
 		{"a Find button lists what the letters could be", tCEO, true, url.Values{"div": {"sales"}, "form": {"trade"}, "item": {"damge contrl"},
 			"find_item": {"Find item"}}, "", "Click the one you mean"},
 		{"a Find button on a plain name previews instead", tCEO, true, url.Values{"div": {"sales"}, "form": {"trade"}, "item": {"Tritanium"},
-			"qty": {"100"}, "system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}, "find_item": {"Find item"}}, "", "Is this right?"},
+			"qty": {"100"}, "system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}, "find_item": {"Find item"}, "n": {"0123456789abcd21"}}, "|trade|", "Order given"},
 		{"a misspelt item is found", tCEO, true, url.Values{"div": {"sales"}, "form": {"trade"}, "item": {"tritanum"}, "qty": {"100"},
-			"system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}}, "", "Is this right?"},
+			"system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}, "n": {"0123456789abcd22"}}, "|trade|", "Order given"},
 		{"the CEO's budget", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "confirm": {"1"}, "n": {"0123456789abcdf2"}}, "|budget|",
 			"Order given"},
 		{"a budget that renews itself", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}, "confirm": {"1"},
 			"n": {"0123456789abcd10"}}, `"renew":true`, "Order given"},
-		{"a renewing budget says so first", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}}, "",
+		{"a renewing budget says so", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}, "n": {"0123456789abcd23"}}, `"renew":true`,
 			"renews itself until withdrawn"},
 		{"a fleet given again daily", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"},
 			"duration": {"120"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd11"}}, `"repeatSec":86400`, "Order given"},
@@ -907,7 +907,8 @@ func TestPlayedRosterPilotHeadsAsAPerson(t *testing.T) {
 			if strings.Contains(page, "Hadar Okuumi (bot)") {
 				t.Error("a pilot switched off is offered as a bot")
 			}
-			preview := managePage(t, f, tCEO, true, url.Values{"div": {mgHeads}, "form": {"head"}, "arm": {"security"}, "member": {fmt.Sprint(tBotSec)}})
+			manageNonces.Range(func(k, _ any) bool { manageNonces.Delete(k); return true })
+			preview := managePage(t, f, tCEO, true, url.Values{"div": {mgHeads}, "form": {"head"}, "arm": {"security"}, "member": {fmt.Sprint(tBotSec)}, "n": {"0123456789abcd24"}})
 			if got := strings.Contains(preview, "give its orders themselves"); got != played {
 				t.Errorf("previewed as a person = %v", got)
 			}

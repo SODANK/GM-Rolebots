@@ -18,6 +18,7 @@ import (
 func init() {
 	modapi.InstallCorp(modapi.CorpHooks{
 		ApplicationChanged: modCorpApplicationChanged,
+		ApplicationAdded:   modCorpApplicationAdded,
 		TitleChanged:       modCorpTitleChanged,
 		OfficeRentalChanged: func(corpID, stationID, officeID, folderID int64) {
 			pushOfficeRentalChanged(globalSessReg, corpID, stationID,
@@ -234,6 +235,27 @@ func modCorpApplicationChanged(corpID, applicantID, oldStatus, newStatus, update
 	}}
 	notifyCorp(globalSessReg, corpID, "OnCorporationApplicationChanged", appChange)
 	server.NotifyCharacter(globalSessReg, applicantID, "OnCorporationApplicationChanged", "charid", appChange)
+}
+
+// modCorpApplicationAdded mirrors bound InsertApplication's ADD push: the live row
+// read back as a full-column change. Nil-safe before main assigns the registry.
+func modCorpApplicationAdded(corpID, applicantID int64) {
+	if globalSessReg == nil || globalDB == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	change, ok, err := evedb.ApplicationAddChange(ctx, globalDB, applicantID, corpID)
+	if err != nil || !ok {
+		return
+	}
+	args := marshal.PyTuple{Items: []marshal.PyRep{
+		marshal.PyInt{Value: uint64(applicantID)},
+		marshal.PyInt{Value: uint64(corpID)},
+		change,
+	}}
+	notifyCorp(globalSessReg, corpID, "OnCorporationApplicationChanged", args)
+	server.NotifyCharacter(globalSessReg, applicantID, "OnCorporationApplicationChanged", "charid", args)
 }
 
 // modCorpTitleChanged mirrors UpdateTitles' OnTitleChanged for a name change. The

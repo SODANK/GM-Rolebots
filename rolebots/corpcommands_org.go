@@ -169,6 +169,8 @@ func (c corpCommand) orgTitle(m *Mod, ctx context.Context) string {
 		return "Ore desk"
 	case cmdKindHangars:
 		return "Hangars"
+	case cmdKindHangarSetup:
+		return "Hangar divisions"
 	}
 	if t, ok := c.boardTitle(m, ctx); ok {
 		return t
@@ -244,6 +246,8 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 		if p, ok := c.hangars(); ok {
 			return hangarsWords(p)
 		}
+	case cmdKindHangarSetup:
+		return "every division the departments need, named for them"
 	}
 	if s, ok := c.boardSummary(m, ctx); ok {
 		return s

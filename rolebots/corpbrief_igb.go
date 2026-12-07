@@ -21,7 +21,7 @@ import (
 //   - Settings in force: every held setting, when it ends, with "hold again" and "withdraw".
 //   - The ledger: rolebot_ceo_actions, everything done in the corporation's name by whom, paged.
 //
-// Links only: the actions open the same preview-then-confirm forms as the rest of the desk.
+// Links only: the actions open the same forms as the rest of the desk, which act the moment they are sent.
 
 const (
 	mgBrief = "brief"
