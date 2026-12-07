@@ -13,7 +13,7 @@ import (
 // a division. A slot is never re-flagged (haul legs, requisitions and programs
 // persist flags); a borrowed slot changes owner with the borrow:
 //   Materials (1), Production (3): Industry; Blueprint Library (2): Research;
-//   Company Store (4), Trade (5): Sales; Logistics (6): Logistics;
+//   Trade (5): Sales; Logistics (6): Logistics;
 //   Armory: Security; Fleet Yard: Mining; Spoils: Sales.
 // A name carries its owner ([SEC] Armory, [IND] Production). A division a human
 // named stays theirs, and its owner is still the slot's.
@@ -23,7 +23,6 @@ var deskDivArm = map[int]corpArm{
 	1: armIndustry,
 	2: armResearch,
 	3: armIndustry,
-	4: armSales,
 	5: armSales,
 	6: armInfrastructure,
 }
@@ -75,7 +74,11 @@ func armHomeDivision(p *divProfile, a corpArm) int {
 			return d
 		}
 	case armSales:
-		return 5
+		// The Trade shelf while it is Sales' own; else Production, where the lister finds it.
+		if divisionArm(p, 5) == armSales {
+			return 5
+		}
+		return 3
 	case armResearch:
 		return 2
 	case armInfrastructure:

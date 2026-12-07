@@ -573,8 +573,8 @@ func (m *Mod) strikeOffPlan(ctx context.Context, c *corpCEO, j deliveredCorpJob)
 	}
 }
 
-// noteCorpBuildCost folds one delivered build into the per-type cost the company store
-// prices from: materials at market value, the wage and the fee allowance.
+// noteCorpBuildCost folds one delivered build into the per-type cost the market listing
+// never sells under: materials at market value, the wage and the fee allowance.
 func (m *Mod) noteCorpBuildCost(ctx context.Context, j deliveredCorpJob, w *corpWork, wage float64) {
 	mats, err := evedb.GetRequiredMaterials(ctx, m.db, w.BPTypeID, 1)
 	if err != nil {

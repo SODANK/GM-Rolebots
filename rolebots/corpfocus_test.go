@@ -177,3 +177,20 @@ func TestLogisticsPullsCouriers(t *testing.T) {
 		t.Errorf("Sales still pulls to couriering")
 	}
 }
+
+// A doctrine kit's part is built whatever the market charges; anything else is built only when it
+// beats buying.
+func TestDoctrineKitBuiltFirst(t *testing.T) {
+	kit := requisition{RefKind: "kit"}
+	other := requisition{RefKind: "tower"}
+	if !reqBuildFirst(kit) || reqBuildFirst(other) {
+		t.Fatalf("reqBuildFirst: kit %v, tower %v", reqBuildFirst(kit), reqBuildFirst(other))
+	}
+	// Building at 120% of market: a kit line builds, a tower line buys.
+	if reqBuildWins(120, 100) {
+		t.Fatalf("a dearer build should not win on price")
+	}
+	if !reqBuildWins(80, 100) {
+		t.Fatalf("a cheaper build should win on price")
+	}
+}

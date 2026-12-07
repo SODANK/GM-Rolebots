@@ -428,7 +428,7 @@ func (m *Mod) ceoProgram(ctx context.Context, c *corpCEO, ch Charter, facts *Cor
 				done = false
 			}
 		}
-		hullOnHand := m.corpStockOf(ctx, c.CorpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivStore, corpDivMaterials) > 0
+		hullOnHand := m.corpStockOf(ctx, c.CorpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivMaterials) > 0
 		next := programStageFrom(p.Stage, true, true, done, hullOnHand)
 		if next == programStageBuilding && p.Stage == programStageComponents {
 			m.setProgramStage(ctx, c, p, next, "every component is in the yard's Materials division")
@@ -578,7 +578,7 @@ func (m *Mod) programDemand(ctx context.Context, corpID int64) []buildPlanRow {
 		}
 	}
 	if p.Stage == programStageBuilding && len(partsShort(parts, onHand)) == 0 &&
-		m.corpStockOf(ctx, corpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivMaterials, corpDivStore) == 0 {
+		m.corpStockOf(ctx, corpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivMaterials) == 0 {
 		out = append(out, buildPlanRow{BPTypeID: p.HullBPTypeID, ProductTypeID: p.HullTypeID,
 			Wanted: 1, Priority: programPriority, Purpose: programPurpose})
 	}

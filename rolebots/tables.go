@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	evedb "gurimoon/db"
 )
 
 // ensureTables creates every module-owned table (rolebot_ prefix). Idempotent.
@@ -2329,6 +2331,10 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
+	if err := migrateCompanyStore(ctx, db); err != nil {
+		return err
+	}
+
 	// Re-key rolebot_fit_ships off the ship itself (a generated fit's ID is the negative of its hull type), so a pilot's hull is not mistaken for missing and bought twice.
 	// See docs/comment-notes-b18.md#rekey-fit-ships.
 	haveEntity, err := haveTable(ctx, db, "entity")
@@ -3113,4 +3119,35 @@ func topLevelComma(s string) bool {
 		}
 	}
 	return false
+}
+
+const settingCompanyStoreDone = "rolebots.migrate.companyStore"
+
+// migrateCompanyStore retires the Company Store and the Ship Replacement Program once. In every
+// corporation with an industry desk (a library row) whose division 4 is still the module's
+// (unnamed or the store's name), the store's stock moves to Production, where the market lister
+// finds it, and the name goes. Store orders still on the books are left to sell or expire: a
+// cancelled order would return its goods to wherever the account delivers. Owed replacement
+// claims lapse. Runs once; a server setting marks it done.
+func migrateCompanyStore(ctx context.Context, db *sql.DB) error {
+	if _, done, err := evedb.GetServerSetting(ctx, db, settingCompanyStoreDone); err != nil || done {
+		return err
+	}
+	scope := `(SELECT corporationID FROM corporation
+	            WHERE corporationID IN (SELECT DISTINCT corporationID FROM rolebot_corp_library)
+	              AND (division4 IS NULL OR division4 IN ('', 'Company Store', '[SAL] Company Store')))`
+	stmts := []string{
+		`UPDATE entity e JOIN crpoffices o ON o.itemID = e.locationID
+		    SET e.flag = 117
+		  WHERE e.flag = 118 AND o.corporationID IN ` + scope,
+		`UPDATE corporation SET division4 = NULL
+		  WHERE division4 IN ('Company Store', '[SAL] Company Store')`,
+		`UPDATE rolebot_corp_srp SET status = 'lapsed' WHERE status = 'owed'`,
+	}
+	for _, s := range stmts {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("migrateCompanyStore: %w", err)
+		}
+	}
+	return evedb.SetServerSetting(ctx, db, settingCompanyStoreDone, "1")
 }

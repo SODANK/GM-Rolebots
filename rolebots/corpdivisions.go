@@ -18,7 +18,7 @@ import (
 
 // Per-corporation division profiles: the war chest. The desks' own divisions are
 // fixed (corpfactory.go, postables.go): Materials 1, Library 2, Production 3,
-// Company Store 4, Trade 5, Logistics 6 (the starbase kit and fuel), read as
+// Trade 5, Logistics 6 (the starbase kit and fuel; 4 and 7 are free), read as
 // constants by about 160 call sites; each is claimed only while its department
 // exists (deskNeedsForArms). A profile adds the war chest: the Armory (doctrine kits), the
 // Fleet Yard (barges and industrials lent for a mining op) and Spoils (loot
@@ -436,6 +436,11 @@ func moduleDivisionName(name string) bool {
 		}
 	}
 	for _, n := range starbaseDivisionNames {
+		if n == name {
+			return true
+		}
+	}
+	for _, n := range legacyDeskDivisionNames {
 		if n == name {
 			return true
 		}

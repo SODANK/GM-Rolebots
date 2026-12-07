@@ -226,7 +226,7 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 			if p.LevyOn {
 				levy = "levy on"
 			}
-			return fmt.Sprintf("reserve %.1f months, stipends %.0f%%, store +%.0f%%, buyback %.0f%% of value, %s, held %d day(s)",
+			return fmt.Sprintf("reserve %.1f months, stipends %.0f%%, cost-plus +%.0f%%, buyback %.0f%% of value, %s, held %d day(s)",
 				p.ReserveMonths, p.StipendShare*100, p.StoreMarkup*100, p.BuybackFrac*100, levy, p.HoldDays)
 		}
 	case cmdKindOreDrop:

@@ -120,7 +120,7 @@ func settingForms() []mgForm {
 			Write: writeTagsForm, Parse: parseTagsForm},
 		{Form: "budget", Icon: uiTile("07_12"), Title: "Budget", Short: "reserve, stipends, levy",
 			Note: "The reserve is months of office rent no division spends below; stipends are the share of the week's surplus handed to members; " +
-				"the store markup and the buyback fraction price the company store and the ore bought from members; the levy takes a cut of members' harvest sales.",
+				"the cost-plus margin prices the hulls built at cost-plus, the buyback fraction the ore bought from members; the levy takes a cut of members' harvest sales.",
 			Write: writeBudgetForm, Parse: parseBudgetForm},
 		{Form: "hangars", Icon: uiTile("17_01"), Title: "Hangars", Short: "where the war chest stands",
 			Note: "Which hangar the Armory, the Fleet Yard and Spoils stand in. Left automatic, the corporation places them where its fleets " +
@@ -185,7 +185,7 @@ func writeBudgetForm(p *mgPage, b *strings.Builder, _ corpArm) {
 	b.WriteString(p.heldLine(cmdKindBudget) + p.open("budget"))
 	b.WriteString(mgText("Reserve:", "reserve", p.cur("budget", "reserve", ""), 4, "months"))
 	b.WriteString(mgText("Stipends:", "stipend", p.cur("budget", "stipend", ""), 3, "%"))
-	b.WriteString(mgText("Store: cost +", "store", p.cur("budget", "store", ""), 3, "%"))
+	b.WriteString(mgText("Cost-plus: cost +", "store", p.cur("budget", "store", ""), 3, "%"))
 	b.WriteString(mgText("Buyback:", "buyback", p.cur("budget", "buyback", ""), 3, "% of value"))
 	b.WriteString(`<font size=3>Levy: </font><select name="levy">` + selOpt("", "off", p.cur("budget", "levy", "") == "") +
 		selOpt("1", "on", p.cur("budget", "levy", "") == "1") + `</select>`)

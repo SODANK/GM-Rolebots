@@ -20,7 +20,8 @@ const (
 	corpDivMaterials = 4   // division 1
 	corpDivLibrary   = 116 // division 2
 	corpDivProduct   = 117 // division 3
-	corpDivStore     = 118 // division 4
+	// Division 4 was the Company Store in earlier builds; it is free for the war chest now
+	// (migrateCompanyStore moved its stock to Production).
 	// corpDivTrade is the Trade desk's shelf (corptrade.go): goods a member hauled
 	// on the corporation's money, waiting to be listed. It is not the store's shelf,
 	// which corpstore.go sells to members at cost-plus.
@@ -32,25 +33,20 @@ var corpDivisionNames = map[int]string{
 	1: "Materials",
 	2: "Blueprint Library",
 	3: "Production",
-	4: "Company Store",
 	5: "Trade",
 }
 
-// deskDivisionNames is what a corporation's desks name, from its tags: the
-// industry desk names all five; a Trade desk names 5; a mining or hauling outfit
-// names 1 (where fleet ore, buy orders and deliveries arrive). Starbase
-// divisions 6 and 7 are named by the starbase desk (posceo.go). Pure.
-func deskDivisionNames(tags []string) map[int]string {
-	if hasIndustryDesk(tags) {
-		return corpDivisionNames
-	}
+// legacyDeskDivisionNames are desk names earlier builds wrote: still the module's to rename.
+var legacyDeskDivisionNames = []string{"Company Store"}
+
+// deskDivisionNames is what a corporation's desks name: each desk division its departments
+// claim (deskNeedsForArms). Logistics' division 6 is named by the starbase desk (posceo.go).
+// Pure.
+func deskDivisionNames(arms []corpArm, tradeDesk bool) map[int]string {
 	out := map[int]string{}
-	if tradeDeskTagged(tags) {
-		out[5] = corpDivisionNames[5]
-	}
-	for _, t := range tags {
-		if t == "mining" || t == "hauling" {
-			out[1] = corpDivisionNames[1]
+	for d := range deskNeedsForArms(arms, tradeDesk) {
+		if n, ok := corpDivisionNames[d]; ok {
+			out[d] = n
 		}
 	}
 	return out

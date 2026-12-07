@@ -78,6 +78,7 @@ const (
 	mkSRPDenied  = "srp_denied"
 	mkSRPLapsed  = "srp_lapsed"
 	mkSRPGranted = "srp_granted"
+	mkKitIssued  = "kit_issued"
 	mkDeath      = "death"
 	mkDemoted    = "demoted"
 	mkPromoted   = "promoted"
@@ -115,7 +116,7 @@ var moraleKindLabel = map[string]string{
 	mkXeno: "disliked corpmates", mkOutlawDrift: "corp turned outlaw", mkWar: "unwanted war",
 	mkTax: "tax", mkMisfit: "work it dislikes", mkSkipped: "skipped on payroll",
 	mkNoPayroll: "no payroll", mkPaid: "paid", mkSRPDenied: "SRP denied",
-	mkSRPLapsed: "SRP lapsed", mkSRPGranted: "SRP granted", mkDeath: "losses",
+	mkSRPLapsed: "SRP lapsed", mkSRPGranted: "SRP granted", mkKitIssued: "doctrine kit issued", mkDeath: "losses",
 	mkDemoted: "demoted", mkPromoted: "promoted", mkDividend: "dividend",
 	mkFleetWin: "fleet wins", mkSeated: "fleet seat", mkUnseated: "lost seat",
 	mkBook: "book bought for it", mkHead: "made department head",

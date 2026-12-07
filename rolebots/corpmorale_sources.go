@@ -15,7 +15,7 @@ import (
 // desks already write. Nothing here writes outside the ledger.
 //
 // Every corporation: deaths, fleet wins, fleet seats, books bought.
-// A bot CEO's: payroll, SRP, merit rank, dividends.
+// A bot CEO's: payroll, doctrine kits issued, merit rank, dividends.
 // A human-run one: ISK paid to the member, roles granted or taken.
 // An NPC chair's: the Director of Security appointment.
 
@@ -30,9 +30,9 @@ const (
 	mwSkipped    = 0.12
 	mwNoPayroll  = 0.04
 	mwPaid       = -0.06
-	mwSRPDenied  = 0.15
-	mwSRPLapsed  = 0.20
-	mwSRPGranted = -0.08
+	// mwKitIssued: the corporation put a ship under the member (corparmory_issue.go). The SRP
+	// weights stay for the ledger's older rows.
+	mwKitIssued = -0.08
 	mwPromoted   = -0.15
 	mwDemoted    = 0.05
 	mwDividend   = -0.05
@@ -40,7 +40,7 @@ const (
 	// moraleChequeWindowSec: the payroll books its cheques in one run that
 	// starts at lastPayrollAt.
 	moraleChequeWindowSec = 600
-	moraleSRPLookbackSec  = 60 * 86400
+	moraleKitLookbackSec  = 60 * 86400
 )
 
 // moraleEvents gathers every event and observation for one sample.
@@ -77,7 +77,7 @@ func (m *Mod) moraleEvents(ctx context.Context, cv moraleCorpView, members []mor
 		if err := add(m.moralePayroll(ctx, cv.CorpID, ids, cur)); err != nil {
 			return nil, err
 		}
-		if err := add(m.moraleSRP(ctx, cv.CorpID, byID, now)); err != nil {
+		if err := add(m.moraleKitIssued(ctx, cv.CorpID, byID, now)); err != nil {
 			return nil, err
 		}
 		if err := add(m.moraleMerit(ctx, cv.CorpID, byID, cells)); err != nil {
@@ -307,35 +307,27 @@ func (m *Mod) moralePayroll(ctx context.Context, corpID int64, ids []int64, cur 
 	return out, nil
 }
 
-func (m *Mod) moraleSRP(ctx context.Context, corpID int64, byID map[int64]*moraleMember, now int64) ([]moraleEvent, error) {
+// moraleKitIssued: a doctrine kit put in the member's hands (corparmory_issue.go).
+func (m *Mod) moraleKitIssued(ctx context.Context, corpID int64, byID map[int64]*moraleMember, now int64) ([]moraleEvent, error) {
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT killID, characterID, status, value FROM rolebot_corp_srp
-		 WHERE corporationID = ? AND lostAt >= ? AND status IN ('void', 'lapsed', 'granted')`,
-		corpID, now-moraleSRPLookbackSec)
+		SELECT issueID, characterID, value FROM rolebot_corp_issue
+		 WHERE corporationID = ? AND issuedAt >= ?`, corpID, now-moraleKitLookbackSec)
 	if err != nil {
-		return nil, fmt.Errorf("morale srp: %w", err)
+		return nil, fmt.Errorf("morale kits: %w", err)
 	}
 	defer rows.Close()
 	var out []moraleEvent
 	for rows.Next() {
-		var killID, charID int64
-		var status string
+		var issueID, charID int64
 		var value float64
-		if err := rows.Scan(&killID, &charID, &status, &value); err != nil {
+		if err := rows.Scan(&issueID, &charID, &value); err != nil {
 			return nil, err
 		}
 		if byID[charID] == nil {
 			continue
 		}
-		kind, w := mkSRPGranted, mwSRPGranted
-		switch status {
-		case "void":
-			kind, w = mkSRPDenied, mwSRPDenied
-		case "lapsed":
-			kind, w = mkSRPLapsed, mwSRPLapsed
-		}
-		out = append(out, moraleEvent{CharID: charID, Kind: kind, SrcKey: fmt.Sprintf("srp:%d:%s", killID, status),
-			Weight: w, Detail: fmt.Sprintf("SRP %s on a %.0f ISK loss", status, value)})
+		out = append(out, moraleEvent{CharID: charID, Kind: mkKitIssued, SrcKey: fmt.Sprintf("kit:%d", issueID),
+			Weight: mwKitIssued, Detail: fmt.Sprintf("issued a %.0f ISK doctrine kit", value)})
 	}
 	return out, rows.Err()
 }

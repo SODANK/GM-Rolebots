@@ -88,8 +88,10 @@ type Charter struct {
 	BuybackFrac    float64 // what the corporation bids for ore/minerals, as a share of their value
 	CapitalRisk    float64 // share of free capital the production power may commit
 	METarget       int     // the most material levels the library is researched to, and only while they pay
-	SRPCap         float64 // largest hull value the corporation replaces
-	StoreMarkup    float64 // company store margin over cost
+	// SRPCap is the dearest hull a doctrine fields (fleetdoctrine_db.go); the name is the Ship
+	// Replacement Program's, whose ceiling it was.
+	SRPCap      float64
+	StoreMarkup float64 // margin over cost on what the corporation sells at cost-plus
 
 	// What it bids for Zydrine and Megacyte over their value (corpdeep.go).
 	DeepPremium float64
@@ -368,11 +370,11 @@ func resolveCharter(p pilotIdentity) Charter {
 	why("Blueprint research", fmt.Sprintf("up to ME %d, while it pays", ch.METarget),
 		"patience — an unhurried CEO allows its library more research; each level must still save more than its wage")
 	ch.SRPCap = bend(p.trait(TraitLoyalty), 50e6, 20e6, 5e6)
-	why("Ship replacement", "hulls up to "+iskString(ch.SRPCap),
-		"loyalty — a devoted CEO replaces what its members lose flying for it")
+	why("Doctrine hulls", "up to "+iskString(ch.SRPCap),
+		"loyalty — a devoted CEO fields dearer ships for its members and builds them itself")
 	ch.StoreMarkup = bend(p.trait(TraitGreed), 0.02, 0.05, 0.10)
-	why("Company store", fmt.Sprintf("cost + %.0f%%", ch.StoreMarkup*100),
-		"envy — what the corporation charges its own members for what it builds")
+	why("Cost-plus margin", fmt.Sprintf("cost + %.0f%%", ch.StoreMarkup*100),
+		"envy — what the corporation charges over cost where it sells at cost-plus")
 	// Deep metals (corpdeep.go). Polarity: LOW greed is the generous.
 	ch.DeepPremium = bend(p.trait(TraitGreed), 1.5, 1.3, 1.15)
 	why("Bids for Zydrine and Megacyte", fmt.Sprintf("×%.2f their price", ch.DeepPremium),

@@ -44,8 +44,8 @@ const (
 	// priced at.
 	corpResearchFeeSkill = 4
 
-	// Board priorities. A starved type's copies outrank the company store's builds (50) and sit under
-	// replacements and the chair's orders (100). Shelf copies and research outrank market builds (0).
+	// Board priorities. A starved type's copies outrank internal-demand builds (50) and sit under
+	// the chair's orders (100). Shelf copies and research outrank market builds (0).
 	corpCopyStarvedPriority = 60
 	corpCopyShelfPriority   = 10
 	corpResearchPriority    = 5

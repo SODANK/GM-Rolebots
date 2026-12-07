@@ -9,28 +9,26 @@ import (
 	evedb "gurimoon/db"
 )
 
-// Where the factory's output goes: the ladder.
+// Where the factory's output goes: doctrines first, then the market.
 //
 // Finished goods land in the Production division and the production power routes them
-// each think, top first: (1) ship replacement (corpsrp.go), a hull owed to a member who
-// lost one flying for it; (2) the company store, what members use (read off their own
-// losses) moved to the Company Store division and sold at cost (rolebot_corp_cost) plus
-// the charter's markup as a public corporation sell order; (3) the market, listed at
+// each think. The doctrines come first, but not from here: a planned Armory or Fleet Yard kit
+// requisitions its parts, a part the library can build becomes a work order (routeReqToBuild,
+// corprequest.go), and its output is filed straight onto the kit's shelf (fileWorkOutput).
+// What lands here is everything else, for the market: listed at
 // the factory at market value (corptraderef.go) and never below cost. Output unsold past
 // corpStockAgedSec is walked to just under its region's trades (corpstock.go). The
-// store's targets feed the work board as internal demand (storeDemand).
+// market's earnings fund the capital program (corpprogram.go).
 
 const (
 	corpOrderStock   = "stock"
 	corpOrderProduct = "product"
-	corpOrderStore   = "store"
+	// corpOrderStore is the company store's order kind from earlier builds: only read, for
+	// the store orders still on the books (they are left to fill or expire).
+	corpOrderStore = "store"
 
-	storeLossWindowSec = 30 * 86400
-	storeTargetFrac    = 0.5 // keep half a month of losses on the shelf
-	storeMaxTypes      = 10
 	productListDays    = 30
 	productListPerPass = 6
-	storeRelistSec     = 24 * 3600
 )
 
 // corpUnitCost is what one unit of a product cost the corporation to make,
@@ -45,51 +43,6 @@ func (m *Mod) corpUnitCost(ctx context.Context, corpID, typeID int64) float64 {
 		return 0
 	}
 	return cost / float64(units)
-}
-
-// storeTarget is one type the store keeps, and how many.
-type storeTarget struct {
-	TypeID, BPTypeID int64
-	Target           int64
-}
-
-// storeTargets reads a month of member losses into shelf targets, for types
-// the library can build.
-func (m *Mod) storeTargets(ctx context.Context, corpID int64) []storeTarget {
-	cut := clock.Unix() - storeLossWindowSec
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT x.typeID, bt.blueprintTypeID, SUM(x.n) AS lost
-		  FROM (
-		        SELECT k.shipTypeID AS typeID, 1 AS n
-		          FROM killmails k
-		         WHERE k.victimCorpID = ? AND k.killTime >= ? AND k.isPod = 0
-		        UNION ALL
-		        SELECT i.typeID, i.quantity
-		          FROM killmails k
-		          JOIN killmail_items i ON i.killID = k.killID
-		         WHERE k.victimCorpID = ? AND k.killTime >= ?
-		       ) x
-		  JOIN invBlueprintTypes bt ON bt.productTypeID = x.typeID
-		  JOIN rolebot_corp_library l ON l.corporationID = ? AND l.bpTypeID = bt.blueprintTypeID
-		 GROUP BY x.typeID, bt.blueprintTypeID
-		 ORDER BY lost DESC
-		 LIMIT ?`, corpID, cut, corpID, cut, corpID, storeMaxTypes)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []storeTarget
-	for rows.Next() {
-		var t storeTarget
-		var lost float64
-		if rows.Scan(&t.TypeID, &t.BPTypeID, &lost) == nil {
-			t.Target = int64(math.Ceil(lost * storeTargetFrac))
-			if t.Target > 0 {
-				out = append(out, t)
-			}
-		}
-	}
-	return out
 }
 
 // corpStockOf is how many of a type the corporation holds at an office in
@@ -109,44 +62,11 @@ func (m *Mod) corpStockOf(ctx context.Context, corpID, officeID, typeID int64, k
 	return n + listed
 }
 
-// storeDemand is what the store is short of, as internal demand for the
-// work board.
-func (m *Mod) storeDemand(ctx context.Context, corpID int64) []buildPlanRow {
-	_, officeID := m.corpFactoryOffice(ctx, corpID)
-	if officeID == 0 {
-		return nil
-	}
-	var out []buildPlanRow
-	for _, t := range m.storeTargets(ctx, corpID) {
-		have := m.corpStockOf(ctx, corpID, officeID, t.TypeID, corpOrderStore, corpDivStore, corpDivProduct)
-		short := t.Target - have
-		if short <= 0 {
-			continue
-		}
-		portion, _ := evedb.GetTypePortionSize(ctx, m.db, t.TypeID)
-		portion = max(portion, 1)
-		out = append(out, buildPlanRow{BPTypeID: t.BPTypeID, ProductTypeID: t.TypeID,
-			Wanted: int((short + portion - 1) / portion), Priority: 50, Purpose: "store"})
-	}
-	return out
-}
-
 // ceoOutput routes the Production division down the ladder.
 func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
 	stationID, officeID := m.corpFactoryOffice(ctx, c.CorpID)
 	if stationID == 0 {
 		return nil
-	}
-	// 1. Replacements owed.
-	if err := m.ceoSRP(ctx, c, ch, stationID, officeID); err != nil {
-		return err
-	}
-	// 2. Stock the store up to its targets, then list the store.
-	for _, t := range m.storeTargets(ctx, c.CorpID) {
-		inStore := m.corpStockOf(ctx, c.CorpID, officeID, t.TypeID, corpOrderStore, corpDivStore)
-		if move := t.Target - inStore; move > 0 {
-			m.moveCorpStock(ctx, c.CorpID, officeID, t.TypeID, corpDivProduct, corpDivStore, move)
-		}
 	}
 	ceo, err := m.loadRun(ctx, c.CharID)
 	if err != nil || ceo == nil {
@@ -212,23 +132,15 @@ func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
 			if open > 0 {
 				continue
 			}
-			// The store's order is public (the client does not limit a sell order to members), so
-			// a type is restocked at most once a day, capping what an outsider can take.
-			if kind == corpOrderStore &&
-				clock.Unix()-m.lastCEOActionOn(ctx, c.CorpID, "store", l.typeID) < storeRelistSec {
-				continue
-			}
 			cost := m.corpUnitCost(ctx, c.CorpID, l.typeID)
 			// What the type has really traded for where it is listed, not the
 			// book's stale asks (corptraderef.go).
 			value := m.productTradeValue(ctx, l.typeID, m.stationRegionID(ctx, stationID))
 			price := corpListPrice(kind, cost, value, ch.StoreMarkup)
-			// The store sells to members at cost-plus; everything else is priced for the market and
-			// never under the regional NPC band (npcanchor.go), since TypeValueOf reads bot-dust asks.
-			if kind != corpOrderStore {
-				price, _ = liftToAnchor(price, m.askAnchor(ctx, stationID, l.typeID),
-					npcAnchorFrac(defaultTuning()))
-			}
+			// Priced for the market and never under the regional NPC band (npcanchor.go), since
+			// TypeValueOf reads bot-dust asks.
+			price, _ = liftToAnchor(price, m.askAnchor(ctx, stationID, l.typeID),
+				npcAnchorFrac(defaultTuning()))
 			if price <= 0 {
 				continue
 			}
@@ -242,9 +154,6 @@ func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
 			}
 			listed++
 			line := lineSales
-			if kind == corpOrderStore {
-				line = lineStore
-			}
 			if filled := out.FilledQty; filled > 0 {
 				v := 0.0
 				for _, f := range out.Fills {
@@ -263,20 +172,13 @@ func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
 					return err
 				}
 			}
-			what, verb := "on the market", "list"
-			if kind == corpOrderStore {
-				what, verb = "in the company store, at cost", "store"
-			}
-			m.ceoLog(ctx, c, powerProduction, verb, l.typeID, price*float64(l.qty),
-				"put %d× %s up %s for %s each", l.qty, m.typeNameOr(ctx, l.typeID), what, iskString(price))
+			m.ceoLog(ctx, c, powerProduction, "list", l.typeID, price*float64(l.qty),
+				"put %d× %s up on the market for %s each", l.qty, m.typeNameOr(ctx, l.typeID), iskString(price))
 		}
 		return nil
 	}
 	list := func(stationID, officeID, flag int64, kind string) error {
 		return listWhere(stationID, officeID, flag, kind, "g.categoryID NOT IN (9, 25)")
-	}
-	if err := list(stationID, officeID, corpDivStore, corpOrderStore); err != nil {
-		return err
 	}
 	if err := list(stationID, officeID, corpDivProduct, corpOrderProduct); err != nil {
 		return err
@@ -294,7 +196,7 @@ func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
 		}
 	}
 	// What another Industry base built sits in its own Production division and is listed
-	// from there (corpbuildbases.go). Replacements and the store are built at the factory.
+	// from there (corpbuildbases.go). Doctrine parts are built at the factory.
 	bases := map[int64]bool{stationID: true}
 	for _, st := range m.industryBaseStations(ctx, c.CorpID) {
 		if st == stationID {
@@ -391,9 +293,9 @@ func (m *Mod) lastCEOActionOn(ctx context.Context, corpID int64, verb string, su
 	return at
 }
 
-// corpListPrice is what the corporation asks for one unit: the company store
-// sells at cost plus the markup (or just under market plus the markup for a
-// type it has no cost record for); the market listing is market value, never
+// corpListPrice is what the corporation asks for one unit: a legacy store order
+// was cost plus the markup (or just under market plus the markup for a type with
+// no cost record); the market listing is market value, never
 // below what the unit cost to make. Pure, for the test.
 func corpListPrice(kind string, cost, value, markup float64) float64 {
 	price := math.Max(value, cost*1.02)

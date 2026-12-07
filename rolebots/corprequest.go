@@ -16,7 +16,8 @@ import (
 // into that division (installCorpJob), a human picks it in the S&I window's Output dropdown
 // (armIndustryRoles). A requisition (posreq.go) is something to have: when the library
 // holds the print and building costs less than buying, it becomes a work order
-// (routeReqToBuild) and sits 'building'. Output delivered elsewhere is still paid and then
+// (routeReqToBuild) and sits 'building'. A doctrine kit's line is built whenever the
+// library can: the corporation's own industry is kept for its doctrines. Output delivered elsewhere is still paid and then
 // filed where it was asked for (fileWorkOutput).
 
 // reqStatusBuilding is a requisition being made by its work order rather than
@@ -34,7 +35,7 @@ const reqRouteCheckSec = 3600
 const reqBuildMargin = 0.9
 
 // workPriorityRequest is the board priority of a requested build: ahead of
-// market work, the same as a replacement owed (SRP).
+// market work.
 const workPriorityRequest = 5
 
 var reqRouteChecked sync.Map // reqID to unix time last routed
@@ -129,6 +130,12 @@ func reqBuildable(r requisition) bool {
 	return r.Status == "open" && r.OrderID == 0 && r.BuyerID == 0 && r.left() > 0
 }
 
+// reqBuildFirst reports whether a line is built whatever the market charges: a
+// doctrine kit's part, which the corporation's industry exists to supply. Pure.
+func reqBuildFirst(r requisition) bool {
+	return r.RefKind == "kit"
+}
+
 // reqBuildWins is the build-or-buy call: build when one unit costs at most
 // reqBuildMargin of what the market charges. Pure.
 func reqBuildWins(unitBuild, unitMarket float64) bool {
@@ -136,7 +143,8 @@ func reqBuildWins(unitBuild, unitMarket float64) bool {
 }
 
 // routeReqToBuild turns an open requisition into a work order when the
-// corporation can make the goods for less than it would pay for them.
+// corporation can make the goods for less than it would pay for them, or the
+// goods are a doctrine kit's (reqBuildFirst).
 // Reports whether it did; a line it leaves goes on to be bought as before.
 func (m *Mod) routeReqToBuild(ctx context.Context, c *corpCEO, ch Charter, r *requisition) bool {
 	if !reqBuildable(*r) {
@@ -175,7 +183,7 @@ func (m *Mod) routeReqToBuild(ctx context.Context, c *corpCEO, ch Charter, r *re
 			bigNoTape = true
 		}
 	}
-	if !bigNoTape && !reqBuildWins(unitBuild, unitMarket) {
+	if !bigNoTape && !(reqBuildFirst(*r) && unitBuild > 0) && !reqBuildWins(unitBuild, unitMarket) {
 		return false
 	}
 	runs := int(math.Ceil(float64(r.left()) / float64(row.Portion)))

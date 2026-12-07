@@ -337,18 +337,15 @@ func (m *Mod) prodOpen(ctx context.Context, c *corpCEO, ch Charter) (*prodWindow
 }
 
 // prodBuild posts the build orders and answers the types the board can build. A human chair's head
-// commits nothing that takes weeks: no print fund, no capital program, no ship replacements.
+// commits nothing that takes weeks: no print fund, no capital program, no doctrine builds.
 func (m *Mod) prodBuild(ctx context.Context, c *corpCEO, ch Charter, w *prodWindow) map[int64]bool {
 	human := c.Origin == ceoOriginHuman
-	// Internal demand first: replacements owed, the store's shelf, then what the roster near the bases
-	// cannot buy (ledgerDemand). Ledger claims are renewed for open orders and released for the rest.
+	// Internal demand first. The doctrines' kits come ahead of all of it as requested work orders
+	// (routeReqToBuild, workPriorityRequest); here, what the roster near the bases cannot buy
+	// (ledgerDemand). Ledger claims are renewed for open orders
+	// and released for the rest.
 	m.keepCorpDemandClaims(ctx, c.CorpID, w.open)
-	var internal []buildPlanRow
-	if !human {
-		internal = m.srpDemand(ctx, c.CorpID)
-		internal = append(internal, m.storeDemand(ctx, c.CorpID)...)
-	}
-	internal = append(internal, m.ledgerDemand(ctx, c)...)
+	internal := m.ledgerDemand(ctx, c)
 	if !human {
 		// A capital program's components and hull (corpprogram.go).
 		internal = append(internal, m.programDemand(ctx, c.CorpID)...)
@@ -1211,7 +1208,7 @@ func (m *Mod) printsHeldElsewhere(ctx context.Context, corpID int64) map[int64]b
 }
 
 // boardExtras are the non-order lines of the Production Board: what the
-// corporation is buying, and what it has replaced lately.
+// corporation is buying, and what its factory builds first.
 func (m *Mod) boardExtras(ctx context.Context, corpID int64, ch Charter) []string {
 	var out []string
 	if bids := m.buybackSummary(ctx, corpID); len(bids) > 0 {
@@ -1220,7 +1217,7 @@ func (m *Mod) boardExtras(ctx context.Context, corpID int64, ch Charter) []strin
 	}
 	out = append(out, `<br>The live board is on your Corporate Portal: <a href="`+esp.IGBHost()+`/corp/industry">Industry</a>.`)
 	if ch.SRPCap > 0 {
-		out = append(out, fmt.Sprintf("<br>Ship replacement: hulls up to %s lost flying for the corporation are replaced from its own production.", iskString(ch.SRPCap)))
+		out = append(out, fmt.Sprintf("<br>Doctrines: the factory builds the Armory's hulls (up to %s) and their fittings first; everything else goes to market.", iskString(ch.SRPCap)))
 	}
 	return out
 }
@@ -1236,13 +1233,13 @@ type ledgerWant struct {
 
 // corpLedgerWants reads the ledger rows a corporation may take: blueprint-backed, still wanted,
 // asked for recently, unclaimed (or claimed by this corporation, claimant -corpID), and last asked
-// for in a region it works in (srpRegions). A row with no region counts everywhere. Biggest first.
+// for in a region it works in (corpWorkRegions). A row with no region counts everywhere. Biggest first.
 func (m *Mod) corpLedgerWants(ctx context.Context, corpID int64) []ledgerWant {
 	now := clock.Unix()
 	w := demandWantedSQL("d", now)
 	args := []any{-corpID, now - industryClaimTTLSec, now - industryDemandMaxAgeSec}
 	where := "d.lastRegionID = 0"
-	if regions := m.srpRegions(ctx, corpID); len(regions) > 0 {
+	if regions := m.corpWorkRegions(ctx, corpID); len(regions) > 0 {
 		ids := make([]int64, 0, len(regions))
 		for r := range regions {
 			ids = append(ids, r)

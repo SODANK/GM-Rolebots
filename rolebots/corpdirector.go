@@ -267,7 +267,8 @@ func (m *Mod) ceoIndustryStaff(ctx context.Context, c *corpCEO, ch Charter, fact
 	if err := m.saveCorpPolicyRow(ctx, p); err != nil {
 		return err
 	}
-	m.nameCorpDivisions(ctx, c.CorpID, facts.Name, deskDivisionNames(facts.Policy.Tags))
+	m.nameCorpDivisions(ctx, c.CorpID, facts.Name,
+		deskDivisionNames(m.corpArmsNow(ctx, c.CorpID, facts), tradeDeskTagged(facts.Policy.Tags)))
 	return nil
 }
 
@@ -331,11 +332,7 @@ func (m *Mod) nameCorpDivisions(ctx context.Context, corpID int64, corpName stri
 			continue
 		}
 		owned := !cur.Valid || cur.String == ""
-		for _, n := range corpDivisionNames {
-			if untagDivName(cur.String) == n {
-				owned = true
-			}
-		}
+		owned = owned || moduleDivisionName(cur.String)
 		if !owned {
 			continue // a human named it; it is theirs
 		}

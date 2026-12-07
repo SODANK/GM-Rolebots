@@ -144,7 +144,7 @@ func (m *Mod) ceoSweepCorpOrders(ctx context.Context, c *corpCEO) error {
 		if now-last < corpOrderPatienceSec {
 			continue
 		}
-		// The company store sells at cost plus its markup and never chases the market down;
+		// A legacy store order sells at cost plus its markup and never chases the market down;
 		// factory output never goes below what it cost to make (corpstore.go).
 		if t.kind == corpOrderStore {
 			continue

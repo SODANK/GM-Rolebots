@@ -27,7 +27,7 @@ type ceoIndustryView struct {
 	Work                     []ceoWorkRow
 	Buying                   []string
 	POs                      int
-	SRPOwed, SRPGranted      int
+	KitsReady, KitsIssued    int
 	WagesWeek                string
 	Department               []ceoDeptRow
 }
@@ -88,8 +88,8 @@ func (m *Mod) ceoIndustryView(ctx context.Context, corpID int64, facts *CorpFact
 	_ = m.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM rolebot_corp_po WHERE corporationID = ? AND status = 'open'`, corpID).Scan(&v.POs)
 	_ = m.db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(status = 'owed'), 0), COALESCE(SUM(status = 'granted'), 0)
-		  FROM rolebot_corp_srp WHERE corporationID = ?`, corpID).Scan(&v.SRPOwed, &v.SRPGranted)
+		SELECT COALESCE(SUM(status = 'ready'), 0), COALESCE(SUM(status = 'issued'), 0)
+		  FROM rolebot_corp_kit WHERE corporationID = ?`, corpID).Scan(&v.KitsReady, &v.KitsIssued)
 	var wages float64
 	_ = m.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(wage), 0) FROM rolebot_corp_wages WHERE corporationID = ? AND paidAt > ?`,
@@ -113,7 +113,7 @@ const tmplCEOIndustry = `{{with .Industry}}
   · <b>Factory:</b> {{if .Factory}}{{.Factory}}{{else}}none — no office at a station with lines{{end}}
   · <b>Library:</b> {{.Library}} print(s){{if .POs}} · {{.POs}} on order{{end}}</p>
   {{if .Fund}}<p><b>Print fund:</b> {{.Fund}}</p>{{end}}
-  <p><b>Work credited this week:</b> {{.WagesWeek}} · <b>Ships replaced:</b> {{.SRPGranted}}{{if .SRPOwed}} ({{.SRPOwed}} owed){{end}}</p>
+  <p><b>Work credited this week:</b> {{.WagesWeek}} · <b>Doctrine kits:</b> {{.KitsReady}} ready, {{.KitsIssued}} issued</p>
   {{if .Work}}
   <table class="tbl" style="font-size:12px">
     <tr><th>Work order</th><th>Kind</th><th>For</th><th>Done</th><th>Wage</th></tr>

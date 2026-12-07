@@ -159,7 +159,7 @@ func (m *Mod) industryBody(ctx context.Context, r *http.Request, c *corpCEO, cor
 	}
 	if ch.SRPCap > 0 {
 		desk.Rows = append(desk.Rows, []string{"",
-			igbF3("hulls up to " + esp.ISKShort(ch.SRPCap) + " ISK lost flying for the corporation"), pg.soft("ship replacement")})
+			igbF3("hulls up to " + esp.ISKShort(ch.SRPCap) + " ISK, built for the Armory"), pg.soft("doctrines")})
 	}
 	desk.Rows = append(desk.Rows, []string{"", igbF3(fmt.Sprintf("%d print(s)", library)), pg.soft("library")})
 	if p, err := m.loadCorpPolicy(ctx, corpID); err == nil && p.DirectorID != 0 {

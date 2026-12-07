@@ -101,10 +101,10 @@ func (m *Mod) corpProvidesHauler(ctx context.Context, lb *botRun, corpID int64, 
 		_ = m.db.QueryRowContext(ctx, `
 			SELECT e.typeID FROM entity e
 			JOIN invTypes t ON t.typeID = e.typeID
-			WHERE e.ownerID = ? AND e.locationID = ? AND e.flag IN (?, ?) AND e.quantity > 0
+			WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.quantity > 0
 			  AND t.groupID IN (`+placeholders(len(industrialGroupIDs))+`)
 			ORDER BY COALESCE(t.capacity, 0) DESC LIMIT 1`,
-			append([]any{corpID, officeID, corpDivProduct, corpDivStore}, int64Args(industrialGroupIDs)...)...).Scan(&typeID)
+			append([]any{corpID, officeID, corpDivProduct}, int64Args(industrialGroupIDs)...)...).Scan(&typeID)
 		if typeID != 0 {
 			itemID, herr := m.handOverHull(ctx, corpID, officeID, stationID, target, typeID)
 			if herr == nil && itemID != 0 {
