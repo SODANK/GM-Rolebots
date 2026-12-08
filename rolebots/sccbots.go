@@ -39,8 +39,8 @@ const (
 	sccMakerRequoteSec = 3600 // per maker
 	sccMakerPickSec    = 3600 // the maker set is re-chosen hourly
 	sccListCooldownSec = 3 * 86400
-	sccCarefulMaxRisk  = 0.08 // BBB
-	sccOfferDayFrac    = 0.02 // of the issue per treasury offering
+	sccCarefulMaxRisk  = 0.08                 // BBB
+	sccOfferDayFrac    = shareOfferDayDefault // of the issue per treasury offering
 	sccLotteryChance   = 0.05
 	sccLotteryMinCash  = 50e6
 	sccMaxPlacements   = 2
@@ -312,6 +312,26 @@ func (m *Mod) sccTreasury(ctx context.Context, c *corpCEO, ch Charter, l evedb.S
 	if c.Paused || c.PowersOff[powerShares] {
 		return
 	}
+	m.sccTreasuryRun(ctx, shareDeskTerms{c: c, ch: ch, sell: true, buy: true, offerDay: sccOfferDayFrac}, l)
+}
+
+// sccChairTreasury is a human chair's treasury on the exchange, run by the head of Finance on the
+// Shares order's terms (corpfinance.go): its offering and its buy-back bid, once listed.
+func (m *Mod) sccChairTreasury(ctx context.Context, t shareDeskTerms) {
+	if t.c == nil || !m.sccBotsOn(ctx) {
+		return
+	}
+	l, has, err := evedb.GetSCCListing(ctx, m.db, t.c.CorpID)
+	if err != nil || !has || l.Status != evedb.SCCListingListed {
+		return
+	}
+	m.sccTreasuryRun(ctx, t, l)
+}
+
+// sccTreasuryRun is the treasury's two orders on the terms given: an offering only while it sells,
+// a buy-back bid only while it buys.
+func (m *Mod) sccTreasuryRun(ctx context.Context, t shareDeskTerms, l evedb.SCCListing) {
+	c, ch := t.c, t.ch
 	corpID := c.CorpID
 	// An issuer trades its own stock only through an office at a Stock Exchange
 	// (corpexchangeoffice.go): without one, nothing new goes on the book and what
@@ -366,6 +386,9 @@ func (m *Mod) sccTreasury(ctx context.Context, c *corpCEO, ch Charter, l evedb.S
 	// The offering.
 	m.sccTreasuryNote(c, corpID, askOK, ceiling, band, q.Book)
 	switch {
+	case !t.sell || t.offerDay <= 0:
+		// The chair has stopped the offering: what stands comes down.
+		cancel(ask)
 	case !askOK:
 		// Today's ceiling is above the band: the stock is far under book. A standing
 		// ask inside the band stays; one the band has left is pulled.
@@ -376,7 +399,7 @@ func (m *Mod) sccTreasury(ctx context.Context, c *corpCEO, ch Charter, l evedb.S
 		cancel(ask)
 		_, treasury, _ := m.corpShareCounts(ctx, corpID)
 		sellable := treasurySellable(q.Issued, treasury, ch.ControlFloor)
-		place(false, askPx, min(sellable, max(1, int64(float64(q.Issued)*sccOfferDayFrac))), 1)
+		place(false, askPx, min(sellable, max(1, int64(float64(q.Issued)*t.offerDay))), 1)
 	}
 
 	// The market is the cheapest ask that is not the treasury's own offering (a
@@ -392,7 +415,7 @@ func (m *Mod) sccTreasury(ctx context.Context, c *corpCEO, ch Charter, l evedb.S
 		}
 	}
 	var qty int64
-	if bidOK {
+	if bidOK && t.buy {
 		qty = sccBuybackSize(q.Book, market, bidPx, m.buybackAllowance(ctx, corpID, ch),
 			m.corpWallet(ctx, corpID), q.Issued, sccWeekVolume(ctx, m, corpID), rules.BrokerFee)
 	}

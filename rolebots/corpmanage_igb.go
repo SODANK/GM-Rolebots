@@ -391,6 +391,7 @@ var manageForms []mgForm
 
 func init() {
 	manageForms = append(manageForms, divisionForms()...)
+	manageForms = append(manageForms, financeForms()...)
 	manageForms = append(manageForms, settingForms()...)
 }
 

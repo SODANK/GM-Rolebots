@@ -20,7 +20,8 @@ import (
 //
 // The bulletins and the weekly report run here too (newsDesk), signed by the acting bot for the chair.
 //
-// What never runs here whoever is in charge: the think, tax, payroll, dividends and shares, offices
+// The share desk runs here only for a bot heading Finance, on the chair's Shares order (corpfinance.go).
+// What never runs here whoever is in charge: the think, tax, payroll, offices
 // and headquarters, identity, diplomacy, war, sieges, planting or taking down a starbase, locking
 // prints down. What touches people or goods beyond the division's own orders (listing hangar stock,
 // answering applications, stipends) runs only where the appointment says so (headFlag*).
@@ -270,9 +271,12 @@ func chairDeskNames(h corpHead) []string {
 		}
 		return out
 	case armFinance:
+		// The share desk runs on the chair's Shares order, when there is one (corpfinance.go).
+		out := []string{"shares"}
 		if h.Flags&headFlagStipend != 0 {
-			return []string{"stipends"}
+			out = append(out, "stipends")
 		}
+		return out
 	}
 	return nil
 }
@@ -331,6 +335,8 @@ func (m *Mod) chairDesk(ctx context.Context, c *corpCEO, ch Charter, h corpHead)
 			err = m.workHRDesk(ctx, c, ch, hrReader{CharID: h.CharID, Accepts: hrOfficerPerPass, DelaySec: hrOfficerDelaySec})
 		case "stipends":
 			err = m.chairStipends(ctx, c, ch)
+		case "shares":
+			err = m.chairShares(ctx, c)
 		}
 		if err != nil {
 			return err

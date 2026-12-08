@@ -6,9 +6,9 @@ package rolebots
 // station offering the Stock Exchange service (bit 256), as a player at the station desk
 // does, and pays that desk's operator fee (evedb.SCCDeskOperator). Any bot docked at a
 // desk for its own reasons reviews there when its review is due (sccDeskVisit, from the
-// dock and the visit home); a trader whose review is overdue, or that carries its
-// corporation's orders (sccmandate.go), flies to one as a trade errand (sccDeskTrip,
-// trade.exchange). Makers, news reactions, member buys of their own corporation and a
+// dock and the visit home); a trader whose review is overdue flies to one as a trade
+// errand (sccDeskTrip, trade.exchange), and a Finance pilot carrying its corporation's
+// orders (sccmandate.go) flies to the exchange office ahead of its plan (sccMandateDue). Makers, news reactions, member buys of their own corporation and a
 // broke pilot's sale stay remote at the flat fee.
 
 import (
@@ -193,8 +193,8 @@ func sccPickDesk(sites []sccDeskSite, usable func(sccDeskSite) (float64, bool)) 
 // sccDeskTrip is the trader's exchange errand, asked by tradePlan before it looks for a
 // run. A trader already at a desk does its business there and moves on. Otherwise it
 // returns the station to fly to: its corporation's exchange office when it carries (or
-// now takes) the corporation's orders, else the nearest desk when its own review is
-// overdue. 0 when there is no errand.
+// now takes) the corporation's orders, which only a Finance pilot does, else the nearest
+// desk when its own review is overdue. 0 when there is no errand.
 func (m *Mod) sccDeskTrip(ctx context.Context, b *botRun) (stationID, systemID int64, why string) {
 	if b == nil || !m.sccBotsOn(ctx) {
 		return 0, 0, ""
@@ -233,6 +233,34 @@ func (m *Mod) sccDeskTrip(ctx context.Context, b *botRun) (stationID, systemID i
 		return 0, 0, ""
 	}
 	return site.StationID, site.SystemID, "to review its portfolio"
+}
+
+// sccMandateDue is plan()'s pre-emption for the corporation's Stock Exchange orders: a Finance
+// pilot carrying them, or taking them now, flies to the exchange office; one docked there already
+// places them on the spot. Everybody outside Finance pays a map read.
+func (m *Mod) sccMandateDue(ctx context.Context, b *botRun) (bool, error) {
+	if b == nil || b.State == nil || !sccMandateCarrier(b.CharID, b.CorpID) || !m.sccBotsOn(ctx) {
+		return false, nil
+	}
+	md, ok := m.sccMandateFor(ctx, b)
+	if !ok {
+		return false, nil
+	}
+	if md.StationID == b.StationID {
+		m.sccDeskVisit(ctx, b)
+		return false, nil
+	}
+	sys, ok := m.sccDeskStations(ctx)[md.StationID]
+	if !ok {
+		return false, nil
+	}
+	st := b.State
+	st.Activity = ActTrade
+	st.Data = idleData(st.Data)
+	m.logBot(b.CharID, logInfo, "corp", "heading for the Stock Exchange at %s with the corporation's orders",
+		m.stationLabel(ctx, md.StationID))
+	sccNoteDeskTrip()
+	return true, m.beginTravel(ctx, b, sys, md.StationID, string(TaskTradeExchange))
 }
 
 // sccNoteDeskTrip counts a trip planned to a desk, for the admin page.

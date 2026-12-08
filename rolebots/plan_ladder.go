@@ -92,6 +92,10 @@ var planLadder = []preempt{
 	// not dispatched.
 	{name: "dispatch", cat: "courier", msg: "taking a dispatched courier contract", fn: (*Mod).dispatchDue},
 
+	// The corporation's orders for the Stock Exchange (sccmandate.go): a Finance pilot carries them
+	// to the exchange office. Sales never does. A map read for everyone outside Finance.
+	{name: "scc-mandate", cat: "corp", msg: "carrying the corporation's stock orders", fn: (*Mod).sccMandateDue},
+
 	// A player's fleet outranks the gang gate, so this sits above it but below the
 	// collections. A conscript with no standing order still lands here: its default duty is
 	// to stay with the fleet, not to fall through to planSolo.

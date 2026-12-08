@@ -483,7 +483,7 @@ func (m *Mod) sellShares(ctx context.Context, c *corpCEO, ch Charter, buyerID in
 	held := evedb.ShareHolding(ctx, m.db, buyerID, corpID)
 	qty, short := shareSaleSize(budget, q.Ask,
 		treasurySellable(q.Issued, q.Treasury, ch.ControlFloor),
-		holderRoom(q.Issued, held, m.shareMaxHolderPct(ctx), buyerID == c.CharID))
+		holderRoom(q.Issued, held, m.shareMaxHolderPct(ctx), m.shareIsCEO(ctx, c, buyerID)))
 	if short > 0 {
 		m.noteShareFlow(ctx, corpID, 0, 0, float64(short)*q.Ask)
 	}
@@ -618,26 +618,23 @@ func (m *Mod) creditSharesInKind(ctx context.Context, corpID, holderID int64, va
 
 // ── members on their visit home ──────────────────────────────────────────────
 
-// investInCorp is a docked member's visit-home purchase of its managed
-// corporation's stock, out of whatever its shopping left over. Silent and
-// cheap for everyone else: the CEO index is in memory.
+// investInCorp is a docked member's visit-home purchase of its corporation's
+// stock, out of whatever its shopping left over: from a bot CEO's treasury, or a
+// human chair's while its Shares order sells (corpfinance.go). Silent and cheap
+// for everyone else: the CEO indexes are in memory.
 func (m *Mod) investInCorp(ctx context.Context, b *botRun) {
-	if b == nil || b.CorpID == 0 || !sharesEnabled() {
-		return
-	}
-	ceoID, ok := managedCEO(b.CorpID)
-	if !ok {
-		return
-	}
-	c, _ := getCEO(ctx, m.db, b.CorpID)
-	if c == nil || c.Paused || c.PowersOff[powerShares] {
+	if b == nil || b.CorpID == 0 || !sharesEnabled() || !shareDeskRun(b.CorpID) {
 		return
 	}
 	balance, err := evedb.GetCharBalance(ctx, m.db, b.CharID)
 	if err != nil || balance <= investFoundingAboveISK {
 		return
 	}
-	ch := ceoCharterOf(ctx, m, c)
+	t, open := m.shareDesk(ctx, b.CorpID)
+	if !open || !t.sell {
+		return
+	}
+	c, ch := t.c, t.ch
 	corpBal, err := evedb.GetCorpBalance(ctx, m.db, b.CorpID)
 	if err != nil {
 		return
@@ -655,7 +652,7 @@ func (m *Mod) investInCorp(ctx context.Context, b *botRun) {
 		SELECT COALESCE(SUM(amount), 0) FROM rolebot_corp_ledger
 		 WHERE corporationID = ? AND line = ? AND counterID = ? AND at >= ?`,
 		b.CorpID, lineShares, b.CharID, clock.Unix()-shareWeekSec).Scan(&spent)
-	founder := b.CharID == ceoID
+	founder := c.Origin != ceoOriginHuman && b.CharID == c.CharID
 	budget := investFor(balance, b.Tune, founder, founding, spent, m.shareYield(ctx, b.CorpID, q))
 	if budget <= 0 {
 		return
@@ -693,10 +690,11 @@ func (m *Mod) divestShares(ctx context.Context, b *botRun) {
 		if h.corpID == b.CorpID || clock.Unix()-h.lastAt < divestEverySec {
 			continue
 		}
-		c, _ := getCEO(ctx, m.db, h.corpID)
-		if c == nil || c.Paused || c.PowersOff[powerShares] {
+		t, open := m.shareDesk(ctx, h.corpID)
+		if !open {
 			continue
 		}
+		c, ch := t.c, t.ch
 		n := divestFor(h.shares, b.Tune)
 		if n <= 0 {
 			continue
@@ -706,7 +704,6 @@ func (m *Mod) divestShares(ctx context.Context, b *botRun) {
 			// every holding as an ex-member's stake, which is wrong for an investor's.
 			continue
 		}
-		ch := ceoCharterOf(ctx, m, c)
 		qty, got, err := m.redeemShares(ctx, c, ch, b.CharID, n, m.charNameOr(ctx, b.CharID))
 		// Stamp the week whether or not the corporation could pay: an
 		// ex-member asks once a week, it does not queue at the door.
@@ -743,11 +740,11 @@ func (m *Mod) liquidateShares(ctx context.Context, b *botRun, target float64) {
 			}
 			continue
 		}
-		c, _ := getCEO(ctx, m.db, h.corpID)
-		if c == nil || c.Paused || c.PowersOff[powerShares] {
+		t, open := m.shareDesk(ctx, h.corpID)
+		if !open {
 			continue
 		}
-		ch := ceoCharterOf(ctx, m, c)
+		c, ch := t.c, t.ch
 		q, err := m.corpShareQuote(ctx, h.corpID, ch)
 		if err != nil || q.Bid < 1 {
 			continue
@@ -765,7 +762,7 @@ type botHolding struct {
 	corpID, shares, lastAt int64
 }
 
-// botHoldings is every managed corporation's stock a pilot holds.
+// botHoldings is every stock a pilot holds whose corporation a share desk could run.
 func (m *Mod) botHoldings(ctx context.Context, charID int64) []botHolding {
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT s.corporationID, s.shares, COALESCE(e.lastAt, 0)
@@ -780,7 +777,7 @@ func (m *Mod) botHoldings(ctx context.Context, charID int64) []botHolding {
 	for rows.Next() {
 		var h botHolding
 		if rows.Scan(&h.corpID, &h.shares, &h.lastAt) == nil {
-			if _, ok := managedCEO(h.corpID); ok {
+			if shareDeskRun(h.corpID) {
 				out = append(out, h)
 			}
 		}
@@ -798,45 +795,14 @@ func (m *Mod) ceoShares(ctx context.Context, c *corpCEO, ch Charter, review bool
 	if !sharesEnabled() {
 		return nil
 	}
-	corpID := c.CorpID
-	st := m.loadShareState(ctx, corpID)
-	now := clock.Unix()
-
-	if !st.FounderGranted {
+	if !m.loadShareState(ctx, c.CorpID).FounderGranted {
 		if err := m.grantFounderStake(ctx, c, ch); err != nil {
 			return err
 		}
 	}
-
-	if review {
-		forgetShareQuote(corpID)
-	}
-	q, err := m.corpShareQuote(ctx, corpID, ch)
+	q, sellable, st, err := m.shareReview(ctx, c, ch, review)
 	if err != nil {
 		return err
-	}
-	if review && q.Outstanding > 0 {
-		_, _ = m.db.ExecContext(ctx, `
-			INSERT INTO rolebot_share_book (corporationID, day, book) VALUES (?, ?, ?)
-			ON DUPLICATE KEY UPDATE book = VALUES(book)`, corpID, shareDay(now), q.Book)
-		_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_share_book WHERE corporationID = ? AND day < ?`,
-			corpID, shareDay(now)-shareBookKeepDays)
-	}
-
-	sellable := treasurySellable(q.Issued, q.Treasury, ch.ControlFloor)
-	if review && now-st.WeekStart >= shareWeekSec {
-		p := adaptPremium(st.Premium, ch.PremiumMax, st.WeekSold, sellable, st.WeekRedeemed, st.UnmetISK)
-		if _, err := m.db.ExecContext(ctx, `
-			UPDATE rolebot_share_state SET premium = ?, weekStart = ?, weekSold = 0, weekRedeemed = 0, unmetISK = 0
-			 WHERE corporationID = ?`, p, now, corpID); err != nil {
-			return err
-		}
-		if math.Abs(p-st.Premium) > 1e-9 {
-			m.ceoLog(ctx, c, powerShares, "premium", 0, 0,
-				"set the share premium to %.0f%% (sold %d, bought back %d, turned away %s this week)",
-				p*100, st.WeekSold, st.WeekRedeemed, iskString(st.UnmetISK))
-			forgetShareQuote(corpID)
-		}
 	}
 
 	// What the corporation owes holders who sold back comes before what it
@@ -853,6 +819,54 @@ func (m *Mod) ceoShares(ctx context.Context, c *corpCEO, ch Charter, review bool
 	// the book once listed (sccbots.go).
 	m.sccCEO(ctx, c, ch)
 	return m.shareIssuance(ctx, c, ch, q, sellable, st)
+}
+
+// shareReview is the part of the share desk's review a bot CEO and a human chair's Finance head
+// share: on a review, the day's book value is kept and the week's premium moved (and never left
+// above the charter's cap). Returns the quote, what the treasury will sell, and the state as read.
+func (m *Mod) shareReview(ctx context.Context, c *corpCEO, ch Charter, review bool) (shareQuote, int64, shareState, error) {
+	corpID := c.CorpID
+	st := m.loadShareState(ctx, corpID)
+	now := clock.Unix()
+	if review {
+		forgetShareQuote(corpID)
+	}
+	q, err := m.corpShareQuote(ctx, corpID, ch)
+	if err != nil {
+		return q, 0, st, err
+	}
+	if review && q.Outstanding > 0 {
+		_, _ = m.db.ExecContext(ctx, `
+			INSERT INTO rolebot_share_book (corporationID, day, book) VALUES (?, ?, ?)
+			ON DUPLICATE KEY UPDATE book = VALUES(book)`, corpID, shareDay(now), q.Book)
+		_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_share_book WHERE corporationID = ? AND day < ?`,
+			corpID, shareDay(now)-shareBookKeepDays)
+	}
+
+	sellable := treasurySellable(q.Issued, q.Treasury, ch.ControlFloor)
+	switch {
+	case review && now-st.WeekStart >= shareWeekSec:
+		p := adaptPremium(st.Premium, ch.PremiumMax, st.WeekSold, sellable, st.WeekRedeemed, st.UnmetISK)
+		if _, err := m.db.ExecContext(ctx, `
+			UPDATE rolebot_share_state SET premium = ?, weekStart = ?, weekSold = 0, weekRedeemed = 0, unmetISK = 0
+			 WHERE corporationID = ?`, p, now, corpID); err != nil {
+			return q, sellable, st, err
+		}
+		if math.Abs(p-st.Premium) > 1e-9 {
+			m.ceoLog(ctx, c, powerShares, "premium", 0, 0,
+				"set the share premium to %.0f%% (sold %d, bought back %d, turned away %s this week)",
+				p*100, st.WeekSold, st.WeekRedeemed, iskString(st.UnmetISK))
+			forgetShareQuote(corpID)
+		}
+	case review && st.Premium > ch.PremiumMax+1e-9:
+		// A cap lowered mid-week (a human chair's Shares order) takes hold now.
+		if _, err := m.db.ExecContext(ctx, `UPDATE rolebot_share_state SET premium = ? WHERE corporationID = ?`,
+			ch.PremiumMax, corpID); err != nil {
+			return q, sellable, st, err
+		}
+		forgetShareQuote(corpID)
+	}
+	return q, sellable, st, nil
 }
 
 // grantFounderStake gives the CEO its founder's share, once per corporation:
@@ -946,7 +960,7 @@ func (m *Mod) pollShareDeposits(ctx context.Context) {
 			continue
 		}
 		last = o.refID
-		if _, ok := managedCEO(o.corpID); ok && isShareOrder(reason) {
+		if shareDeskRun(o.corpID) && isShareOrder(reason) {
 			orders = append(orders, o)
 		}
 	}
@@ -967,9 +981,10 @@ func (m *Mod) pollShareDeposits(ctx context.Context) {
 // fillShareDeposit turns a pilot's money, already in the corporation's
 // wallet, into shares at the ask, and refunds the rest.
 func (m *Mod) fillShareDeposit(ctx context.Context, corpID, charID int64, amount float64) {
-	c, _ := getCEO(ctx, m.db, corpID)
+	t, open := m.shareDesk(ctx, corpID)
+	c := t.c
 	if c == nil {
-		return
+		return // nobody runs a desk: money given to a human chair's corporation is a gift
 	}
 	name := corpNameOf(ctx, m.db, corpID)
 	refund := func(isk float64) {
@@ -993,7 +1008,7 @@ func (m *Mod) fillShareDeposit(ctx context.Context, corpID, charID int64, amount
 				name, iskString(amount)))
 		return
 	}
-	if c.Paused || c.PowersOff[powerShares] {
+	if !open || !t.sell {
 		refund(amount)
 		m.mailShareReceipt(ctx, c, charID, "Your share order was refunded",
 			fmt.Sprintf("<b>%s</b> is not selling shares at the moment. Your %s has been returned.",
@@ -1008,7 +1023,7 @@ func (m *Mod) fillShareDeposit(ctx context.Context, corpID, charID int64, amount
 				name, row.Ticker, iskString(amount)))
 		return
 	}
-	ch := ceoCharterOf(ctx, m, c)
+	ch := t.ch
 	forgetShareQuote(corpID)
 	q, err := m.corpShareQuote(ctx, corpID, ch)
 	if err != nil {
@@ -1020,7 +1035,7 @@ func (m *Mod) fillShareDeposit(ctx context.Context, corpID, charID int64, amount
 	held := evedb.ShareHolding(ctx, m.db, charID, corpID)
 	qty, short := shareSaleSize(amount, q.Ask,
 		treasurySellable(q.Issued, q.Treasury, ch.ControlFloor),
-		holderRoom(q.Issued, held, m.shareMaxHolderPct(ctx), charID == c.CharID))
+		holderRoom(q.Issued, held, m.shareMaxHolderPct(ctx), m.shareIsCEO(ctx, c, charID)))
 	if short > 0 {
 		m.noteShareFlow(ctx, corpID, 0, 0, float64(short)*q.Ask)
 	}
@@ -1064,7 +1079,7 @@ func (m *Mod) onShareMoved(stockCorp, from, to, qty int64) {
 	if to != stockCorp || from == stockCorp || qty <= 0 || !sharesEnabled() {
 		return
 	}
-	if _, ok := managedCEO(stockCorp); !ok {
+	if !shareDeskRun(stockCorp) {
 		return
 	}
 	goSafe("share buyback", func() {
@@ -1080,11 +1095,11 @@ func (m *Mod) buyBackGiven(ctx context.Context, corpID, holderID, qty int64) {
 	if evedb.ShareOwnerKind(ctx, m.db, holderID) != "character" || m.isRostered(ctx, holderID) {
 		return // a corporation or a bot giving shares: a gift
 	}
-	c, _ := getCEO(ctx, m.db, corpID)
-	if c == nil || c.Paused || c.PowersOff[powerShares] {
+	t, open := m.shareDesk(ctx, corpID)
+	if !open {
 		return
 	}
-	ch := ceoCharterOf(ctx, m, c)
+	c, ch := t.c, t.ch
 	forgetShareQuote(corpID)
 	q, err := m.corpShareQuote(ctx, corpID, ch)
 	if err != nil {

@@ -18,7 +18,8 @@ import (
 // chair it is built in memory and never saved. Its CharID is the acting BOT (chairHand), never the
 // person: the powers place orders in that pilot's market slots, send it on buy trips and put its
 // name to courier contracts. The CEO's think, the treasury, shares, roles, estate, diplomacy and war
-// never see it (humanChairPowersOff).
+// never see it (humanChairPowersOff); the share desk runs instead under the chair's Shares order, in
+// the name of the bot heading Finance (corpfinance.go).
 
 // ceoOriginHuman marks the in-memory chair of a human CEO's corporation.
 const ceoOriginHuman = "human"

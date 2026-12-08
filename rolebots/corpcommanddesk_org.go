@@ -245,6 +245,21 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 		m.humanLog(ctx, c.CorpID, c.PosterID, "budget", c.CorpID, p.ReserveMonths, "%s set the payroll: %s", who, c.orgSummary(m, ctx))
 		return true
 
+	case cmdKindShares:
+		p, ok := c.shares()
+		if !ok {
+			refuse("the share terms could not be read")
+			return true
+		}
+		live(hold(p.HoldDays), "policy", c.CorpID, c.orgSummary(m, ctx))
+		forgetShareQuote(c.CorpID)
+		m.humanLog(ctx, c.CorpID, c.PosterID, "shares", c.CorpID, 0, "%s set the shares: %s", who, c.orgSummary(m, ctx))
+		return true
+
+	case cmdKindStock:
+		m.takeStockCommand(ctx, c)
+		return true
+
 	case cmdKindOreDrop:
 		p, ok := c.oreDrop()
 		if !ok {
@@ -310,6 +325,8 @@ func (m *Mod) undoOrgCommand(ctx context.Context, c corpCommand) string {
 	}
 	const failed = "The setting could not be put back. Try again shortly."
 	switch c.Kind {
+	case cmdKindStock:
+		return m.sccWithdrawMandate(ctx, c.RefID)
 	case cmdKindTags:
 		p, ok := c.tags()
 		facts, err := getAnyCorpFacts(ctx, m.db, c.CorpID)
@@ -348,6 +365,10 @@ func (m *Mod) undoOrgCommand(ctx context.Context, c corpCommand) string {
 // followOrgCommand lets a held setting go when its hold runs out. Reports
 // whether the kind was one of these.
 func (m *Mod) followOrgCommand(ctx context.Context, c corpCommand) bool {
+	if c.Kind == cmdKindStock {
+		m.followStockCommand(ctx, c)
+		return true
+	}
 	if !cmdHoldKinds[c.Kind] {
 		return false
 	}

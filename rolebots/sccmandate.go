@@ -6,9 +6,11 @@ package rolebots
 // part of its free capital into other corporations' stock. Its CEO reviews the board on
 // the think, as a pilot does at a desk, with the CEO's own investor profile, and writes
 // what it wants into mandates: orders for its exchange office (corpexchangeoffice.go).
-// A trader among its members takes the mandates on its next trade plan, flies to the
-// office's Stock Exchange (sccdesk.go) and places them there in the corporation's name,
-// at that desk's fee. A mandate not placed within sccMandateDeadlineSec lapses.
+// A human chair writes them itself on its Finance page (corpfinance_igb.go). A bot in
+// the Finance department takes the mandates (sccMandateDue), flies to the office's Stock
+// Exchange (sccdesk.go) and places them there in the corporation's name, at that desk's
+// fee. Sales trades goods, never the corporation's stock. A mandate not placed within
+// sccMandateDeadlineSec lapses.
 
 import (
 	"context"
@@ -311,21 +313,17 @@ func (m *Mod) sccReleaseMandates(ctx context.Context, charID int64) {
 		WHERE charID = ? AND status = 'taken'`, charID)
 }
 
-// sccIsTrader is whether the pilot was generated as a trader.
-func (m *Mod) sccIsTrader(ctx context.Context, charID int64) bool {
-	var a string
-	_ = m.db.QueryRowContext(ctx, `SELECT archetype FROM rolebot_generated WHERE characterID = ?`, charID).Scan(&a)
-	return a == "trader"
-}
-
-// sccMandateFor is the mandate a trader carries: one it holds, or its corporation's open
-// mandates, all taken at once, since they are for one office.
+// sccMandateFor is the mandate a Finance pilot carries: one it holds, or its corporation's
+// open mandates, all taken at once, since they are for one office.
 func (m *Mod) sccMandateFor(ctx context.Context, b *botRun) (sccMandate, bool) {
 	if md, ok := m.sccTakenMandate(ctx, b.CharID); ok {
-		if md.CorpID == b.CorpID {
+		if md.CorpID == b.CorpID && sccMandateCarrier(b.CharID, b.CorpID) {
 			return md, true
 		}
-		m.sccReleaseMandates(ctx, b.CharID) // it left the corporation
+		m.sccReleaseMandates(ctx, b.CharID) // it left the corporation, or Finance
+		return sccMandate{}, false
+	}
+	if !sccMandateCarrier(b.CharID, b.CorpID) {
 		return sccMandate{}, false
 	}
 	if b.CorpID == 0 {
@@ -335,7 +333,7 @@ func (m *Mod) sccMandateFor(ctx context.Context, b *botRun) (sccMandate, bool) {
 	var n int
 	_ = m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rolebot_scc_mandate
 		WHERE corpID = ? AND status = 'open' AND deadline > ?`, b.CorpID, now).Scan(&n)
-	if n == 0 || !m.sccIsTrader(ctx, b.CharID) {
+	if n == 0 {
 		return sccMandate{}, false
 	}
 	res, err := m.db.ExecContext(ctx, `UPDATE rolebot_scc_mandate SET status = 'taken', charID = ?, takenAt = ?
@@ -450,9 +448,10 @@ func (m *Mod) sccRunMandate(ctx context.Context, b *botRun, desk evedb.SCCOperat
 	what := strings.Join(lines, "; ")
 	m.logBot(b.CharID, logInfo, "corp", "placed its corporation's orders at the Stock Exchange (%.2f%% fee): %s",
 		desk.Rate*100, what)
-	if c, _ := getCEO(ctx, m.db, corpID); c != nil {
-		m.ceoLog(ctx, c, powerShares, "sccmandate", b.CharID, 0, "%s placed the corporation's orders at %s: %s",
-			m.charNameOr(ctx, b.CharID), stationNameOf(ctx, m, b.StationID), what)
+	if c := m.deskCEOFor(ctx, corpID, armFinance); c != nil {
+		actx := withStaffActor(ctx, staffActor{CharID: b.CharID, Name: m.charNameOr(ctx, b.CharID), Office: "Finance"})
+		m.ceoLog(actx, c, powerShares, "sccmandate", b.CharID, 0, "placed the corporation's orders at %s: %s",
+			stationNameOf(ctx, m, b.StationID), what)
 	}
 }
 
@@ -485,9 +484,14 @@ func (m *Mod) sccMandateSweep(ctx context.Context) {
 			m.sccCloseMandate(ctx, id, "lapsed", "no trader placed it in time")
 		}
 	}
+	// A carrier that left the corporation or its Finance department hands them back too: orders a
+	// trader took before Finance carried them are not placed by it.
 	_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_scc_mandate md JOIN character_ c ON c.characterID = md.charID
 		SET md.status = 'open', md.charID = 0, md.takenAt = 0
-		WHERE md.status = 'taken' AND (c.corporationID <> md.corpID OR md.takenAt < ?)`, now-sccMandateTakenSec)
+		WHERE md.status = 'taken' AND (c.corporationID <> md.corpID OR md.takenAt < ?
+		  OR NOT EXISTS (SELECT 1 FROM rolebot_corp_arm_members a
+		                  WHERE a.characterID = md.charID AND a.corporationID = md.corpID AND a.arm = ?))`,
+		now-sccMandateTakenSec, string(armFinance))
 	_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_scc_mandate WHERE closedAt > 0 AND closedAt < ?`,
 		now-sccMandateKeepSec)
 }

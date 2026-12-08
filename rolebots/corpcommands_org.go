@@ -157,6 +157,9 @@ func (c corpCommand) oreDesk() (cmdOreDeskPayload, bool) {
 // orgTitle / orgSummary word the organisation orders (Title / Summary fall
 // through to these).
 func (c corpCommand) orgTitle(m *Mod, ctx context.Context) string {
+	if t, ok := c.financeTitle(); ok {
+		return t
+	}
 	switch c.Kind {
 	case cmdKindTags:
 		return "Identity"
@@ -200,6 +203,9 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 			return fmt.Sprintf("station %d", id)
 		}
 		return m.stationLabel(ctx, id)
+	}
+	if s, ok := c.financeSummary(); ok {
+		return s
 	}
 	switch c.Kind {
 	case cmdKindTags:
