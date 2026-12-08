@@ -33,10 +33,8 @@ func escortQuota(activity string, recruits []gangRecruitPick, capacity int) int 
 	var want int
 	switch activity {
 	case ActMining, ActIndMining:
-		for _, r := range recruits {
-			if r.role == RoleCombat {
-				return 0 // its own corp covered it
-			}
+		if recruitGuns(recruits) > 0 {
+			return 0 // its own corp covered it, a gun seat or a Security escort
 		}
 		want = 1
 	default:

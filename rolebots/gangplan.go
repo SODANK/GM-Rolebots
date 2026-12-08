@@ -620,6 +620,19 @@ func gangMiningConfigOf(g *Gang) miningConfig {
 // (oreDigValues), as a solo miner does, and sells it.
 func (m *Mod) gangMiningPlan(ctx context.Context, b *botRun, g *Gang) miningConfig {
 	cfg := gangMiningConfigOf(g)
+	// A chair's mining fleet (corporders_igb.go): the ore richest in its minerals, first to last,
+	// on the belts nearest its drop office and inside the place it was sent to.
+	if g.State.OreDropStationID != 0 {
+		cfg.AnchorSystemID = m.stationSystemOf(ctx, g.State.OreDropStationID)
+	}
+	cfg.AreaID = g.State.OrderAreaID
+	if len(g.State.OrderMinerals) > 0 {
+		if pr := m.gangMineralPriority(ctx, b, g); len(pr) > 0 {
+			cfg.OrePriority, cfg.ByValue = pr, false
+			g.State.OrderOres = strings.Join(pr, ",")
+			return cfg
+		}
+	}
 	if !gangConfigHas(g.Config, "orePriority") {
 		cfg.ByValue = true
 		// The Director of Operations' standing order (corpstaff_dept.go): the ores the factory is
@@ -631,6 +644,33 @@ func (m *Mod) gangMiningPlan(ctx context.Context, b *botRun, g *Gang) miningConf
 		}
 	}
 	return cfg
+}
+
+// gangMineralPriority is the ore families a chair's mining fleet ranks rock by, from the minerals
+// on its order (oreprio.go); nil when the yields cannot be read.
+func (m *Mod) gangMineralPriority(ctx context.Context, b *botRun, g *Gang) []string {
+	vals, err := m.oreValues(ctx, []int64{m.gangHomeRegion(ctx, b, g)}, oreValueAsk)
+	if err != nil || len(vals) == 0 {
+		return nil
+	}
+	return mineralOrePriority(vals, g.State.OrderMinerals, false)
+}
+
+// siteOre is the ore a site is worked for, settled against what the system's belts really hold: the
+// planned family if it is there, else the best of the fleet's list that is, else the richest seam.
+// Never Mercoxit. 0 when the belts hold nothing.
+func siteOre(planned int64, avail map[int64]int64, priority []string) int64 {
+	if len(avail) == 0 {
+		return planned
+	}
+	id, _, ok := chooseMiningOre(destiny.BaseOreType(planned), avail, priority, false)
+	if !ok {
+		return 0
+	}
+	if planned != 0 && id == destiny.BaseOreType(planned) {
+		return planned
+	}
+	return id
 }
 
 // gangHomeRegion is the region an op belongs to: the one its site sits in, else the
@@ -655,7 +695,7 @@ func (m *Mod) gangMiningSite(ctx context.Context, b *botRun, g *Gang, cfg mining
 		return &g.State, nil
 	}
 	if g.State.PinSystemID != 0 {
-		return m.gangPinnedMiningSite(ctx, b, g)
+		return m.gangPinnedMiningSite(ctx, b, g, cfg.OrePriority)
 	}
 	target, note, err := m.findMiningTarget(ctx, b, cfg)
 	if err != nil {
@@ -666,22 +706,12 @@ func (m *Mod) gangMiningSite(ctx context.Context, b *botRun, g *Gang, cfg mining
 	}
 	// The op's ore is settled against the real rocks before any pilot is told where to fly: a
 	// dozen miners sit on one belt for hours, and an ore the system never rolled wastes it.
+	// The planned rock if it is there, else the next of the fleet's list that is (siteOre).
 	oreID, oreName := target.OreID, target.Ore
 	if f, ferr := m.beltFieldFor(ctx, target.SysID); ferr == nil && f != nil {
-		if avail := f.familyUnits(0); len(avail) > 0 {
-			if avail[destiny.BaseOreType(oreID)] == 0 {
-				best, bestUnits := int64(0), int64(0)
-				for familyID, units := range avail {
-					if oreFamilyBases[familyID] == "Mercoxit" {
-						continue
-					}
-					if units > bestUnits {
-						best, bestUnits = familyID, units
-					}
-				}
-				if best != 0 {
-					oreID, oreName = best, oreFamilyBases[best]
-				}
+		if avail := f.familyUnits(0); len(avail) > 0 && avail[destiny.BaseOreType(oreID)] == 0 {
+			if best := siteOre(oreID, avail, cfg.OrePriority); best != 0 {
+				oreID, oreName = best, oreFamilyBases[best]
 			}
 		}
 	}
@@ -706,8 +736,9 @@ func (m *Mod) gangMiningSite(ctx context.Context, b *botRun, g *Gang, cfg mining
 
 // gangPinnedMiningSite is the site when a Director pinned the op to a system
 // (fleetmirror_orders.go): the ore they named if the belts hold it, else the richest
-// family there, on the belt with most of it. No search.
-func (m *Mod) gangPinnedMiningSite(ctx context.Context, b *botRun, g *Gang) (*GangState, error) {
+// family there, on the belt with most of it. No search. A fleet with an ore list takes the first of
+// it the belts hold.
+func (m *Mod) gangPinnedMiningSite(ctx context.Context, b *botRun, g *Gang, priority []string) (*GangState, error) {
 	pin := g.State.PinSystemID
 	oreID := g.State.OreTypeID
 	f, ferr := m.beltFieldFor(ctx, pin)
@@ -716,19 +747,9 @@ func (m *Mod) gangPinnedMiningSite(ctx context.Context, b *botRun, g *Gang) (*Ga
 	}
 	avail := f.familyUnits(0)
 	if oreID == 0 || avail[destiny.BaseOreType(oreID)] == 0 {
-		best, bestUnits := int64(0), int64(0)
-		for familyID, units := range avail {
-			if oreFamilyBases[familyID] == "Mercoxit" {
-				continue
-			}
-			if units > bestUnits {
-				best, bestUnits = familyID, units
-			}
-		}
-		if best == 0 {
+		if oreID = siteOre(0, avail, priority); oreID == 0 {
 			return nil, fmt.Errorf("pinned system %d is mined out", pin)
 		}
-		oreID = best
 	}
 	beltID := m.beltWithMostOre(ctx, pin, destiny.BaseOreType(oreID))
 	if beltID == 0 {
@@ -1233,10 +1254,25 @@ func (m *Mod) gangHaulLoadStep(ctx context.Context, b *botRun, g *Gang) (bool, e
 			}
 		}
 	}
-	m.parkAtCelestial(ctx, b.ShipID, beltID)
+	// A hauler on grid flies to the cans (haul_embodied.go) and takes only the ones it is beside;
+	// one nobody can see is put on the belt and takes them all.
+	take, waiting := cans, false
+	now := clock.Unix()
+	if eb := liveProjection(b.CharID); eb != nil && eb.ent != nil && eb.ss != nil && eb.systemID == loadSys {
+		take, waiting = haulCansInReach(eb.ent.Pos(), cans, func(canID int64) (destiny.Vec3, bool) {
+			return eb.ss.GetLootContainerPosition(uint32(canID))
+		}, siteLootReachM)
+		if waiting && st.Data.HaulReachSince != 0 && now-st.Data.HaulReachSince >= haulReachGiveUpSec {
+			m.logBot(b.CharID, logInfo, "gang",
+				"could not come alongside the op's cans in %dm — taking them from where it is", haulReachGiveUpSec/60)
+			take, waiting = cans, false
+		}
+	} else {
+		m.parkAtCelestial(ctx, b.ShipID, beltID)
+	}
 
 	loaded := 0.0
-	for _, c := range cans {
+	for _, c := range take {
 		if c.UsedM3 <= 0 || free-loaded < 1 {
 			continue
 		}
@@ -1251,6 +1287,25 @@ func (m *Mod) gangHaulLoadStep(ctx context.Context, b *botRun, g *Gang) (bool, e
 			m.recordFleetOre(ctx, g.GangID, b.CharID, c.OwnerID, perType)
 		}
 	}
+
+	// Cans still out of reach with room in the hold: keep flying them (the clock restarts on
+	// every take), then run in with the lot.
+	if waiting && free-loaded >= 1 {
+		if loaded > 0 {
+			m.logBot(b.CharID, logInfo, "gang", "took %.0f m³ from a can — on to the next", loaded)
+		}
+		if loaded > 0 || st.Data.HaulReachSince == 0 {
+			st.Data.HaulReachSince = now
+		}
+		st.Phase = "gang.haul.load"
+		st.Data.LegEndsAt = now + navLegHoldSec
+		return false, saveState(ctx, m.db, st)
+	}
+	st.Data.HaulReachSince = 0
+	// Done at the cans for now: the helm goes back to the travel and dock legs at once rather than
+	// at the next projection pass, which would otherwise see the old phase and fly back to a can.
+	// A hauler that stays on the belt to poll gets the flight back from that pass.
+	endHaulFlight(b.CharID)
 
 	held, err := m.holdUsedM3(ctx, b.CharID, b.ShipID)
 	if err != nil {
@@ -1810,7 +1865,13 @@ func (m *Mod) gangPatrolStep(ctx context.Context, b *botRun, g *Gang) error {
 	if b.ShipID == 0 {
 		return fmt.Errorf("gang patrol has no ship boarded")
 	}
-	m.hopPatrolBelt(ctx, b)
+	// A mining op's guns hunt the rats of its system, and with none to hunt sit on the miners' belt.
+	if fleetAttributesOre(g.Activity) && site.BeltItemID != 0 && !m.isEmbodied(b.CharID) &&
+		!m.systemHasLiveRats(ctx, b.SystemID) {
+		m.parkAtCelestial(ctx, b.ShipID, site.BeltItemID)
+	} else {
+		m.hopPatrolBelt(ctx, b)
+	}
 	st.Data.LegEndsAt = clock.Unix() +
 		int64(gangPatrolDwellMinSec+rand.Intn(gangPatrolDwellMaxSec-gangPatrolDwellMinSec+1))
 	return saveState(ctx, m.db, st)
@@ -2666,7 +2727,6 @@ func (m *Mod) gangPlanMuster(ctx context.Context, b *botRun, g *Gang, mem *GangM
 		// No staging on record (a legacy row mid-flight): nothing to muster at, so the op runs
 		// live from here.
 		g.State.OpPhase = gangOpLive
-		m.stampFleetLive(ctx, g)
 		return saveGangState(ctx, m.db, g.GangID, &g.State)
 	}
 
@@ -2862,8 +2922,10 @@ func (m *Mod) musterResolve(ctx context.Context, g *Gang) error {
 				len(present)+len(enRoute), floor))
 		}
 	}
-	if ok, err := m.musterCoversTheOp(ctx, g, present, enRoute, roleOf); err != nil {
+	if ok, hold, err := m.musterCoversTheOp(ctx, g, present, enRoute, roleOf, now, deadline); err != nil {
 		return err
+	} else if hold {
+		return nil // still gathering: the hauler is on its way
 	} else if !ok {
 		m.narrateFleet(ctx, g.GangID, true, "The seats that answered can't do the job — standing down.")
 		return m.musterStandDown(ctx, g, "the seats that answered cannot do the job")
@@ -2873,7 +2935,6 @@ func (m *Mod) musterResolve(ctx context.Context, g *Gang) error {
 	if err := saveGangState(ctx, m.db, g.GangID, &g.State); err != nil {
 		return err
 	}
-	m.stampFleetLive(ctx, g)
 	m.logBot(g.LeaderCharID, logInfo, "gang",
 		"gang %q is formed up at %s — %d ship(s), releasing the fleet (%d more on the way)",
 		g.Name, m.stationLabel(ctx, g.State.StagingStationID), len(present), len(enRoute))
@@ -2927,28 +2988,57 @@ func haulerCovered(present, enRoute []int64, role map[int64]string) (covered, on
 
 // musterCoversTheOp is the second half of the head-count: can the fleet that answered
 // still do the job? A mining op released as miners alone would pile cans on the belt and
-// deliver nothing. A hauler still flying in covers it: industrials are the slowest hulls to
-// the muster, and no can is full before one arrives (liveOpCoversHaul is the net when it
-// never does). Failing that, a present miner that owns an industrial is re-seated as hauler;
-// with nobody able to carry, the op stands down.
-func (m *Mod) musterCoversTheOp(ctx context.Context, g *Gang, present, enRoute []int64, role map[int64]string) (bool, error) {
+// deliver nothing. A hauler still flying in holds the muster (musterHaulerHold) until it is
+// in, the deadline passes or the hold has run HaulerGraceSec; past that a present miner that
+// owns an industrial takes the seat, or the fleet sails and the cans wait for the hauler
+// (liveOpCoversHaul is the net when it never comes). With no hauler at all, a present miner
+// that owns an industrial is re-seated; with nobody able to carry, the op stands down.
+// hold true means "still gathering": the caller returns without releasing.
+func (m *Mod) musterCoversTheOp(ctx context.Context, g *Gang, present, enRoute []int64, role map[int64]string,
+	now int64, deadline bool) (ok, hold bool, err error) {
 	if g.Activity != ActMining && g.Activity != ActIndMining {
-		return true, nil
+		return true, false, nil
 	}
 	if covered, onTheWay := haulerCovered(present, enRoute, role); covered {
-		if onTheWay {
-			m.logBot(g.LeaderCharID, logInfo, "gang",
-				"gang %q releases with its hauler still flying in — the cans wait for it", g.Name)
+		if !onTheWay {
+			return true, false, nil
 		}
-		return true, nil
+		if musterHaulerHold(g.State.HaulerHoldSince, now, deadline, HaulerGraceSec()) {
+			if g.State.HaulerHoldSince == 0 {
+				g.State.HaulerHoldSince = now
+				if err := saveGangState(ctx, m.db, g.GangID, &g.State); err != nil {
+					return false, false, err
+				}
+				m.logBot(g.LeaderCharID, logInfo, "gang",
+					"gang %q is otherwise ready — holding the muster for its hauler, still flying in", g.Name)
+				m.narrateFleet(ctx, g.GangID, false, "Waiting on our hauler before we head out.")
+			}
+			return false, true, nil
+		}
+		if ok, err := m.reseatHauler(ctx, g, present); err != nil || ok {
+			return ok, false, err
+		}
+		m.logBot(g.LeaderCharID, logInfo, "gang",
+			"gang %q releases with its hauler still flying in — the cans wait for it", g.Name)
+		return true, false, nil
 	}
 	if ok, err := m.reseatHauler(ctx, g, present); err != nil || ok {
-		return ok, err
+		return ok, false, err
 	}
 	m.logBot(g.LeaderCharID, logInfo, "gang",
 		"gang %q has no hull that can carry ore — standing the op down rather than mining into cans nobody will collect",
 		g.Name)
-	return false, nil
+	return false, false, nil
+}
+
+// musterHaulerHold reports whether a mining muster that is otherwise ready keeps gathering
+// for a hauler still flying in: until the muster deadline, and for at most grace seconds
+// from the first hold (holdSince 0 = not holding yet). Pure.
+func musterHaulerHold(holdSince, now int64, deadline bool, grace int64) bool {
+	if deadline {
+		return false
+	}
+	return holdSince == 0 || now-holdSince < grace
 }
 
 // reseatHauler gives the hauler's seat to the first candidate that owns an industrial

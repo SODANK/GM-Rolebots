@@ -15,8 +15,8 @@ import (
 // Human lines in a corporation's channel reach the module through the same
 // hook fleet orders use (lsc.ModuleChat → onChat, conscript_chat.go); the
 // corp branch lands here on the chat worker. Three things get an answer, in
-// this precedence: an "x" (or "join") while a fleet offer is open (an invitation goes
-// out), a bot addressed by name (that bot says what it is doing), and a
+// this precedence: an "x" (or "join") in the corporation's channel (an invitation to the
+// offered or newest fleet goes out, or a "nothing forming"), a bot addressed by name (that bot says what it is doing), and a
 // greeting on its own (somebody says hello back). Anything else is
 // conversation among people, and the bots stay out of it.
 
@@ -44,8 +44,9 @@ var chatterJoinWords = []string{"x", "x up", "xup", "x'd", "xx", "x pls", "x ple
 	"join", "inv", "invite", "seat", "invite me", "join please", "can i join", "inv me", "inv pls", "join pls"}
 
 // parseChatterReply is the pure half. bots are the speakers present in the
-// channel; offerOpen says a fleet announce is still answerable.
-func parseChatterReply(raw string, bots []chatterSpeaker, offerOpen bool) chatterReply {
+// channel; joinable says a join word is read as one (a corporation's own channel, where
+// chatterJoin finds the fleet; never an alliance's).
+func parseChatterReply(raw string, bots []chatterSpeaker, joinable bool) chatterReply {
 	text, links := extractChatLinks(raw)
 	words := strings.ToLower(normaliseChat(text))
 	words = strings.Trim(words, " .!?,")
@@ -56,7 +57,7 @@ func parseChatterReply(raw string, bots []chatterSpeaker, offerOpen bool) chatte
 	nwords := len(strings.Fields(words))
 
 	// join: a short line that is the word.
-	if offerOpen && nwords <= 4 {
+	if joinable && nwords <= 4 {
 		for _, w := range chatterJoinWords {
 			if words == w || strings.HasPrefix(words, w+" ") {
 				out.Kind = "join"
@@ -243,11 +244,10 @@ func (m *Mod) handleCorpChat(ctx context.Context, msg lsc.ChatMessage) {
 			return
 		}
 	}
-	offerOpen := false
-	if !ally {
-		_, offerOpen = chatterOfferOpen(corpID, now.Unix())
-	}
-	r := parseChatterReply(msg.Text, bots, offerOpen)
+	// An "x" in the corporation's own channel is a join whether or not the announce's offer is
+	// still open: a fleet runs for hours and its offer for minutes. chatterJoin finds the fleet,
+	// or says nothing is forming; it never goes unanswered.
+	r := parseChatterReply(msg.Text, bots, !ally)
 	if r.Kind == "" {
 		return
 	}
@@ -295,27 +295,41 @@ func (m *Mod) handleCorpChat(ctx context.Context, msg lsc.ChatMessage) {
 
 // chatterJoin answers "join": the fleet's commander invites the person as the Corporate
 // Portal's "Request a seat" does (fleetmirror.go requestSeat), and says so, or says why not.
+// The fleet is the open offer's, else the corporation's newest fleet still mustering or
+// live; with neither, somebody says nothing is forming. The invitation comes from the
+// commander either way, so when the commander is not in the channel a corpmate answers.
 func (m *Mod) chatterJoin(ctx context.Context, corpID, humanID int64, first string) {
-	o, ok := chatterOfferOpen(corpID, clock.Unix())
-	if !ok {
-		return
-	}
-	g, err := getGang(ctx, m.db, o.ModGangID)
-	sp, present := chatterSpeakerFor(corpID, o.LeaderID)
-	if !present {
-		if g != nil {
-			sp, present = chatterSpeakerFor(corpID, g.LeaderCharID)
-		}
-		if !present {
+	var g *Gang
+	var err error
+	offerLeader := int64(0)
+	if o, ok := chatterOfferOpen(corpID, clock.Unix()); ok {
+		offerLeader = o.LeaderID
+		if g, err = getGang(ctx, m.db, o.ModGangID); err != nil || g == nil || !g.Enabled {
 			closeFleetOffer(corpID)
+			g, offerLeader = nil, 0
+		}
+	}
+	if g == nil {
+		g = pickJoinableFleet(m.corpFleets(ctx, corpID), corpID)
+	}
+	var sp chatterSpeaker
+	present := false
+	for _, id := range []int64{offerLeader, gangLeaderOf(g)} {
+		if id != 0 {
+			if sp, present = chatterSpeakerFor(corpID, id); present {
+				break
+			}
+		}
+	}
+	if !present {
+		if sp, present = chatterAnyBot(corpID, 0); !present {
 			return
 		}
 	}
 	var text, tmplID string
 	switch {
-	case err != nil || g == nil || !g.Enabled:
-		text, tmplID = "That fleet has already stood down, "+first+".", "join.gone"
-		closeFleetOffer(corpID)
+	case g == nil:
+		text, tmplID = "Nothing's forming right now, "+first+".", "join.none"
 	default:
 		if refusal := m.requestSeat(ctx, g, humanID, ""); refusal != "" {
 			text, tmplID = refusal, "join.refused"
@@ -327,6 +341,32 @@ func (m *Mod) chatterJoin(ctx context.Context, corpID, humanID int64, first stri
 		}
 	}
 	m.chatterSay(ctx, sp, corpID, "social.join", tmplID, text, chatterClassReply, chatterSayBudget)
+}
+
+// pickJoinableFleet is the fleet an "x" with no open offer asks for: the corporation's own
+// newest fleet still mustering or live, else the first such fleet it flies with (seconded or
+// an alliance-mate's). fleets is corpFleets' order, newest first. nil when none. Pure.
+func pickJoinableFleet(fleets []*Gang, corpID int64) *Gang {
+	var other *Gang
+	for _, g := range fleets {
+		if g == nil || !g.Enabled || g.State.OpPhase == gangOpWindDown {
+			continue
+		}
+		if g.CorpID == corpID {
+			return g
+		}
+		if other == nil {
+			other = g
+		}
+	}
+	return other
+}
+
+func gangLeaderOf(g *Gang) int64 {
+	if g == nil {
+		return 0
+	}
+	return g.LeaderCharID
 }
 
 func init() {

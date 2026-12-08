@@ -2200,17 +2200,6 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 		// When the ore in a rolled can was first canned (cans.go). createdAt restarts at every rollover (it is the core container's clock);
 		// the hauler queues on this one, so the oldest rock keeps its place. 0 on older rows reads as createdAt.
 		`ALTER TABLE rolebot_gang_cans ADD COLUMN IF NOT EXISTS firstCreatedAt BIGINT NOT NULL DEFAULT 0`,
-		// The day a player corporation last sent a fleet live, per activity (miningop.go). Mining ops are rationed:
-		// stamped when the op goes live, not when it forms, so a muster that never sails does not spend the day.
-		`CREATE TABLE IF NOT EXISTS rolebot_corp_fleet_day (
-			corporationID BIGINT NOT NULL,
-			activity      VARCHAR(16) NOT NULL,
-			lastLiveAt    BIGINT NOT NULL DEFAULT 0,
-			PRIMARY KEY (corporationID, activity)
-		)`,
-		// The go-live before lastLiveAt, for a corporation allowed two ops a
-		// day (miningop.go miningOpRationFor).
-		`ALTER TABLE rolebot_corp_fleet_day ADD COLUMN IF NOT EXISTS prevLiveAt BIGINT NOT NULL DEFAULT 0`,
 		// The factory the estate power chose (corpfacility.go): it outranks the headquarters in corpFactoryStation,
 		// so a desk moved to a station with research lines stays moved. 0 = no pin.
 		`ALTER TABLE rolebot_corp_policy ADD COLUMN IF NOT EXISTS factoryStationID BIGINT NOT NULL DEFAULT 0`,
@@ -2305,6 +2294,8 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 		`ALTER TABLE rolebot_corp_kit ADD COLUMN IF NOT EXISTS forCharID BIGINT NOT NULL DEFAULT 0`,
 		// Drop the retired per-belt m3 budget table (bots mine the seeded field, beltfield.go).
 		`DROP TABLE IF EXISTS rolebot_belt_state`,
+		// Drop the retired mining-op ration table: corporations run as many ops as they like.
+		`DROP TABLE IF EXISTS rolebot_corp_fleet_day`,
 	}
 	// Skip the ones already in force: every ALTER, even one whose IF [NOT] EXISTS clause
 	// makes it a no-op, takes an exclusive metadata lock and can touch the table

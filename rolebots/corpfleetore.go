@@ -9,9 +9,9 @@ package rolebots
 // (rolebot_corp_labour, corppayroll.go) at oreLabourFrac of refined value and the
 // weekly merit review turns it into pay, so cash moves only for what sold. A
 // non-member's share goes back to them. A human-chair corporation delivers the
-// same way by default and pays each share in cash (chairTakesOre); only its
-// order to keep ore with the miners, no office, or ActIndMining keep the co-op
-// hand-back.
+// same way and owes each share at its Payroll's ore rate (chairTakesOre,
+// corppayroll_rates.go), into the office its fleet order names (OreDropStationID)
+// or else the default target; only no office at all keeps the co-op hand-back.
 
 import (
 	"context"
@@ -86,6 +86,12 @@ func (m *Mod) corpOreRun(ctx context.Context, g *Gang) (corpID, stationID, offic
 	if !payrollManaged(g.CorpID) && !m.chairTakesOre(ctx, g.CorpID) {
 		return 0, 0, 0, false
 	}
+	// The office the chair's fleet order named, while the corporation still rents it.
+	if st := g.State.OreDropStationID; st != 0 {
+		if office := m.officeAt(ctx, g.CorpID, st); office != 0 {
+			return g.CorpID, st, office, true
+		}
+	}
 	corpID, stationID, officeID = m.corpDepositTarget(ctx, g.CorpID)
 	if officeID == 0 {
 		return 0, 0, 0, false
@@ -93,35 +99,16 @@ func (m *Mod) corpOreRun(ctx context.Context, g *Gang) (corpID, stationID, offic
 	return corpID, stationID, officeID, true
 }
 
-// chairTakesOre reports whether a human chair's fleets deliver to the corporation. By default they
-// do: the load goes to the corporation's fleet-ore office (else its headquarters office) and each
-// member is paid for its share as it lands, owed when the wallet runs short (corpowed.go). Only a
-// Fleet ore order in force that names no office keeps the co-op hand-back, each miner its own rock.
+// chairTakesOre reports whether a human chair's fleets deliver to the corporation: always. The load goes
+// to the office the fleet order named, else the corporation's fleet-ore office (else its headquarters
+// office), and each member is paid for its share as it lands, owed when the wallet runs short
+// (corpowed.go). A corporation with no office to deliver to falls back to the co-op hand-back.
 func (m *Mod) chairTakesOre(ctx context.Context, corpID int64) bool {
-	if _, ok := humanChaired(corpID); !ok {
-		return false
-	}
-	if c := m.humanHold(ctx, corpID, cmdKindOreDrop); c != nil {
-		if p, ok := c.oreDrop(); ok && p.StationID == 0 {
-			return false
-		}
-	}
-	return true
+	_, ok := humanChaired(corpID)
+	return ok
 }
 
-// chairOreStation is where a human chair's fleet ore lands right now, 0 when each miner keeps its own:
-// the order in force, else the default (corpDepositTarget).
-func (m *Mod) chairOreStation(ctx context.Context, corpID int64) int64 {
-	if c := m.humanHold(ctx, corpID, cmdKindOreDrop); c != nil {
-		if p, ok := c.oreDrop(); ok {
-			return p.StationID
-		}
-	}
-	_, st, _ := m.corpDepositTarget(ctx, corpID)
-	return st
-}
-
-// payOreLabour pays an ore drop's shares in cash: a human chair's corporation runs no payroll.
+// payOreLabour owes an ore drop's shares: a human chair's corporation runs no merit payroll.
 func (m *Mod) payOreLabour(ctx context.Context, corpID int64, labour []labourRow) {
 	total := map[int64]float64{}
 	for _, l := range labour {
@@ -129,7 +116,7 @@ func (m *Mod) payOreLabour(ctx context.Context, corpID int64, labour []labourRow
 	}
 	for id, isk := range total {
 		if math.Floor(isk) >= 1 {
-			m.payCorpWage(ctx, corpID, id, isk, "fleet ore")
+			m.payCorpWage(ctx, corpID, id, isk, oreWageWhy)
 		}
 	}
 }
@@ -148,10 +135,13 @@ func (m *Mod) corpOreRunDispatch(ctx context.Context, b *botRun, g *Gang) (bool,
 	}
 	// The kept share goes to the corporation's own refinery first when it beats the station
 	// (corpRefineryDrop); the rest, or all of it, to the office. Never the co-op refinery drop,
-	// which refines each share under its miner's name.
-	if a, ok := m.corpRunRefinery(ctx, b, corpID); ok {
-		b.State.Data.PosRefineArray = a.ArrayID
-		return true, m.beginTravel(ctx, b, a.SystemID, 0, "gang.haul.drop")
+	// which refines each share under its miner's name. A fleet the chair told where to drop its ore
+	// takes it all there.
+	if g.State.OreDropStationID != stationID {
+		if a, ok := m.corpRunRefinery(ctx, b, corpID); ok {
+			b.State.Data.PosRefineArray = a.ArrayID
+			return true, m.beginTravel(ctx, b, a.SystemID, 0, "gang.haul.drop")
+		}
 	}
 	b.State.Data.PosRefineArray = 0
 	return true, m.beginTravel(ctx, b, loc.SolarSystemID, stationID, "gang.haul.drop")
@@ -190,6 +180,12 @@ func corpOreLabour(shares map[int64]int64, member func(int64) bool, haulerID int
 // fleet ore valuation (refined value at ideal yield, ask side) over the
 // station's region and its neighbours.
 func (m *Mod) corpOreUnitValues(ctx context.Context, stationID int64) map[int64]float64 {
+	return m.corpOreValuesAt(ctx, stationID, oreValueAsk)
+}
+
+// corpOreValuesAt prices ore per unit at its refined value (ideal yield) on one side of the market,
+// over the station's region and its neighbours.
+func (m *Mod) corpOreValuesAt(ctx context.Context, stationID int64, side orePriceSide) map[int64]float64 {
 	region := m.stationRegionID(ctx, stationID)
 	if region == 0 {
 		return nil
@@ -198,7 +194,15 @@ func (m *Mod) corpOreUnitValues(ctx context.Context, stationID int64) map[int64]
 	if len(regions) == 0 {
 		regions = []int64{region}
 	}
-	return m.fleetOreUnitValue(ctx, regions)
+	vals, err := m.oreValues(ctx, regions, side)
+	if err != nil {
+		return nil
+	}
+	out := make(map[int64]float64, len(vals))
+	for id, v := range vals {
+		out[id] = oreRefinedValue(v, 1.0)
+	}
+	return out
 }
 
 // gangCoopClaims is THIS hauler's claims on one ore type (see the note in
@@ -277,7 +281,7 @@ func (m *Mod) corpMembersAmong(ctx context.Context, corpID int64, ids []int64) (
 func (m *Mod) corpOreDrop(ctx context.Context, b *botRun, g *Gang, corpID, officeID int64,
 	lots []oreHoldRow, unitValue map[int64]float64) (toCorp int64, handed int, err error) {
 
-	frac := oreLabourFrac()
+	unitValue, frac := m.corpOreWage(ctx, corpID, b.StationID, unitValue)
 	gaveBack := map[int64]bool{}
 	// One read of every claim on this hauler's load and one membership read for
 	// everybody named, not two per ore type.

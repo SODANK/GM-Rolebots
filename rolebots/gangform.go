@@ -361,6 +361,9 @@ func (m *Mod) gangFormPass(ctx context.Context) {
 	// Pass zero: the calls to arms (gangcalls.go), outside the budget. It runs ahead of the budget
 	// test: a full gang cap must hold back neither the page nor a siege's or a defence's fleet.
 	m.formCallsToArms(ctx, &tally)
+	// Working mining ops take on members who came free (gangtopup.go): Security escorts for any op,
+	// mining pilots for a chair's fleet that set out short. Outside the budget: they already stand.
+	m.topUpMiningOps(ctx)
 	if base+extra <= 0 && packRoom <= 0 {
 		return
 	}
@@ -829,17 +832,6 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 	if activity == ActIndMining {
 		return false, "indmining retired", nil
 	}
-	// A corporation's mining ops, NPC or player, are rationed by its main
-	// focus (miningOpRationFor).
-	if activity == ActMining {
-		ok, err := m.corpMiningOpAllowed(ctx, seat.corpID)
-		if err != nil {
-			return false, "", err
-		}
-		if !ok {
-			return false, "mining op ration spent — too soon since the last one", nil
-		}
-	}
 	// A co-op mining fleet buys nothing (fleetore.go handBackFleetOre), so the commander needs
 	// a home to stage from and hand rock back at, not a wallet.
 	if fleetSharesOre(activity) && m.homeStationFor(ctx, lb.CharID) == 0 {
@@ -894,8 +886,10 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 	// The probes above pass a hull that is the right class but half-fitted. The commander is
 	// held to the strict seat test every pick gets (recruitSeatOK), or gangSeatReady excuses
 	// it on its first step and the fleet goes with it. A lent kit is fitted by the shelf.
-	if !leadKit && !m.recruitSeatOK(ctx, lb.CharID, leadAct, leadSpec) {
-		return false, "commander not seat-ready", nil
+	if !leadKit {
+		if why := m.recruitSeatWhy(ctx, lb.CharID, leadAct, leadSpec); why != "" {
+			return false, commanderNotSeatReady + " (" + why + ")", nil
+		}
 	}
 	// recruitSeatOK left the commander's seat primed; a fleet that does not form forgets it.
 	formed := false
@@ -920,6 +914,16 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 	recruits, err := m.gangRecruit(ctx, lb, activity, capacity-1, seat.pack, doc)
 	if err != nil {
 		return false, "", err
+	}
+	// Every mining op may take members of its corporation's Security division along as escorts
+	// (miningescort.go), on top of its mining seats.
+	if fleetAttributesOre(activity) && !seat.pack {
+		guns := recruitGuns(recruits)
+		guards, err := m.gangRecruitSecurityEscorts(ctx, lb, miningEscortWant(len(recruits)+1-guns, guns), recruits)
+		if err != nil {
+			m.logBot(seat.charID, logError, "gang", "could not ask Security for an escort: %v", err)
+		}
+		recruits = append(recruits, guards...)
 	}
 	// Then the guns, if this fleet has none of its own and may ask (gangescort.go). Escorts
 	// spend the same capacity, so they are asked for after the working seats.
@@ -1055,6 +1059,11 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 				gs.Command = defaultFleetCommand(doc.Kind, seat.charID,
 					m.buildSuccession(ctx, activity, recruits), fcNerve(lb.Tune))
 			}
+			if order != nil && (activity == ActMining || activity == ActIndMining) {
+				gs.OreDropStationID = order.DropStationID
+				gs.OrderMinerals = append([]int64(nil), order.Minerals...)
+				gs.OrderSize = order.Size
+			}
 			switch {
 			case order != nil && order.SystemID != 0:
 				// The chair said where. A mining op is pinned there (gangPinnedMiningSite); a hunt or
@@ -1070,8 +1079,10 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 					reliefName = order.SystemName
 				}
 			case order != nil && order.AreaID != 0:
-				// The chair gave a constellation or a region: the fleet sweeps inside it (gangSite).
+				// The chair gave a constellation or a region: a hunt sweeps inside it (gangSite), a
+				// mining op works its belts nearest the drop office first (gangMiningPlan).
 				gs.OrderID, gs.OrderAreaID = order.CommandID, order.AreaID
+				gs.OrderOres = order.OreNames
 			case (activity == ActCombat || activity == ActSecurity) && !seat.pack:
 				if sysID, sysName := m.pickReliefSystem(ctx, lb.CorpID, reliefScope); sysID != 0 {
 					gs.ReliefSystemID, gs.ReliefSystemName = sysID, sysName
@@ -1607,17 +1618,45 @@ func recruitCorpsOf(ctx context.Context) []int64 {
 // because the fit a seated pilot is held to is generated against the seat's hull band;
 // the cache entry is dropped on a refusal.
 func (m *Mod) recruitSeatOK(ctx context.Context, charID int64, seatActivity string, spec seatSpec) bool {
+	return m.recruitSeatWhy(ctx, charID, seatActivity, spec) == ""
+}
+
+// recruitSeatWhy is recruitSeatOK with the reason: empty when the pilot sits the seat, else
+// what stops it (seatVerdict's why), so a refusal can say what to fix.
+func (m *Mod) recruitSeatWhy(ctx context.Context, charID int64, seatActivity string, spec seatSpec) string {
 	b, err := m.loadRun(ctx, charID)
 	if err != nil || b == nil || b.State == nil {
-		return false
+		return "its state could not be read"
 	}
 	primeSeatSpec(charID, spec)
 	v, err := m.seatVerdict(ctx, b, seatActivity)
-	ok := err == nil && v.why == ""
-	if !ok {
+	why := v.why
+	if err != nil {
+		why = "its fit could not be checked"
+	}
+	if why != "" {
 		forgetSeatSpec(charID)
 	}
-	return ok
+	return why
+}
+
+// commanderNotSeatReady opens formFleetAround's refusal for a commander whose own seat fails
+// the strict test; the reason follows in brackets.
+const commanderNotSeatReady = "commander not seat-ready"
+
+// commanderRefusal reports whether formFleetAround turned the seat down for something about
+// its commander (ship, fit, home), so another commander may raise the same fleet. Crew,
+// doctrine and back-off refusals would turn every commander down alike.
+func commanderRefusal(why string) bool {
+	for _, p := range []string{
+		commanderNotSeatReady, "commander excused", "commander has no hull in band",
+		"cannot fly the op", "no ship", "no home station",
+	} {
+		if strings.HasPrefix(why, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // gangReachMap is the BFS neighbourhood: systemID → jumps from `from`, out

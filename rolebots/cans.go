@@ -191,10 +191,15 @@ func (m *Mod) openCanFor(ctx context.Context, gangID, charID, shipID, systemID, 
 // writes, the registry row the hauler and the expiry sweep find it by, and, when the system
 // is live, the destiny ball players on the belt see.
 func (m *Mod) spawnCan(ctx context.Context, gangID, charID, shipID, systemID, beltItemID int64) (int64, error) {
-	// Beside the ship, with the core's own +2500 m X offset. A ship with no
-	// persisted position falls back to the belt itself.
+	// Beside the ship, with the core's own +2500 m X offset. A ship on grid is where its live
+	// ball is: the entity row holds a projection's position only once it leaves space, so it
+	// would put the can wherever the miner last docked or jumped. A ship with neither falls
+	// back to the belt itself.
 	var x, y, z float64
-	if err := m.db.QueryRowContext(ctx,
+	if eb := liveProjection(charID); eb != nil && eb.ent != nil && eb.shipID == shipID && eb.systemID == systemID {
+		p := eb.ent.Pos()
+		x, y, z = p.X, p.Y, p.Z
+	} else if err := m.db.QueryRowContext(ctx,
 		`SELECT COALESCE(x,0), COALESCE(y,0), COALESCE(z,0) FROM entity WHERE itemID = ?`,
 		shipID).Scan(&x, &y, &z); err != nil || (x == 0 && y == 0 && z == 0) {
 		if beltItemID != 0 {

@@ -385,7 +385,7 @@ func newManageDB() *fakeDB {
 	}
 	cmds := []fakeRow{
 		cmdRow(1, tCEO, "CEO", cmdKindWork, cmdWorkPayload{Kind: workKindBuild, BPTypeID: 691, ProductTypeID: 587, Runs: 40, WagePerRun: 25000}, cmdLive, 501, "16 of 40 delivered", "industry", true),
-		cmdRow(2, tMiner, "Director", cmdKindStanding, cmdStandingPayload{Dept: portOperations, Ores: "Veldspar,Scordite", Hours: 24}, cmdLive, tCorp, "the fleets have it", "mining", false),
+		cmdRow(2, tMiner, "Director", cmdKindFleet, cmdFleetPayload{Activity: ActMining, SystemID: 30005304, SystemName: "Alentene", Size: 5, DurationMin: 120}, cmdLive, tCorp, "the fleets have it", "mining", false),
 		cmdRow(3, tCEO, "CEO", cmdKindReq, cmdBoardPayload{TypeID: 34, Qty: 1200000, StationID: tStation, Days: 4}, cmdClaimed, 601, "a bid is on the market", "mining", true),
 		cmdRow(4, tCEO, "CEO", cmdKindHead, cmdHeadPayload{Arm: "mining", CharID: tMiner}, cmdPending, 0, "", "", true),
 	}
@@ -614,8 +614,9 @@ func TestManagementSecurity(t *testing.T) {
 	}
 	// The other divisions' pages have no such list.
 	if page := managePage(t, newManageDB(), tCEO, true, url.Values{"div": {"mining"}, "o": {"fleet"}}); strings.Contains(page, "Fleets out") ||
-		strings.Contains(page, `name="leader"`) || !strings.Contains(page, `name="find_system"`) {
-		t.Error("the mining page is not as it was")
+		strings.Contains(page, `name="leader"`) || !strings.Contains(page, `name="find_place"`) || !strings.Contains(page, `name="drop"`) ||
+		!strings.Contains(page, `name="m7"`) || strings.Contains(page, `name="activity"><option`) || strings.Contains(page, "Standing order") {
+		t.Error("the mining page does not ask where, the office, and the minerals, or still asks the kind of fleet")
 	}
 }
 
@@ -633,7 +634,11 @@ func TestManagementOrders(t *testing.T) {
 	}
 	secFleet := func(place, leader string) url.Values {
 		return url.Values{"div": {"security"}, "form": {"fleet"}, "activity": {ActSecurity}, "place": {place}, "leader": {leader}, "size": {"5"},
-			"duration": {"120"}, "confirm": {"1"}, "n": {"0123456789abcd02"}}
+			"hours": {"2"}, "confirm": {"1"}, "n": {"0123456789abcd02"}}
+	}
+	mineFleet := func(kv ...string) url.Values {
+		return with(url.Values{"form": {"fleet"}, "activity": {ActMining}, "place": {"alentene"}, "drop": {fmt.Sprint(tStation)}, "size": {"5"},
+			"hours": {"2"}, "m1": {"36"}, "m2": {"34"}, "confirm": {"1"}, "n": {"0123456789abcdea"}}, kv...)
 	}
 	research := url.Values{"div": {"research"}, "form": {"research"}, "what": {"me"}, "print": {"1001"}, "runs": {"5"}}
 	for _, c := range []struct {
@@ -662,8 +667,19 @@ func TestManagementOrders(t *testing.T) {
 			"flag": {"1"}, "days": {"4"}, "n": {"0123456789abcd20"}}, "|req|", "Order given"},
 		{"an item misnamed", tCEO, true, url.Values{"div": {"mining"}, "form": {"req"}, "item": {"control"}, "qty": {"1"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}}, "", "Did you mean"},
-		{"a fleet", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"}, "duration": {"120"},
-			"confirm": {"1"}, "n": {"0123456789abcdea"}}, "|fleet|", "Order given"},
+		{"a fleet", tMiner, true, mineFleet(), `"minerals":[36,34]`, "Order given"},
+		{"a mining fleet's office", tMiner, true, mineFleet("n", "0123456789abcd30"), fmt.Sprintf(`"dropStationID":%d`, tStation), "Order given"},
+		{"a mining fleet to a constellation", tMiner, true, mineFleet("place", "Amevync (constellation)", "n", "0123456789abcd31"), `"areaID":20000300`, "Order given"},
+		{"as many pilots as the chair likes", tMiner, true, mineFleet("size", "40", "n", "0123456789abcd32"), `"size":40`, "Order given"},
+		{"one pilot is no fleet", tMiner, true, mineFleet("size", "1", "n", "0123456789abcd33"), "", "2 or more"},
+		{"hours past a day", tMiner, true, mineFleet("hours", "30", "n", "0123456789abcd34"), "", "1 to 24 hours"},
+		{"a half hour over", tMiner, true, mineFleet("hours", "1.5", "n", "0123456789abcd35"), `"durationMin":90`, "Order given"},
+		{"a directive keeps ore", tCEO, true, url.Values{"div": {mgCorp}, "form": {"directive"}, "w_" + ActCombat: {"100"}, "push": {"firm"}, "days": {"7"},
+			"oreshare": {"75"}, "confirm": {"1"}, "n": {"0123456789abcd39"}}, `"oreShare":0.75`, "Order given"},
+		{"a directive of ore nonsense", tCEO, true, url.Values{"div": {mgCorp}, "form": {"directive"}, "w_" + ActCombat: {"100"}, "days": {"7"},
+			"oreshare": {"lots"}, "confirm": {"1"}, "n": {"0123456789abcd40"}}, "", "how much ore is kept"},
+		{"a mineral twice", tMiner, true, mineFleet("m2", "36", "n", "0123456789abcd36"), "", "listed twice"},
+		{"no mineral", tMiner, true, mineFleet("m1", "", "m2", "", "n", "0123456789abcd37"), "", "at least one mineral"},
 		{"a head raising another division's fleet", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActSecurity}, "system": {"alentene"}, "size": {"5"},
 			"duration": {"120"}, "confirm": {"1"}, "n": {"0123456789abcdeb"}}, "", "Pick the kind of fleet"},
 		{"a fleet to a system", tCEO, true, secFleet("alentene", ""), `"systemID":30005304,`, "Order given"},
@@ -677,8 +693,8 @@ func TestManagementOrders(t *testing.T) {
 		{"a leader's Leadership in what was given", tCEO, true, with(secFleet("alentene", fmt.Sprint(tBotSec)), "confirm", ""), `"leaderID":`, "</b> (Leadership 4)"},
 		{"a leader out with a fleet", tCEO, true, secFleet("alentene", fmt.Sprint(tBotLead)), "", "is out with Test Corp Patrol"},
 		{"a leader of another division", tCEO, true, secFleet("alentene", fmt.Sprint(tBotPlain)), "", "Pick a member of Security"},
-		{"a standing patrol of a region", tCEO, true, url.Values{"div": {"security"}, "form": {"standing"}, "place": {"Sinq Laison"}, "hours": {"24"},
-			"confirm": {"1"}, "n": {"0123456789abcd03"}}, `"areaID":10000032`, "Order given"},
+		{"no standing order any more", tCEO, true, url.Values{"div": {"security"}, "form": {"standing"}, "place": {"Sinq Laison"}, "hours": {"24"},
+			"confirm": {"1"}, "n": {"0123456789abcd03"}}, "", ""},
 		{"a patrol job in a constellation", tCEO, true, url.Values{"div": {"security"}, "form": {"assign"}, "what": {assignPatrol}, "qty": {"5"}, "reward": {"1000"},
 			"place": {"Amevync constellation"}, "confirm": {"1"}, "n": {"0123456789abcd04"}}, `"systemID":20000300`, "Order given"},
 		{"an appointment", tCEO, true, url.Values{"div": {mgHeads}, "form": {"head"}, "arm": {"security"}, "member": {fmt.Sprint(tBotSec)}, "confirm": {"1"},
@@ -719,15 +735,13 @@ func TestManagementOrders(t *testing.T) {
 			"n": {"0123456789abcd10"}}, `"renew":true`, "Order given"},
 		{"a renewing budget says so", tCEO, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"2"}, "renew": {"1"}, "n": {"0123456789abcd23"}}, `"renew":true`,
 			"renews itself until withdrawn"},
-		{"a fleet given again daily", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"},
-			"duration": {"120"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd11"}}, `"repeatSec":86400`, "Order given"},
-		{"a fleet given again hourly", tMiner, true, url.Values{"form": {"fleet"}, "activity": {ActMining}, "system": {"alentene"}, "size": {"5"},
-			"duration": {"120"}, "repeat": {"hour"}, "confirm": {"1"}, "n": {"0123456789abcd12"}}, "", "once, daily or weekly"},
+		{"a fleet given again daily", tMiner, true, mineFleet("repeat", "day", "n", "0123456789abcd11"), `"repeatSec":86400`, "Order given"},
+		{"a fleet given again hourly", tMiner, true, mineFleet("repeat", "hour", "n", "0123456789abcd12"), "", "once, daily or weekly"},
 		{"a requisition kept on hand", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}, "stock": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd13"}}, `"stockTarget":1000`, "Order given"},
 		{"a requisition cannot be repeated", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd14"}}, "", "cannot be repeated"},
-		{"a head's order given again", tMiner, true, url.Values{"form": {"again"}, "id": {"2"}, "confirm": {"1"}, "n": {"0123456789abcd15"}}, "|standing|",
+		{"a head's order given again", tMiner, true, url.Values{"form": {"again"}, "id": {"2"}, "confirm": {"1"}, "n": {"0123456789abcd15"}}, "|fleet|",
 			"Order given"},
 		{"giving again is previewed", tCEO, true, url.Values{"form": {"again"}, "id": {"2"}}, "", "Give it again?"},
 		{"a head gives the CEO's again", tMiner, true, url.Values{"form": {"again"}, "id": {"3"}, "confirm": {"1"}, "n": {"0123456789abcd16"}}, "",
@@ -953,8 +967,8 @@ func TestManagementBriefing(t *testing.T) {
 // then nothing is filed.
 func TestFollowOnRepeat(t *testing.T) {
 	now := clock.Unix()
-	closed := corpCommand{CommandID: 9, CorpID: tCorp, PosterID: tMiner, PosterHat: "Director", Kind: cmdKindStanding, Arm: "mining",
-		Payload: withPersist(encodeCommandPayload(cmdStandingPayload{Dept: portOperations, Ores: "Veldspar", Hours: 24}),
+	closed := corpCommand{CommandID: 9, CorpID: tCorp, PosterID: tMiner, PosterHat: "Director", Kind: cmdKindFleet, Arm: "mining",
+		Payload: withPersist(encodeCommandPayload(cmdFleetPayload{Activity: ActMining, SystemID: 30005304, SystemName: "Alentene", Size: 5, DurationMin: 120}),
 			cmdPersist{RepeatSec: repeatDailySec}),
 		Status: cmdDone, ClosedAt: now - 60, ExpiresAt: now - 3600}
 	for _, c := range []struct {
@@ -980,7 +994,7 @@ func TestFollowOnRepeat(t *testing.T) {
 			if !c.files {
 				return
 			}
-			if !strings.Contains(posted, "|standing|") || !strings.Contains(posted, `"repeatSec":86400`) ||
+			if !strings.Contains(posted, "|fleet|") || !strings.Contains(posted, `"repeatSec":86400`) ||
 				!strings.Contains(posted, fmt.Sprintf("|%d|Director|", tMiner)) {
 				t.Errorf("the follow-on is not the same order from the same poster: %s", posted)
 			}

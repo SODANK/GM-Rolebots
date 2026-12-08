@@ -501,18 +501,21 @@ func (m *Mod) payCorpJob(ctx context.Context, j deliveredCorpJob, w *corpWork) e
 		// Releases what an order posted before the payroll still holds.
 		m.spendCommit(ctx, "work", w.WorkID, wage)
 	} else {
-		// A human chair's board pays cash on delivery. Rank pays (corpmerit.go), 1 with the
-		// ladder off.
+		// A human chair's board owes the wage on delivery and pays it when the payroll is processed
+		// (corppayroll_human.go). Rank pays (corpmerit.go), 1 with the ladder off.
 		wage = math.Floor(wage * m.meritPayFor(ctx, j.CorpID, j.InstallerID))
 		if wage >= 1 && j.InstallerID != 0 {
-			_, bal, err := m.corpWithdraw(ctx, j.CorpID, j.InstallerID, wage,
-				"Corporation work: "+m.typeNameOr(ctx, j.OutputTypeID))
-			if err != nil {
-				return err
+			job := fmt.Sprintf("%d run(s) of %s", runs, m.typeNameOr(ctx, j.OutputTypeID))
+			if !m.oweWage(ctx, j.CorpID, j.InstallerID, wage, job) {
+				_, bal, err := m.corpWithdraw(ctx, j.CorpID, j.InstallerID, wage,
+					"Corporation work: "+m.typeNameOr(ctx, j.OutputTypeID))
+				if err != nil {
+					return err
+				}
+				m.pushBalance(j.InstallerID, bal)
+				m.corpBook(ctx, j.CorpID, lineWages, -wage, j.InstallerID, what)
 			}
-			m.pushBalance(j.InstallerID, bal)
 			m.spendCommit(ctx, "work", w.WorkID, wage)
-			m.corpBook(ctx, j.CorpID, lineWages, -wage, j.InstallerID, what)
 		}
 	}
 	if _, err := m.db.ExecContext(ctx, `
@@ -539,6 +542,8 @@ func (m *Mod) payCorpJob(ctx context.Context, j deliveredCorpJob, w *corpWork) e
 		verb := "paid"
 		if managed {
 			verb = "credited"
+		} else if _, human := humanChaired(j.CorpID); human {
+			verb = "owes"
 		}
 		m.ceoLog(ctx, c, powerProduction, "wage", j.InstallerID, wage,
 			"%s %s %s for %d run(s) of %s", verb, name, iskString(wage), runs, m.typeNameOr(ctx, j.OutputTypeID))

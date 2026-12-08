@@ -34,9 +34,10 @@ const (
 	// RoleEwar is the electronic-warfare seat (JobEwar): it holds the other side's
 	// guns down from range.
 	RoleEwar = "ewar"
-	// RoleEscort is a combat pilot seconded from another corporation (gangescort.go)
-	// to cover a fleet with no guns. It is its own role so the welcome re-check runs
-	// only on escorts and the fleet report names the lending corporation.
+	// RoleEscort is a combat pilot covering a mining op: a member of the corporation's own
+	// Security division (miningescort.go), or one seconded from another corporation
+	// (gangescort.go) to cover a fleet with no guns. A seconded one carries its lender as
+	// recruitCorpID, so the welcome re-check runs on it and the fleet report names the lender.
 	RoleEscort = "escort"
 	// RoleScout is the gank fleet's unarmed eye and looter (JobScout, gank.go): it
 	// cargo-scans arrivals on the camped gate, calls the strike and takes the
@@ -162,6 +163,13 @@ type GangState struct {
 	// sweeps inside it, one system after another.
 	OrderAreaID int64  `json:"orderAreaID,omitempty"`
 	OrderOres   string `json:"orderOres,omitempty"`
+	// A mining fleet the chair raised (corporders_igb.go): the office its ore goes into, the base it
+	// works outward from, and the minerals it is wanted for, first to last (oreprio.go).
+	OreDropStationID int64   `json:"oreDropStationID,omitempty"`
+	OrderMinerals    []int64 `json:"orderMinerals,omitempty"`
+	// OrderSize is the most pilots the chair's order allowed: a fleet that set out short takes
+	// on late joiners up to it (gangtopup.go).
+	OrderSize int `json:"orderSize,omitempty"`
 	// A Director's order from fleet chat (fleetmirror_orders.go): the system the op
 	// is pinned to, which the mining site picker prefers, and a counter each
 	// re-siting bumps so a member mid-cycle re-plans (gangStep).
@@ -218,6 +226,9 @@ type GangState struct {
 	// MusterStartedAt is when the fleet began gathering; the release rule's grace
 	// period runs from it (gangmuster.go).
 	MusterStartedAt int64 `json:"musterStartedAt,omitempty"`
+	// HaulerHoldSince is when a mining muster that was otherwise ready began holding for a
+	// hauler still flying in (musterHaulerHold); 0 when it never held.
+	HaulerHoldSince int64 `json:"haulerHoldSince,omitempty"`
 	// Tier is what the fleet was raised for and sized by (gangtier.go): hunt, roam,
 	// mining, pack, order, calltoarms. Empty when unset.
 	Tier string `json:"tier,omitempty"`

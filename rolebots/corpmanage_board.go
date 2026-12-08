@@ -29,9 +29,6 @@ func divisionForms() []mgForm {
 		{Form: "fleet", Icon: fleetTileIcon, Title: "Raise a fleet", Short: "pilots to a place, now", Arms: []corpArm{armMining, armSecurity},
 			Note:  "A commander of the corporation musters the fleet at their home station and takes it where you say.",
 			Write: writeFleetForm, Parse: parseFleetForm},
-		{Form: "standing", Icon: uiTile("07_07"), Title: "Standing order", Short: "what the fleets go for", Arms: []corpArm{armMining, armSecurity},
-			Note:  "What the division's fleets go for as they form, without raising one now.",
-			Write: writeStandingForm, Parse: parseStandingForm},
 		{Form: "build", Icon: uiTile("18_04"), Title: "Build", Short: "paid runs on the board", Arms: []corpArm{armIndustry},
 			Note: "Paid runs of a print on the shelf at a factory base, fed from the Materials division there. Members with Factory Manager take them, " +
 				"bots and capsuleers alike, and are paid on delivery.",

@@ -291,9 +291,15 @@ func (m *Mod) payCorpWage(ctx context.Context, corpID, charID int64, amount floa
 		m.creditLabour(ctx, corpID, charID, labourKindOf(why), amount, why+" — "+m.charNameOr(ctx, charID))
 		return true
 	}
-	// A human chair's corporation owes the wage and its Treasury pays it (corppayroll_human.go).
-	if _, human := humanChaired(corpID); human && m.oweWage(ctx, corpID, charID, amount, why) {
-		return true
+	// A human chair's corporation owes the wage at its Payroll's rate (corppayroll_rates.go) and pays
+	// it when the payroll is processed (corppayroll_human.go). A rate of nothing pays nothing.
+	if _, human := humanChaired(corpID); human {
+		if amount = chairServiceWage(amount, why, m.chairPayRates(ctx, corpID)); amount < 1 {
+			return true
+		}
+		if m.oweWage(ctx, corpID, charID, amount, why) {
+			return true
+		}
 	}
 	_, bal, err := m.corpWithdraw(ctx, corpID, charID, amount, "Corporation pay: "+why)
 	if err != nil {

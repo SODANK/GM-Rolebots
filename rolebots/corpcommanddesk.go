@@ -291,6 +291,9 @@ type fleetOrderSpec struct {
 	LifeSec    int64
 	OreTypeID  int64
 	OreNames   string
+	// DropStationID and Minerals are a mining fleet's office and mineral priority (cmdFleetPayload).
+	DropStationID int64
+	Minerals      []int64
 	// CallToArms marks the uncapped fleet raised for a siege or an alliance
 	// defend (gangtier.go, gangcalls.go): every free pilot, the siege
 	// doctrine, a quorum muster.
@@ -316,35 +319,55 @@ func (m *Mod) takeFleetCommand(ctx context.Context, c corpCommand) {
 		_ = m.setCommandStatus(ctx, c.CommandID, cmdRefused, "the order could not be read")
 		return
 	}
-	var seat fcSeat
-	var why string
+	var seats []fcSeat
 	if p.LeaderID != 0 {
 		// The chair named the commander: nobody else is tried.
-		seat, why = m.leaderSeat(ctx, c.CorpID, p.LeaderID, p.Activity)
+		seat, why := m.leaderSeat(ctx, c.CorpID, p.LeaderID, p.Activity)
+		if why != "" {
+			m.commandRetry(ctx, c, why)
+			return
+		}
+		seats = []fcSeat{seat}
 	} else {
-		seat, why = m.pickOrderCommander(ctx, c.CorpID, p.Activity)
-	}
-	if why != "" {
-		m.commandRetry(ctx, c, why)
-		return
+		// Several candidates, best first: the best by career may sit in a half-fitted hull, and
+		// the next pass would pick it again, so the order would run out its retries on one pilot.
+		var why string
+		seats, why = m.pickOrderCommanders(ctx, c.CorpID, p.Activity, orderCommanderTries)
+		if len(seats) == 0 {
+			m.commandRetry(ctx, c, why)
+			return
+		}
 	}
 	spec := &fleetOrderSpec{
 		CommandID: c.CommandID, SystemID: p.SystemID, AreaID: p.AreaID, SystemName: p.SystemName,
 		Size: p.Size, LifeSec: int64(p.DurationMin) * 60, OreNames: p.OreNames,
+		DropStationID: p.DropStationID, Minerals: p.Minerals,
 	}
 	if len(p.Ores) > 0 {
 		spec.OreTypeID = p.Ores[0]
 	}
-	formed, refusal, err := m.formFleetAround(ctx, seat, spec)
-	if err != nil {
-		m.commandRetry(ctx, c, "could not form: "+err.Error())
-		return
+	var seat fcSeat
+	formed := false
+	var refusals []string
+	for _, s := range seats {
+		ok, refusal, err := m.formFleetAround(ctx, s, spec)
+		if err != nil {
+			m.commandRetry(ctx, c, "could not form: "+err.Error())
+			return
+		}
+		if ok {
+			seat, formed = s, true
+			break
+		}
+		refusals = append(refusals, m.charNameOr(ctx, s.charID)+" could not raise it: "+refusal)
+		// Only a refusal about the commander itself is worth another commander; short of crew
+		// or no hauler would turn every one of them down alike.
+		if !commanderRefusal(refusal) {
+			break
+		}
 	}
 	if !formed {
-		if p.LeaderID != 0 {
-			refusal = m.charNameOr(ctx, p.LeaderID) + " could not raise it: " + refusal
-		}
-		m.commandRetry(ctx, c, refusal)
+		m.commandRetry(ctx, c, truncate(strings.Join(refusals, "; "), 255))
 		return
 	}
 	g, _, _ := gangForChar(ctx, m.db, seat.charID)
@@ -356,12 +379,15 @@ func (m *Mod) takeFleetCommand(ctx context.Context, c corpCommand) {
 	_ = m.claimCommand(ctx, c.CommandID, seat.charID, "gang", g.GangID,
 		"mustering at "+m.stationLabel(ctx, g.State.StagingStationID))
 	// The standing order beside it, so sibling fleets of the same kind steer
-	// the same way (gangplan.go reads it), and the desks leave it alone.
-	_ = m.postFleetOrder(ctx, corpFleetOrder{
-		CorpID: c.CorpID, Dept: deptForActivity(p.Activity), SystemID: p.SystemID, AreaID: p.AreaID,
-		OreNames: splitOres(p.OreNames), Reason: "ordered by " + poster, PostedBy: c.PosterID,
-		Source: fleetOrderHuman, ExpiresAt: clock.Unix() + spec.LifeSec,
-	})
+	// the same way (gangplan.go reads it), and the desks leave it alone. A mining fleet with its own
+	// minerals is an order for that fleet alone: the Operations desk keeps steering the rest.
+	if len(p.Minerals) == 0 {
+		_ = m.postFleetOrder(ctx, corpFleetOrder{
+			CorpID: c.CorpID, Dept: deptForActivity(p.Activity), SystemID: p.SystemID, AreaID: p.AreaID,
+			OreNames: splitOres(p.OreNames), Reason: "ordered by " + poster, PostedBy: c.PosterID,
+			Source: fleetOrderHuman, ExpiresAt: clock.Unix() + spec.LifeSec,
+		})
+	}
 	m.logBot(seat.charID, logInfo, "fleet", "took the chair's order — %s fleet to %s, %d pilots, ~%s",
 		p.Activity, p.SystemName, p.Size, durationWords(p.DurationMin))
 	m.humanLog(ctx, c.CorpID, c.PosterID, "fleet", seat.charID, 0,
@@ -380,6 +406,10 @@ func (m *Mod) commandRetry(ctx context.Context, c corpCommand, why string) {
 		m.mailCommandOutcome(ctx, c, "Order refused: "+c.Title(m, ctx), "It could not be carried out: "+why+".")
 	}
 }
+
+// orderCommanderTries is how many commanders one pass of a chair's fleet order tries before it
+// counts a failed attempt.
+const orderCommanderTries = 4
 
 // pickOrderCommander finds a bot of the corporation to lead the ordered
 // fleet: an idle seated commander of that activity first, else the best
@@ -503,12 +533,35 @@ func (m *Mod) takeDirectiveCommand(ctx context.Context, c corpCommand) {
 		return
 	}
 	forgetCorpDirective(c.CorpID)
+	// The ore kept for production rides on the directive: the old share is kept on the order so a
+	// withdrawal puts it back. A renewal keeps the share it first replaced.
+	if p.OreShare != nil {
+		if !p.OreSaved {
+			p.OrePrev, p.OreSaved = m.corpOreShare(ctx, c.CorpID), true
+			m.keepPayload(ctx, c.CommandID, p)
+		}
+		m.setChairOreShare(ctx, c.CorpID, *p.OreShare, "set by the chair ("+m.charNameOr(ctx, c.PosterID)+")")
+	}
 	_ = m.claimCommand(ctx, c.CommandID, c.PosterID, "directive", c.CorpID, "")
 	_ = m.setCommandStatus(ctx, c.CommandID, cmdLive, "in force until "+esp_YC(hold))
 	m.humanLog(ctx, c.CorpID, c.PosterID, "directive", c.CorpID, p.Strength,
 		"%s set the directive: %s, held %d day(s)", m.charNameOr(ctx, c.PosterID), directiveText(p.Weights), p.HoldDays)
 	m.queueCorpNews(ctx, c.CorpID, newsDirective,
 		fmt.Sprintf("%s set the corporation's directive: %s.", m.charNameOr(ctx, c.PosterID), directiveText(p.Weights)))
+}
+
+// setChairOreShare writes the share of ore the corporation keeps for production, as the chair set it.
+func (m *Mod) setChairOreShare(ctx context.Context, corpID int64, share float64, why string) {
+	pol, err := m.loadCorpPolicy(ctx, corpID)
+	if err != nil {
+		rlogf("rolebots: ore share corp=%d: %v", corpID, err)
+		return
+	}
+	share = clampRange(share, 0, 1)
+	pol.OreShare, pol.OreTarget, pol.OreAt, pol.OreWhy = share, share, clock.Unix(), why
+	if err := m.saveCorpPolicyRow(ctx, pol); err != nil {
+		rlogf("rolebots: ore share corp=%d: %v", corpID, err)
+	}
 }
 
 // humanDirectiveHold is the human-set directive's push and its hold, zeros

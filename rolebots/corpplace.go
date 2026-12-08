@@ -248,6 +248,16 @@ func (p *mgPage) offerPlaces(hits []findHit) {
 // placeField reads the location field: the one place the letters mean, else a refusal with the near
 // ones to click. An area nothing can be hunted in is refused.
 func (p *mgPage) placeField() (id int64, name, bad string) {
+	return p.placeFieldWithin(combatConfigFor("").SecMin)
+}
+
+// miningPlaceSecMin is the security a mining fleet's ground is counted from: anywhere with belts. The
+// fleet's own nerve keeps it off belts it cannot survive.
+const miningPlaceSecMin = -1.0
+
+// placeFieldWithin is placeField counting an area's ground from a security floor; a system with no
+// belts is refused when the floor is mining's.
+func (p *mgPage) placeFieldWithin(secMin float64) (id int64, name, bad string) {
 	words := strings.TrimSpace(p.q.Get("place"))
 	if words == "" {
 		return 0, "", "Say where: a system, a constellation or a region."
@@ -261,9 +271,12 @@ func (p *mgPage) placeField() (id int64, name, bad string) {
 		return 0, "", "\"" + words + "\" could be more than one place."
 	}
 	name = p.m.placeName(p.ctx, e.ID)
-	if isArea(e.ID) {
-		if u, err := p.m.universe(p.ctx); err == nil && p.m.areaGround(p.ctx, u, e.ID, combatConfigFor("").SecMin) == 0 {
+	if u, err := p.m.universe(p.ctx); err == nil {
+		switch {
+		case isArea(e.ID) && p.m.areaGround(p.ctx, u, e.ID, secMin) == 0:
 			return 0, "", "There is no ground for a fleet in the " + name + ": no system there has belts, a gate and the security for it."
+		case !isArea(e.ID) && secMin == miningPlaceSecMin && !u.hasBelts(p.ctx, p.m.db, e.ID):
+			return 0, "", name + " has no asteroid belts."
 		}
 	}
 	return e.ID, name, ""
@@ -271,6 +284,11 @@ func (p *mgPage) placeField() (id int64, name, bad string) {
 
 // placeNote is what a preview says of a place: a system's security, or how much of an area there is.
 func (p *mgPage) placeNote(id int64) string {
+	return p.placeNoteWithin(id, combatConfigFor("").SecMin)
+}
+
+// placeNoteWithin is placeNote counting an area's ground from a security floor.
+func (p *mgPage) placeNoteWithin(id int64, secMin float64) string {
 	if !isArea(id) {
 		return p.m.systemCell(p.ctx, id)
 	}
@@ -278,6 +296,6 @@ func (p *mgPage) placeNote(id int64) string {
 	if err != nil {
 		return ""
 	}
-	n := p.m.areaGround(p.ctx, u, id, combatConfigFor("").SecMin)
+	n := p.m.areaGround(p.ctx, u, id, secMin)
 	return p.pg.soft("(" + plural(n, "system", "systems") + " to sweep)")
 }

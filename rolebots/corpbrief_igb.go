@@ -121,7 +121,7 @@ func (p *mgPage) briefNeeds() []briefItem {
 		}
 		rows.Close()
 	}
-	// Wages the wallet could not cover.
+	// Wages written down and not yet paid.
 	var owed float64
 	var owedN int64
 	_ = m.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM rolebot_corp_owed WHERE corporationID = ?`, p.corpID).
@@ -129,7 +129,7 @@ func (p *mgPage) briefNeeds() []briefItem {
 	if owed > 0 {
 		out = append(out, briefItem{
 			What: igbF3(fmt.Sprintf("<b>%s</b> owed in wages", iskString(owed))) + " " +
-				p.pg.soft(fmt.Sprintf("%d payment(s) the wallet could not cover; paid as soon as it can", owedN)),
+				p.pg.soft(fmt.Sprintf("%d wage(s) due; paid when the payroll is processed (Corporation, Payroll)", owedN)),
 			When: p.pg.tint(p.pg.pal.Red, "owing"),
 		})
 	}

@@ -153,6 +153,8 @@ type embodyWant struct {
 	// siteRoomIdx is the room the paper run reached (StateData.SiteRoomIdx); a projection born on
 	// the site starts there (sitePlacement).
 	siteRoomIdx int64
+	// haulBeltID is the op belt of a hauler in gang.haul.load (StateData.GangBeltID); 0 otherwise.
+	haulBeltID int64
 }
 
 // embodiedBot is one live projection.
@@ -222,6 +224,12 @@ type embodiedBot struct {
 	siteLootBusy  bool
 	siteLootSkip  map[int64]bool
 	siteHoldFull  bool
+	// A mining op's hauler working the cans (haul_embodied.go): the op belt (0 = not hauling), the
+	// can being flown to, since when, and the cans given up on this leg. Guarded by mu.
+	haulBeltID int64
+	haulCan    int64
+	haulSince  time.Time
+	haulSkip   map[int64]bool
 	// raidNextAt spaces a prowler's look for site runners (raid.go).
 	raidNextAt time.Time
 	// Where the commander was when this projection last looked, and when. The escort tick uses it
@@ -571,6 +579,10 @@ func (m *Mod) applyProjectionsCounted(ctx context.Context, desired map[int64]emb
 			if eb.siteID != w.siteID {
 				eb.resetSiteLocked(w.siteID)
 			}
+			// A hauler working the op's cans flies to them (haul_embodied.go); a new leg starts clean.
+			if eb.haulBeltID != w.haulBeltID {
+				eb.haulBeltID, eb.haulCan, eb.haulSkip = w.haulBeltID, 0, nil
+			}
 			eb.mu.Unlock()
 			continue
 		}
@@ -764,6 +776,14 @@ func (m *Mod) desiredProjectionsCounted(ctx context.Context, charID int64) (map[
 				// trip's own field (mine_embodied.go), so the marker only has to be an ice type.
 				if phase == string(TaskIceWork) && sd.IceBeltID != 0 {
 					w.oreTypeID, w.oreName, w.iceFieldID = iceMarkerTypeID, "ice", sd.IceBeltID
+				}
+				// A hauler on the op's cans flies to them (haul_embodied.go). A leg after stray cans
+				// carries no belt: haulNoBelt still marks it hauling.
+				if phase == string(TaskGangHaulLoad) {
+					w.haulBeltID = sd.GangBeltID
+					if w.haulBeltID == 0 {
+						w.haulBeltID = haulNoBelt
+					}
 				}
 				now := time.Now().Unix()
 				// Within the grace window of an undock the projection knows which station it left. That is a
@@ -1209,7 +1229,7 @@ func (m *Mod) prepareProjection(ctx context.Context, w embodyWant) (*embodiedBot
 		systemID: systemID, mining: w.mining, holding: w.holding, patrol: w.patrol,
 		prey: w.prey, engage: w.engage, posture: w.posture, tune: w.tune,
 		gankScout: w.gankScout, gankStrike: w.gankStrike, checkpoint: w.checkpoint,
-		siteID: w.siteID,
+		siteID: w.siteID, haulBeltID: w.haulBeltID,
 		ent:    e, ss: ss, celestials: celestials,
 		undockStationID: w.undockStationID,
 		birthMode:       birthMode,
@@ -1536,6 +1556,11 @@ func (m *Mod) embodyTick() {
 			continue
 		}
 		if m.escortTick(eb, now) {
+			continue
+		}
+		// A mining op's hauler flies to the cans (haul_embodied.go), ahead of the hold circle its
+		// PostureHold would otherwise give it.
+		if m.haulEmbodyTick(eb, now) {
 			continue
 		}
 

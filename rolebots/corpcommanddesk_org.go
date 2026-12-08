@@ -238,11 +238,11 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 	case cmdKindBudget:
 		p, ok := c.budget()
 		if !ok {
-			refuse("the budget could not be read")
+			refuse("the payroll could not be read")
 			return true
 		}
 		live(hold(p.HoldDays), "policy", c.CorpID, c.orgSummary(m, ctx))
-		m.humanLog(ctx, c.CorpID, c.PosterID, "budget", c.CorpID, p.ReserveMonths, "%s set the budget: %s", who, c.orgSummary(m, ctx))
+		m.humanLog(ctx, c.CorpID, c.PosterID, "budget", c.CorpID, p.ReserveMonths, "%s set the payroll: %s", who, c.orgSummary(m, ctx))
 		return true
 
 	case cmdKindOreDrop:
@@ -403,6 +403,9 @@ func (m *Mod) chairCharter(ctx context.Context, corpID int64, ch Charter) Charte
 	}
 	if p.BuybackFrac > 0 {
 		ch.BuybackFrac = p.BuybackFrac
+	}
+	if p.BuildWage != nil {
+		ch.WageFrac = clampRange(*p.BuildWage, 0, chairBuildWageMax)
 	}
 	return ch
 }

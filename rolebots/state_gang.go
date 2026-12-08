@@ -14,4 +14,8 @@ type GangDuty struct {
 	// lasers cold (gangMineStep); 0 while it is working. Past OpBeltAbandonSec the op gives the
 	// site up.
 	GangOffBeltSince int64 `json:"gangOffBeltSince,omitempty"`
+	// HaulReachSince is when an embodied hauler began waiting to come alongside a can it could
+	// not yet take (gangHaulLoadStep, haul_embodied.go); 0 when it is not waiting. Past
+	// haulReachGiveUpSec the cans are taken anyway.
+	HaulReachSince int64 `json:"haulReachSince,omitempty"`
 }

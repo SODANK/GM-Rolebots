@@ -12,7 +12,7 @@ import (
 )
 
 // The Management page's settings (corpcommands_org.go), the CEO's alone: where the corporation's
-// effort goes, what it is, its budget, and what its fleets do with their ore. Also the field helpers
+// effort goes, what it is, its budget and its hangars. Also the field helpers
 // the page's forms share.
 
 func unixTime(unix int64) time.Time { return time.Unix(unix, 0) }
@@ -111,29 +111,22 @@ func (p *mgPage) settingPreview(line, note string) string {
 // settingForms is the corporation's own settings, on the CEO's Corporation page.
 func settingForms() []mgForm {
 	return []mgForm{
-		{Form: "directive", Icon: uiTile("07_07"), Title: "Set the directive", Short: "where effort goes",
+		{Form: "directive", Icon: uiTile("07_07"), Title: "Directive", Short: "where effort goes, what ore is kept",
 			Note: "Where the corporation's effort goes. Shares are relative; the push is how hard members lean toward it. " +
 				"Held for the days you say.",
 			Write: writeDirectiveForm, Parse: parseDirectiveForm},
 		{Form: "tags", Icon: logoTile, Title: "Identity", Short: "what the corporation is",
 			Note:  "What the corporation is, in up to three words the members act on: what its fleets do, what it recruits for, what it builds.",
 			Write: writeTagsForm, Parse: parseTagsForm},
-		{Form: "budget", Icon: uiTile("07_12"), Title: "Budget", Short: "reserve, stipends, levy",
-			Note: "The reserve is months of office rent no division spends below; stipends are the share of the week's surplus handed to members; " +
-				"the cost-plus margin prices the hulls built at cost-plus, the buyback fraction the ore bought from members; the levy takes a cut of members' harvest sales.",
+		{Form: "budget", Icon: uiTile("07_12"), Title: "Payroll", Short: "pay rates, wages due",
+			Note: "What the corporation pays for each kind of work, and the wages it owes. Work is written down as due when it is done " +
+				"and paid when the payroll is processed: by the bot heading Finance if there is one, otherwise only when you press the button.",
 			Write: writeBudgetForm, Parse: parseBudgetForm},
 		{Form: "hangars", Icon: uiTile("17_01"), Title: "Hangars", Short: "where the war chest stands",
 			Note: "Which hangar the Armory, the Fleet Yard and Spoils stand in. Left automatic, the corporation places them where its fleets " +
 				"need them; choose one to put it somewhere yourself, or none to go without. Each division's members get the hangar roles " +
 				"for the hangars it owns.",
 			Write: writeHangarsForm, Parse: parseHangarsForm},
-		{Form: "oredrop", Icon: typeTile(17480), Title: "Fleet ore", Short: "where miners deliver",
-			Note: "Where a mining fleet drops its ore. By default it all goes to the corporation hangar at the fleet-ore office " +
-				"(else headquarters) and each miner and hauler is paid for what was delivered. Choose no delivery to let each miner keep its own.",
-			Write: writeOreDropForm, Parse: parseOreDropForm},
-		{Form: "oredesk", Icon: uiTile("17_01"), Title: "Ore desk", Short: "keep it or sell it",
-			Note:  "How much of the corporation's ore is kept for production rather than sold.",
-			Write: writeOreDeskForm, Parse: parseOreDeskForm},
 	}
 }
 
@@ -179,36 +172,73 @@ func parseTagsForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComman
 			"Fleets, recruiting and the desks read these."), ""
 }
 
-// ── the budget ──────────────────────────────────────────────────────────────
+// ── the payroll ─────────────────────────────────────────────────────────────
+
+// payrollSubhead heads a group of the Payroll form's fields.
+func payrollSubhead(p *mgPage, title, note string) string {
+	return `<font size=3 color=` + p.pg.pal.Title + `><b>` + title + `</b></font> ` + p.pg.dim3(note) + "<br>"
+}
 
 func writeBudgetForm(p *mgPage, b *strings.Builder, _ corpArm) {
+	writePayrollDue(p, b)
+	ch := p.m.humanChairCharter(p.ctx, p.corpID)
+	r := p.m.chairPayRates(p.ctx, p.corpID)
+	levy := ""
+	if c := p.m.humanHold(p.ctx, p.corpID, cmdKindBudget); c != nil {
+		if pay, ok := c.budget(); ok && pay.LevyOn {
+			levy = "1"
+		}
+	}
 	b.WriteString(p.heldLine(cmdKindBudget) + p.open("budget"))
-	b.WriteString(mgText("Reserve:", "reserve", p.cur("budget", "reserve", ""), 4, "months"))
-	b.WriteString(mgText("Stipends:", "stipend", p.cur("budget", "stipend", ""), 3, "%"))
-	b.WriteString(mgText("Cost-plus: cost +", "store", p.cur("budget", "store", ""), 3, "%"))
-	b.WriteString(mgText("Buyback:", "buyback", p.cur("budget", "buyback", ""), 3, "% of value"))
-	b.WriteString(`<font size=3>Levy: </font><select name="levy">` + selOpt("", "off", p.cur("budget", "levy", "") == "") +
-		selOpt("1", "on", p.cur("budget", "levy", "") == "1") + `</select>`)
-	b.WriteString(holdField(p.cur("budget", "days", ""), "30") + p.renewField("budget") + `<br>` + p.submit("Set budget"))
+	b.WriteString(payrollSubhead(p, "Pay rates", "what each kind of work earns the member who did it"))
+	b.WriteString(mgText("Mining:", "orewage", p.cur("budget", "orewage", pctField(r.Ore)), 4,
+		"% of the delivered ore's refined value at the bid (default "+pctText(chairOreWageDefault)+")") + "<br>")
+	b.WriteString(mgText("Production:", "buildwage", p.cur("budget", "buildwage", pctField(r.Build)), 4,
+		"% of each run's value, on work orders posted from now (default "+pctText(defaultChairPayRates().Build)+")") + "<br>")
+	b.WriteString(mgText("Services:", "service", p.cur("budget", "service", pctField(r.Service)), 4,
+		"% of the standard rate for hauls, couriers, surveys, trade runs, carried prints, research copies and assignments") + "<br>")
+	b.WriteString(mgText("Stipends:", "stipend", p.cur("budget", "stipend", pctField(ch.StipendShare)), 4,
+		"% of the week's surplus, for members whose wallets run dry (paid by the head of Finance)") + "<br><br>")
+	b.WriteString(payrollSubhead(p, "Treasury", "what the divisions may not spend"))
+	b.WriteString(mgText("Reserve:", "reserve", p.cur("budget", "reserve", strconv.FormatFloat(ch.ReserveMonths, 'f', -1, 64)), 4,
+		"months of office rent") + "<br><br>")
+	b.WriteString(payrollSubhead(p, "Trade with members", "prices the corporation sets for its own people"))
+	b.WriteString(mgText("Cost-plus: cost +", "store", p.cur("budget", "store", pctField(ch.StoreMarkup)), 4, "% on hulls built at cost-plus") + "<br>")
+	b.WriteString(mgText("Buyback:", "buyback", p.cur("budget", "buyback", pctField(ch.BuybackFrac)), 4, "% of value for ore bought from members") + "<br>")
+	lv := p.cur("budget", "levy", levy)
+	b.WriteString(`<font size=3>Levy: </font><select name="levy">` + selOpt("", "off", lv == "") +
+		selOpt("1", "on, a cut of members' harvest sales", lv == "1") + `</select><br>`)
+	b.WriteString(holdField(p.cur("budget", "days", ""), "30") + p.renewField("budget") + `<br>` + p.submit("Set payroll"))
 }
 
 func parseBudgetForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
 	bad := ""
 	num := func(field string, def, most float64) float64 {
-		v := strings.TrimSpace(p.q.Get(field))
+		v := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(p.q.Get(field)), "%"))
 		if v == "" {
 			return def
 		}
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil || !(f >= 0 && f <= most) {
-			bad = "Stipends and buyback are percentages, store markup up to 200%, reserve up to 36 months."
+			bad = fmt.Sprintf("Mining pay is up to %.0f%%, production up to %.0f%%, services up to %.0f%% of the standard rate; "+
+				"stipends and buyback are percentages, cost-plus up to 200%%, reserve up to 36 months.",
+				chairOreWageMax*100, chairBuildWageMax*100, chairServiceRateMax*100)
 			return 0
 		}
 		hidden[field] = v
 		return f
 	}
+	// A rate left blank is the default, not a rate of nothing.
+	rate := func(field string, most float64) *float64 {
+		if strings.TrimSpace(p.q.Get(field)) == "" {
+			return nil
+		}
+		f := num(field, 0, most) / 100
+		return &f
+	}
 	reserve, stipend := num("reserve", 3, 36), num("stipend", 10, 100)
 	store, buyback := num("store", 5, 200), num("buyback", 85, 100)
+	ore, build, service := rate("orewage", chairOreWageMax*100), rate("buildwage", chairBuildWageMax*100), rate("service", chairServiceRateMax*100)
 	if bad != "" {
 		return nil, "", bad
 	}
@@ -218,67 +248,9 @@ func parseBudgetForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComm
 	}
 	hidden["levy"] = p.q.Get("levy")
 	pay := cmdBudgetPayload{ReserveMonths: reserve, StipendShare: stipend / 100, StoreMarkup: store / 100,
-		BuybackFrac: buyback / 100, LevyOn: p.q.Get("levy") == "1", HoldDays: d}
+		BuybackFrac: buyback / 100, LevyOn: p.q.Get("levy") == "1", HoldDays: d,
+		OreWage: ore, BuildWage: build, ServiceRate: service}
 	cmd := corpCommand{Kind: cmdKindBudget, Payload: encodeCommandPayload(pay)}
-	return []corpCommand{cmd}, p.settingPreview("Budget: <b>"+esp.IGBText(cmd.orgSummary(p.m, p.ctx))+"</b>.",
-		"The divisions, the store, the buyback and the levy read these for the hold."), ""
-}
-
-// ── ore ─────────────────────────────────────────────────────────────────────
-
-func writeOreDropForm(p *mgPage, b *strings.Builder, _ corpArm) {
-	def, st := "", p.m.chairOreStation(p.ctx, p.corpID)
-	if st != 0 {
-		def = strconv.FormatInt(st, 10)
-	}
-	sel, _ := p.m.officeSelect(p.ctx, "station", p.corpID, p.cur("oredrop", "station", def), "no delivery — each miner keeps its own ore")
-	now := p.heldLine(cmdKindOreDrop)
-	if now == "" {
-		if st != 0 {
-			now = p.pg.dim3("Now: fleet ore goes to the corporation hangar at "+esp.IGBText(p.m.stationLabel(p.ctx, st))+" (default)") + "<br>"
-		} else {
-			now = p.pg.dim3("Now: no corporation office to deliver to, so each miner keeps its own ore") + "<br>"
-		}
-	}
-	b.WriteString(now + p.open("oredrop") + `<font size=3>Fleet ore to: </font>` + sel +
-		holdField(p.cur("oredrop", "days", ""), "30") + p.renewField("oredrop") + `<br>` + p.submit("Set drop-off"))
-}
-
-func parseOreDropForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
-	st, _ := strconv.ParseInt(p.q.Get("station"), 10, 64)
-	if st != 0 && !p.m.corpHasOfficeAt(p.ctx, p.corpID, st) {
-		return nil, "", "Pick one of the corporation's offices."
-	}
-	hidden["station"] = p.q.Get("station")
-	d, bad := p.parseHold(hidden, 30)
-	if bad != "" {
-		return nil, "", bad
-	}
-	cmd := corpCommand{Kind: cmdKindOreDrop, Payload: encodeCommandPayload(cmdOreDropPayload{StationID: st, HoldDays: d})}
-	return []corpCommand{cmd}, p.settingPreview("Fleet ore: <b>"+esp.IGBText(cmd.orgSummary(p.m, p.ctx))+"</b>.",
-		"A mining fleet's haulers deliver into the corporation hangar there and each member is paid for its share; "+
-			"no delivery, and each miner keeps its own rock until the hold runs out."), ""
-}
-
-func writeOreDeskForm(p *mgPage, b *strings.Builder, _ corpArm) {
-	b.WriteString(p.heldLine(cmdKindOreDesk) + p.open("oredesk") + `<font size=3>Keep </font><select name="share">`)
-	for _, s := range []struct{ v, l string }{{"0", "nothing — sell it all"}, {"25", "a quarter"}, {"50", "half"}, {"75", "three quarters"}, {"100", "all of it for production"}} {
-		b.WriteString(selOpt(s.v, s.l, p.cur("oredesk", "share", "50") == s.v))
-	}
-	b.WriteString(`</select>` + holdField(p.cur("oredesk", "days", ""), "30") + p.renewField("oredesk") + `<br>` + p.submit("Set ore desk"))
-}
-
-func parseOreDeskForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpCommand, string, string) {
-	share, err := strconv.ParseFloat(p.q.Get("share"), 64)
-	if err != nil || !(share >= 0 && share <= 100) {
-		return nil, "", "Pick how much the desk keeps."
-	}
-	hidden["share"] = p.q.Get("share")
-	d, bad := p.parseHold(hidden, 30)
-	if bad != "" {
-		return nil, "", bad
-	}
-	cmd := corpCommand{Kind: cmdKindOreDesk, Payload: encodeCommandPayload(cmdOreDeskPayload{Share: share / 100, HoldDays: d})}
-	return []corpCommand{cmd}, p.settingPreview("Ore desk: <b>"+esp.IGBText(cmd.orgSummary(p.m, p.ctx))+"</b>.",
-		"The business pass stops moving the share for the hold."), ""
+	return []corpCommand{cmd}, p.settingPreview("Payroll: <b>"+esp.IGBText(cmd.orgSummary(p.m, p.ctx))+"</b>.",
+		"Work done from now is owed at these rates; the divisions, the store, the buyback and the levy read the rest for the hold."), ""
 }

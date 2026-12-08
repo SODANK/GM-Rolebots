@@ -262,27 +262,20 @@ func (m *Mod) siteNextCan(eb *embodiedBot) int64 {
 	eb.mu.Lock()
 	gangID, skipped := eb.gangID, eb.siteLootSkip
 	eb.mu.Unlock()
-	here := eb.ent.Pos()
 	balls, slims, _ := eb.ss.GetLootContainers()
-	best, bestD := int64(0), 0.0
+	var cands []gridCan
 	for i := range balls {
 		if i >= len(slims) {
 			break
 		}
-		slim := slims[i]
-		if slim.TypeID != evedb.TypeCargoContainer || skipped[slim.ItemID] {
+		if slims[i].TypeID != evedb.TypeCargoContainer {
 			continue
 		}
-		if slim.OwnerID != eb.charID && (gangID == 0 || m.gangOfCharCached(slim.OwnerID) != gangID) {
-			continue
-		}
-		d := here.Sub(balls[i].Pos).Len()
-		if d > siteSweepRangeM || (best != 0 && d >= bestD) {
-			continue
-		}
-		best, bestD = slim.ItemID, d
+		cands = append(cands, gridCan{ID: slims[i].ItemID, Owner: slims[i].OwnerID, Pos: balls[i].Pos})
 	}
-	return best
+	return nearestOwnedCan(eb.ent.Pos(), cands, skipped, siteSweepRangeM, func(owner int64) bool {
+		return owner == eb.charID || (gangID != 0 && m.gangOfCharCached(owner) == gangID)
+	})
 }
 
 // siteEmptyCan moves what fits of one can into the hold and writes it to the

@@ -605,7 +605,7 @@ func TestHoldEnd(t *testing.T) {
 	if got := holdEnd(corpCommand{Kind: cmdKindFleet, ExpiresAt: 5000}); got != 0 {
 		t.Errorf("a fleet holds nothing, ends at %d", got)
 	}
-	if !renewable(cmdKindDirective) || !renewable(cmdKindOreDrop) || renewable(cmdKindFleet) {
+	if !renewable(cmdKindDirective) || !renewable(cmdKindBudget) || renewable(cmdKindFleet) {
 		t.Error("renewable kinds")
 	}
 	if againable(cmdKindHead) || againable(cmdKindChat) || !againable(cmdKindReq) || !againable(cmdKindBudget) {

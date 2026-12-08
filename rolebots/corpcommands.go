@@ -83,6 +83,10 @@ type cmdFleetPayload struct {
 	DurationMin int     `json:"durationMin"`
 	Ores        []int64 `json:"ores,omitempty"`
 	OreNames    string  `json:"oreNames,omitempty"`
+	// A mining fleet's office: its ore goes into the corporation hangar there, and it works the belts
+	// nearest it first. Minerals is what it is wanted for, first to last (oreprio.go).
+	DropStationID int64   `json:"dropStationID,omitempty"`
+	Minerals      []int64 `json:"minerals,omitempty"`
 }
 
 // cmdDirectivePayload is a directive: where the corporation's effort goes
@@ -91,6 +95,11 @@ type cmdDirectivePayload struct {
 	Weights  map[string]float64 `json:"weights"`
 	Strength float64            `json:"strength"`
 	HoldDays int                `json:"holdDays"`
+	// OreShare is how much of the corporation's ore is kept for production rather than sold (0..1),
+	// nil to leave it; OrePrev is what it replaced, put back if the directive is withdrawn.
+	OreShare *float64 `json:"oreShare,omitempty"`
+	OrePrev  float64  `json:"orePrev,omitempty"`
+	OreSaved bool     `json:"oreSaved,omitempty"`
 }
 
 // cmdWorkPayload is a work order for the Production Board.
@@ -162,14 +171,23 @@ func (c corpCommand) Summary(m *Mod, ctx context.Context) string {
 			if p.LeaderID != 0 && m != nil {
 				s += ", led by " + m.charNameOr(ctx, p.LeaderID)
 			}
-			if p.OreNames != "" {
+			if p.DropStationID != 0 && m != nil {
+				s += ", ore to " + m.stationLabel(ctx, p.DropStationID)
+			}
+			if len(p.Minerals) > 0 {
+				s += " — " + strings.Join(mineralListWords(p.Minerals), ", ")
+			} else if p.OreNames != "" {
 				s += " — " + strings.ReplaceAll(p.OreNames, ",", ", ")
 			}
 			return s
 		}
 	case cmdKindDirective:
 		if p, ok := c.directive(); ok {
-			return directiveText(p.Weights) + fmt.Sprintf(", held %d day(s)", p.HoldDays)
+			s := directiveText(p.Weights)
+			if p.OreShare != nil {
+				s += ", " + oreShareWords(*p.OreShare)
+			}
+			return s + fmt.Sprintf(", held %d day(s)", p.HoldDays)
 		}
 	case cmdKindWork:
 		if p, ok := c.work(); ok {

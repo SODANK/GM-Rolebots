@@ -457,16 +457,23 @@ func (p *mgPage) commandIcon(c corpCommand) string {
 	return esp.CorpLogo(p.corpID, 32)
 }
 
-// writeOrders is the orders in hand, with a way to withdraw each the viewer may, and what became of
-// the last day's.
+// writeOrders is the orders in hand, with a way to withdraw each the viewer may. It keeps no
+// history: a finished order shows only as the last word on its kind (the latest of the day, for
+// "give again"), and not at all while one like it is still open. The poster has the outcome by mail.
 func (p *mgPage) writeOrders(b *strings.Builder, mine func(corpCommand) bool) {
-	t := esp.Panel{Title: "Orders in hand", Note: "and what became of the last day's", Align: []string{"", "", "", "right"}, Width: []string{"40", "", "240", "80"},
+	t := esp.Panel{Title: "Orders in hand", Note: "and the last word on each kind", Align: []string{"", "", "", "right"}, Width: []string{"40", "", "240", "80"},
 		Empty: "Nothing is on order."}
 	now := clock.Unix()
+	seen := map[string]bool{} // kind and title already on the page; open orders come first
 	for _, c := range p.m.listCorpCommands(p.ctx, p.corpID, 120) {
 		if !mine(c) || len(t.Rows) >= 25 || (!c.Open() && now-c.ClosedAt > 86400) || c.Kind == cmdKindChat {
 			continue
 		}
+		key := c.Kind + "|" + c.Title(p.m, p.ctx)
+		if !c.Open() && seen[key] {
+			continue
+		}
+		seen[key] = true
 		by := esp.IGBText(p.m.charNameOr(p.ctx, c.PosterID)) + ", " + esp.IGBText(c.PosterHat)
 		if c.Arm != "" && p.arm() == "" {
 			by = "<font color=" + armColor(corpArm(c.Arm)) + ">" + esp.IGBText(armLabel(corpArm(c.Arm))) + "</font> &middot; " + by
@@ -589,8 +596,7 @@ func (p *mgPage) writeShortage(b *strings.Builder, a corpArm) {
 		name, qty := m.typeNameOr(ctx, r.id), strconv.FormatInt(r.units, 10)
 		acts := []string{p.link(p.div, "buy", "o", "bid", "pre", "bid", "pre_item", name, "pre_qty", qty, "pre_station", sts)}
 		if a == armMining {
-			acts = append([]string{p.link(p.div, "dig", "o", "standing", "pre", "standing", "pre_ore", name),
-				p.link(p.div, "raise a fleet", "o", "fleet", "pre", "fleet", "pre_ore", name)}, acts...)
+			acts = append([]string{p.link(p.div, "raise a fleet", "o", "fleet", "pre", "fleet", "pre_drop", sts)}, acts...)
 		} else {
 			acts = append(acts, p.link(p.div, "requisition", "o", "req", "pre", "req", "pre_item", name, "pre_qty", qty, "pre_station", sts, "pre_flag", "1"))
 		}
@@ -706,7 +712,6 @@ func (p *mgPage) writeBelts(b *strings.Builder) {
 		name := p.m.nameOfSystem(p.ctx, id)
 		t.Rows = append(t.Rows, []string{igbF3("<b>"+esp.IGBText(name)+"</b> ") + p.m.systemCell(p.ctx, id), igbF3(strings.Join([]string{
 			p.link(p.div, "send a fleet", "o", "fleet", "pre", "fleet", "pre_place", name),
-			p.link(p.div, "patrol", "o", "standing", "pre", "standing", "pre_place", name),
 			p.link(p.div, "post a job", "o", "assign", "pre", "assign", "pre_place", name)}, " &nbsp; "))})
 	}
 	esp.PanelGrid(b, p.pg.pal, [][]esp.Panel{{t}})
@@ -719,11 +724,12 @@ func (p *mgPage) writeCorp(b *strings.Builder) {
 	m := p.m
 	p.masthead(b, esp.CorpLogo(p.corpID, 48), p.pg.pal.Title, "The corporation", "What it is, where its effort goes and what it may spend.", 0, "")
 	t := esp.Panel{Title: "In force", Align: []string{"", ""}, Width: []string{"130", ""}, Empty: "Nothing is set: every member follows its own leaning."}
-	for _, k := range []struct{ kind, label string }{{cmdKindTags, "Identity"}, {cmdKindBudget, "Budget"}, {cmdKindOreDrop, "Fleet ore"}, {cmdKindOreDesk, "Ore desk"}, {cmdKindDirective, "Directive"}} {
+	for _, k := range []struct{ kind, label string }{{cmdKindTags, "Identity"}, {cmdKindBudget, "Payroll"}, {cmdKindDirective, "Directive"}} {
 		if k.kind == cmdKindDirective {
 			if _, until := m.humanDirectiveHold(p.ctx, p.corpID); until > 0 {
 				if d, _, _ := m.loadCorpDirective(p.ctx, p.corpID); len(d) > 0 {
-					t.Rows = append(t.Rows, []string{p.pg.dim3(k.label), igbF3(esp.IGBText(directiveText(d))) + " " + p.pg.soft("until "+igbWhen(until))})
+					t.Rows = append(t.Rows, []string{p.pg.dim3(k.label), igbF3(esp.IGBText(directiveText(d)+", "+oreShareWords(m.corpOreShare(p.ctx, p.corpID)))) +
+						" " + p.pg.soft("until "+igbWhen(until))})
 				}
 			}
 			continue

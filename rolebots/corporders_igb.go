@@ -3,6 +3,7 @@ package rolebots
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -13,11 +14,11 @@ import (
 // (corpcommands.go) the order desk carries out (corpcommanddesk.go) and the Operations page reports
 // on; the page they sit on is corpmanage_igb.go.
 
-var fleetOrderSizes = []int{3, 4, 5, 6, 8, 10, 12}
-var fleetOrderDurations = []int{30, 60, 90, 120, 180, 240, 360, 480}
-
-// standingOrderHours is how long a standing order may be held.
-var standingOrderHours = []int{6, 12, 24, 48, 72, 168}
+// fleetHoursMin and fleetHoursMax bound how long a fleet order runs.
+const (
+	fleetHoursMin = 1
+	fleetHoursMax = 24
+)
 
 func (p igbPage) ordersBanner(text string, bad bool) string {
 	color := p.pal.Accent
@@ -59,46 +60,129 @@ func fleetKinds(a corpArm) []struct{ slug, label string } {
 	return nil
 }
 
+// fleetSizeTimeLines are the pilots and the hours, typed: as many pilots as the chair likes, the fleet
+// setting out with whoever it has and taking on more as they come.
+func (p *mgPage) fleetSizeTimeLines() string {
+	return p.line("Pilots, at most", "size", p.cur("fleet", "size", "5"), 4,
+		"The fleet sets out with whoever it can muster and takes on more as they come, up to this many.", "") +
+		p.line("Run for", "hours", p.cur("fleet", "hours", "2"), 4, fmt.Sprintf("hours, %d to %d.", fleetHoursMin, fleetHoursMax), "")
+}
+
 func writeFleetForm(p *mgPage, b *strings.Builder, a corpArm) {
+	if a == armMining {
+		writeMiningFleetForm(p, b)
+		return
+	}
 	b.WriteString(p.open("fleet"))
-	kinds := fleetKinds(a)
 	b.WriteString(`<font size=3>Fleet: </font><select name="activity">`)
-	for _, k := range kinds {
+	for _, k := range fleetKinds(a) {
 		b.WriteString(selOpt(k.slug, k.label, p.cur("fleet", "activity", "") == k.slug))
 	}
 	b.WriteString("</select><br><br>\n")
-	if a == armSecurity {
-		b.WriteString(p.placeLine("Where to", p.cur("fleet", "place", "")) + p.leaderLine(a, "fleet"))
-	} else {
-		b.WriteString(p.line("To system", "system", p.cur("fleet", "system", ""), 20, hintSystem, "system"))
-	}
-	b.WriteString(`<font size=3>Pilots: </font><select name="size">`)
-	size := p.cur("fleet", "size", "5")
-	for _, n := range fleetOrderSizes {
-		b.WriteString(selOpt(strconv.Itoa(n), strconv.Itoa(n), size == strconv.Itoa(n)))
-	}
-	b.WriteString(`</select> <font size=3>for </font><select name="duration">`)
-	dur := p.cur("fleet", "duration", "120")
-	for _, d := range fleetOrderDurations {
-		b.WriteString(selOpt(strconv.Itoa(d), durationWords(d), dur == strconv.Itoa(d)))
-	}
-	b.WriteString(`</select><br>`)
-	if a == armMining {
-		b.WriteString(mgText("Ores, best first (optional):", "ore", p.cur("fleet", "ore", ""), 36, "separate with commas") + `<br>`)
-	}
+	b.WriteString(p.placeLine("Where to", p.cur("fleet", "place", "")) + p.leaderLine(a, "fleet"))
+	b.WriteString(p.fleetSizeTimeLines())
 	b.WriteString(p.repeatField("fleet") + p.submit("Raise fleet"))
 }
 
-// parseOres reads a comma-separated ore list.
-func (p *mgPage) parseOres(raw string) (ids []int64, names []string, bad string) {
-	for _, w := range splitOres(raw) {
-		id, name := p.m.oreNamed(p.ctx, w)
-		if id == 0 {
-			return nil, nil, "No ore called \"" + w + "\"."
-		}
-		ids, names = append(ids, id), append(names, name)
+// writeMiningFleetForm is a mining fleet's order: where, the office its ore goes to, how many, how long,
+// and the minerals it is wanted for, first to last.
+func writeMiningFleetForm(p *mgPage, b *strings.Builder) {
+	def := ""
+	if _, st, _ := p.m.corpDepositTarget(p.ctx, p.corpID); st != 0 {
+		def = strconv.FormatInt(st, 10)
 	}
-	return ids, names, ""
+	off, n := p.m.officeSelect(p.ctx, "drop", p.corpID, p.cur("fleet", "drop", def), "")
+	if n == 0 {
+		b.WriteString(p.pg.dim3("The corporation rents no office yet: a mining fleet drops its ore into the corporation hangar at one.") + "<br>")
+		return
+	}
+	b.WriteString(p.open("fleet") + mgHidden("activity", ActMining) + "<br>")
+	b.WriteString(p.placeLine("Where to mine", p.cur("fleet", "place", "")))
+	b.WriteString(p.lineHTML("Drop the ore at", off,
+		"Into the corporation hangar there. The fleet works the belts nearest this office first and moves outward as they empty."))
+	b.WriteString(p.fleetSizeTimeLines())
+	b.WriteString(p.lineHTML("Minerals wanted, first to last", p.mineralRankSelects(),
+		"The fleet digs the ore richest in the first mineral it finds, then the next. Pick — to leave a place empty."))
+	b.WriteString(p.repeatField("fleet") + p.submit("Raise fleet"))
+}
+
+// mineralRankSelects is the mineral priority list: one select a place, the factory's shortfall first.
+func (p *mgPage) mineralRankSelects() string {
+	order := p.m.fleetMineralDefault(p.ctx, p.corpID)
+	var b strings.Builder
+	for i := range fleetMinerals {
+		name := "m" + strconv.Itoa(i+1)
+		def := ""
+		if i < len(order) {
+			def = strconv.FormatInt(order[i], 10)
+		}
+		cur := p.cur("fleet", name, def)
+		b.WriteString(`<font size=3>` + strconv.Itoa(i+1) + `. </font><select name="` + name + `">` + selOpt("", "—", cur == ""))
+		for _, id := range fleetMinerals {
+			v := strconv.FormatInt(id, 10)
+			b.WriteString(selOpt(v, fleetMineralNames[id], cur == v))
+		}
+		b.WriteString(`</select> `)
+	}
+	return b.String()
+}
+
+// fleetSize reads the pilots: a whole number, at least a fleet.
+func (p *mgPage) fleetSize() (int, string) {
+	n, err := strconv.Atoi(strings.TrimSpace(p.q.Get("size")))
+	if err != nil || n < gangMinMembers {
+		return 0, fmt.Sprintf("Give the most pilots the fleet may take, %d or more.", gangMinMembers)
+	}
+	return n, ""
+}
+
+// fleetMinutes reads how long the fleet runs, in hours, as minutes.
+func (p *mgPage) fleetMinutes() (int, string) {
+	h, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(p.q.Get("hours"))), "h")), 64)
+	if err != nil || math.IsNaN(h) || h < fleetHoursMin || h > fleetHoursMax {
+		return 0, fmt.Sprintf("A fleet runs for %d to %d hours.", fleetHoursMin, fleetHoursMax)
+	}
+	return int(math.Round(h * 60)), ""
+}
+
+// fleetMineralRanks reads the mineral priority list, in order, empty places skipped.
+func (p *mgPage) fleetMineralRanks() ([]int64, string) {
+	var out []int64
+	seen := map[int64]bool{}
+	for i := range fleetMinerals {
+		v := strings.TrimSpace(p.q.Get("m" + strconv.Itoa(i+1)))
+		if v == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || !isFleetMineral(id) {
+			return nil, "Pick minerals from the list."
+		}
+		if seen[id] {
+			return nil, fleetMineralNames[id] + " is listed twice."
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, "Name at least one mineral the fleet is wanted for."
+	}
+	return out, ""
+}
+
+// fleetOpenRefusal is why another fleet order cannot be given now, "" when it can. The CEO's fleets
+// are counted apart: a division's two do not stop the CEO raising one.
+func (p *mgPage) fleetOpenRefusal(a corpArm) string {
+	open := 0
+	for _, c := range p.m.listCorpCommands(p.ctx, p.corpID, 50) {
+		if c.Kind == cmdKindFleet && c.Open() && c.PosterCEO == p.scope.CEO && (p.scope.CEO || c.Arm == string(a)) {
+			open++
+		}
+	}
+	if int64(open) >= humanFleetMaxOpen.Load() {
+		return fmt.Sprintf("There are already %d fleet order(s) in hand — wait for one to finish or withdraw it.", open)
+	}
+	return ""
 }
 
 func parseFleetForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
@@ -109,54 +193,35 @@ func parseFleetForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpComma
 	if !ok {
 		return nil, "", "Pick the kind of fleet."
 	}
-	var place int64
-	var where, bad string
-	if a == armSecurity {
-		place, where, bad = p.placeField()
-	} else if place, bad = p.systemField(); bad == "" {
-		where = p.m.nameOfSystem(p.ctx, place)
+	if a == armMining {
+		return parseMiningFleetForm(p, a, hidden)
 	}
+	place, where, bad := p.placeField()
 	if bad != "" {
 		return nil, "", bad
 	}
-	size, _ := strconv.Atoi(p.q.Get("size"))
-	if size < gangMinMembers || size > 12 {
-		return nil, "", "A fleet is 3 to 12 pilots."
+	size, bad := p.fleetSize()
+	if bad != "" {
+		return nil, "", bad
 	}
-	dur, _ := strconv.Atoi(p.q.Get("duration"))
-	if dur < 30 || dur > 480 {
-		return nil, "", "A fleet is out for 30 minutes to 8 hours."
+	dur, bad := p.fleetMinutes()
+	if bad != "" {
+		return nil, "", bad
 	}
-	// The CEO's fleets are counted apart: a division's two do not stop the CEO raising one.
-	open := 0
-	for _, c := range p.m.listCorpCommands(p.ctx, p.corpID, 50) {
-		if c.Kind == cmdKindFleet && c.Open() && c.PosterCEO == p.scope.CEO && (p.scope.CEO || c.Arm == string(a)) {
-			open++
-		}
-	}
-	if int64(open) >= humanFleetMaxOpen.Load() {
-		return nil, "", fmt.Sprintf("There are already %d fleet order(s) in hand — wait for one to finish or withdraw it.", open)
+	if why := p.fleetOpenRefusal(a); why != "" {
+		return nil, "", why
 	}
 	pay := cmdFleetPayload{Activity: act, SystemName: where, Size: size, DurationMin: dur}
 	pay.SystemID, pay.AreaID = splitPlace(place)
 	led := ""
-	if a == armSecurity {
-		l, bad := p.leaderField(a)
-		if bad != "" {
-			return nil, "", bad
-		}
-		if pay.LeaderID = l.CharID; l.CharID != 0 {
-			led = ", led by <b>" + esp.IGBText(l.Name) + "</b>" + fmt.Sprintf(" (Leadership %d)", l.Leadership)
-		}
+	l, bad := p.leaderField(a)
+	if bad != "" {
+		return nil, "", bad
 	}
-	if raw := p.q.Get("ore"); a == armMining && strings.TrimSpace(raw) != "" {
-		ids, names, bad := p.parseOres(raw)
-		if bad != "" {
-			return nil, "", bad
-		}
-		pay.Ores, pay.OreNames = ids, strings.Join(names, ",")
+	if pay.LeaderID = l.CharID; l.CharID != 0 {
+		led = ", led by <b>" + esp.IGBText(l.Name) + "</b>" + fmt.Sprintf(" (Leadership %d)", l.Leadership)
 	}
-	for _, k := range []string{"activity", "system", "place", "leader", "size", "duration", "ore"} {
+	for _, k := range []string{"activity", "place", "leader", "size", "hours"} {
 		hidden[k] = p.q.Get(k)
 	}
 	cmd := corpCommand{Kind: cmdKindFleet, Payload: encodeCommandPayload(pay), ExpiresAt: clock.Unix() + orderTTLHours.Load()*3600}
@@ -164,64 +229,54 @@ func parseFleetForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpComma
 	if pay.LeaderID != 0 {
 		takes = esp.IGBText(p.m.charNameOr(p.ctx, pay.LeaderID))
 	}
-	dig := ""
-	if pay.OreNames != "" {
-		dig = ", digging " + esp.IGBText(strings.ReplaceAll(pay.OreNames, ",", ", "))
-	}
-	return []corpCommand{cmd}, igbF3(fmt.Sprintf("Raise a <b>%s</b> fleet of <b>%d</b> pilots to <b>%s</b> %s for <b>%s</b>%s%s.",
-		strings.ToLower(activityLabel(act)), size, esp.IGBText(where), p.placeNote(place), durationWords(dur), dig, led)) + "<br>" +
+	return []corpCommand{cmd}, igbF3(fmt.Sprintf("Raise a <b>%s</b> fleet of up to <b>%d</b> pilots to <b>%s</b> %s for <b>%s</b>%s.",
+		strings.ToLower(activityLabel(act)), size, esp.IGBText(where), p.placeNote(place), durationWords(dur), led)) + "<br>" +
 		p.pg.dim3(takes+" takes it up within a minute and musters at their home station. "+
 			"If that cannot be done, the order is retried and then refused with the reason.") + "<br><br>", ""
 }
 
-// ── standing orders ─────────────────────────────────────────────────────────
-
-func writeStandingForm(p *mgPage, b *strings.Builder, a corpArm) {
-	b.WriteString(p.open("standing"))
-	if a == armMining {
-		b.WriteString(mgText("Ores, best first:", "ore", p.cur("standing", "ore", ""), 36, "separate with commas") + `<br>`)
-	} else {
-		b.WriteString(p.placeLine("Patrol", p.cur("standing", "place", "")))
+// parseMiningFleetForm reads a mining fleet's order.
+func parseMiningFleetForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
+	place, where, bad := p.placeFieldWithin(miningPlaceSecMin)
+	if bad != "" {
+		return nil, "", bad
 	}
-	b.WriteString(`<font size=3>for </font><select name="hours">`)
-	for _, h := range standingOrderHours {
-		b.WriteString(selOpt(strconv.Itoa(h), durationWords(h*60), p.cur("standing", "hours", "24") == strconv.Itoa(h)))
+	drop, bad := p.office("drop")
+	if bad != "" {
+		return nil, "", bad
 	}
-	b.WriteString(`</select> ` + p.repeatField("standing") + p.submit("Give standing order"))
-}
-
-func parseStandingForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand, string, string) {
-	hours, _ := strconv.Atoi(p.q.Get("hours"))
-	if hours < 1 || hours > 168 {
-		return nil, "", "A standing order is held for 1 hour to 7 days."
+	size, bad := p.fleetSize()
+	if bad != "" {
+		return nil, "", bad
 	}
-	pay := cmdStandingPayload{Hours: hours}
-	var line string
-	if a == armMining {
-		_, names, bad := p.parseOres(p.q.Get("ore"))
-		if bad != "" {
-			return nil, "", bad
-		}
-		if len(names) == 0 {
-			return nil, "", "Name at least one ore."
-		}
-		pay.Dept, pay.Ores = portOperations, strings.Join(names, ",")
-		line = "Mining fleets dig <b>" + esp.IGBText(strings.Join(names, ", ")) + "</b>"
-	} else {
-		place, where, bad := p.placeField()
-		if bad != "" {
-			return nil, "", bad
-		}
-		pay.Dept, pay.SystemName = portSecurity, where
-		pay.SystemID, pay.AreaID = splitPlace(place)
-		line = "The combat wing works <b>" + esp.IGBText(where) + "</b> " + p.placeNote(place)
+	dur, bad := p.fleetMinutes()
+	if bad != "" {
+		return nil, "", bad
 	}
-	for _, k := range []string{"ore", "place", "hours"} {
+	minerals, bad := p.fleetMineralRanks()
+	if bad != "" {
+		return nil, "", bad
+	}
+	if why := p.fleetOpenRefusal(a); why != "" {
+		return nil, "", why
+	}
+	pay := cmdFleetPayload{Activity: ActMining, SystemName: where, Size: size, DurationMin: dur, DropStationID: drop, Minerals: minerals}
+	pay.SystemID, pay.AreaID = splitPlace(place)
+	for _, k := range []string{"activity", "place", "drop", "size", "hours"} {
 		hidden[k] = p.q.Get(k)
 	}
-	return []corpCommand{{Kind: cmdKindStanding, Payload: encodeCommandPayload(pay)}},
-		igbF3(line+" for <b>"+durationWords(hours*60)+"</b>.") + "<br>" +
-			p.pg.dim3("Every fleet of the division steers by it as it forms and plans; no fleet is raised for it. It replaces the standing order before it.") + "<br><br>", ""
+	for i := range fleetMinerals {
+		k := "m" + strconv.Itoa(i+1)
+		hidden[k] = p.q.Get(k)
+	}
+	cmd := corpCommand{Kind: cmdKindFleet, Payload: encodeCommandPayload(pay), ExpiresAt: clock.Unix() + orderTTLHours.Load()*3600}
+	return []corpCommand{cmd}, igbF3(fmt.Sprintf("Raise a <b>mining</b> fleet of up to <b>%d</b> pilots in <b>%s</b> %s for <b>%s</b>, "+
+		"dropping its ore at <b>%s</b>, wanted for <b>%s</b>.",
+		size, esp.IGBText(where), p.placeNoteWithin(place, miningPlaceSecMin), durationWords(dur), esp.IGBText(p.m.stationLabel(p.ctx, drop)),
+		esp.IGBText(strings.Join(mineralListWords(minerals), ", ")))) + "<br>" +
+		p.pg.dim3("A commander with a hull for the seat takes it up within a minute, musters at their home station and sets out with "+
+			"whoever is ready; more members join it as they come free. The ore goes into the corporation hangar at that office. "+
+			"If it cannot be done, the order is retried and then refused with the reason.") + "<br><br>", ""
 }
 
 // ── the directive ───────────────────────────────────────────────────────────
@@ -236,7 +291,34 @@ func writeDirectiveForm(p *mgPage, b *strings.Builder, _ corpArm) {
 	for _, x := range []string{"gentle", "firm", "hard"} {
 		b.WriteString(selOpt(x, x, p.cur("directive", "push", "firm") == x))
 	}
-	b.WriteString(`</select>` + holdField(p.cur("directive", "days", ""), "7") + p.renewField("directive") + `<br>` + p.submit("Set directive"))
+	b.WriteString(`</select><br><font size=3>Ore: keep </font><select name="oreshare">`)
+	cur := p.cur("directive", "oreshare", oreShareStep(p.m.corpOreShare(p.ctx, p.corpID)))
+	for _, s := range oreShareChoices {
+		b.WriteString(selOpt(s.v, s.l, cur == s.v))
+	}
+	b.WriteString(`</select> ` + p.pg.dim3("of the ore the fleets bring in for production; the rest the Sales division may list") +
+		`<br>` + holdField(p.cur("directive", "days", ""), "7") + p.renewField("directive") + `<br>` + p.submit("Set directive"))
+}
+
+// oreShareChoices is what the Directive offers for the ore kept for production.
+var oreShareChoices = []struct{ v, l string }{
+	{"0", "nothing — sell it all"}, {"25", "a quarter"}, {"50", "half"}, {"75", "three quarters"}, {"100", "all of it"},
+}
+
+// oreShareStep is a kept share as the nearest of the Directive's choices. Pure.
+func oreShareStep(f float64) string {
+	return strconv.Itoa(int(math.Round(clampRange(f, 0, 1)*4)) * 25)
+}
+
+// oreShareWords says a kept share in words. Pure.
+func oreShareWords(f float64) string {
+	switch {
+	case f <= 0:
+		return "ore sold"
+	case f >= 1:
+		return "all ore kept"
+	}
+	return fmt.Sprintf("%.0f%% of ore kept", f*100)
 }
 
 // directiveActivities is what the chair may weigh: the catalogue's own
@@ -292,9 +374,20 @@ func parseDirectiveForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpC
 	}
 	hidden["push"], hidden["days"] = push, p.q.Get("days")
 	pay := cmdDirectivePayload{Weights: weights, Strength: strength, HoldDays: days}
+	ore := ""
+	if v := strings.TrimSpace(p.q.Get("oreshare")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 100 {
+			return nil, "", "Pick how much ore is kept."
+		}
+		share := float64(n) / 100
+		pay.OreShare = &share
+		hidden["oreshare"] = v
+		ore = ", <b>" + oreShareWords(share) + "</b>"
+	}
 	return []corpCommand{{Kind: cmdKindDirective, Payload: encodeCommandPayload(pay)}},
-		igbF3(fmt.Sprintf("Directive: <b>%s</b>, pushed <b>%s</b>, held <b>%d</b> day(s).",
-			esp.IGBText(directiveText(weights)), push, days)) + "<br>" +
+		igbF3(fmt.Sprintf("Directive: <b>%s</b>, pushed <b>%s</b>%s, held <b>%d</b> day(s).",
+			esp.IGBText(directiveText(weights)), push, ore, days)) + "<br>" +
 			p.pg.dim3("It takes effect within a minute and replaces whatever stood before.") + "<br><br>", ""
 }
 
@@ -325,6 +418,9 @@ func (m *Mod) withdrawCommand(ctx context.Context, c corpCommand, byID int64) st
 		if c.Status != cmdPending {
 			_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_directive WHERE corporationID = ? AND setBy = 'human'`, c.CorpID)
 			forgetCorpDirective(c.CorpID)
+			if p, ok := c.directive(); ok && p.OreSaved {
+				m.setChairOreShare(ctx, c.CorpID, p.OrePrev, "the chair's directive was withdrawn")
+			}
 		}
 	case cmdKindWork:
 		if c.RefID != 0 {

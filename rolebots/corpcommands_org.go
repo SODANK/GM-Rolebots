@@ -64,6 +64,9 @@ type cmdPostingPayload struct {
 	StationID int64 `json:"stationID"`
 }
 
+// cmdBudgetPayload is the Payroll order (kind "budget", its name before it was the Payroll): what
+// the corporation pays for each kind of work, and the money settings that sit beside it. A pay rate
+// left out is the default (corppayroll_rates.go).
 type cmdBudgetPayload struct {
 	ReserveMonths float64 `json:"reserveMonths"`
 	StipendShare  float64 `json:"stipendShare"`
@@ -71,6 +74,13 @@ type cmdBudgetPayload struct {
 	BuybackFrac   float64 `json:"buybackFrac"`
 	LevyOn        bool    `json:"levyOn"`
 	HoldDays      int     `json:"holdDays"`
+	// OreWage is the share of delivered ore's refined value paid to the fleet that brought it in.
+	OreWage *float64 `json:"oreWage,omitempty"`
+	// BuildWage is the share of a run's value the work board offers for building it.
+	BuildWage *float64 `json:"buildWage,omitempty"`
+	// ServiceRate scales the standard pay for hauls, couriers, surveys, trade runs, carried prints,
+	// research copies and assignments.
+	ServiceRate *float64 `json:"serviceRate,omitempty"`
 }
 
 type cmdOreDropPayload struct {
@@ -162,7 +172,7 @@ func (c corpCommand) orgTitle(m *Mod, ctx context.Context) string {
 	case cmdKindPosting:
 		return "Posting"
 	case cmdKindBudget:
-		return "Budget"
+		return "Payroll"
 	case cmdKindOreDrop:
 		return "Ore drop-off"
 	case cmdKindOreDesk:
@@ -228,8 +238,11 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 			if p.LevyOn {
 				levy = "levy on"
 			}
-			return fmt.Sprintf("reserve %.1f months, stipends %.0f%%, cost-plus +%.0f%%, buyback %.0f%% of value, %s, held %d day(s)",
-				p.ReserveMonths, p.StipendShare*100, p.StoreMarkup*100, p.BuybackFrac*100, levy, p.HoldDays)
+			r := p.rates(defaultChairPayRates())
+			return fmt.Sprintf("mining %s, production %s, services %s, stipends %.0f%%, reserve %.1f months, "+
+				"cost-plus +%.0f%%, buyback %.0f%% of value, %s, held %d day(s)",
+				pctText(r.Ore), pctText(r.Build), pctText(r.Service), p.StipendShare*100, p.ReserveMonths,
+				p.StoreMarkup*100, p.BuybackFrac*100, levy, p.HoldDays)
 		}
 	case cmdKindOreDrop:
 		if p, ok := c.oreDrop(); ok {

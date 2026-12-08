@@ -64,11 +64,18 @@ func (c corpCommand) persist() cmdPersist {
 	return k
 }
 
+// retiredKinds are orders the page no longer gives: the corp-wide Fleet ore and Ore desk settings
+// (a fleet order names its own drop-off; the Directive holds the ore share) and the standing order.
+// One already in force runs out as given, renewed, repeated and given again no more.
+var retiredKinds = map[string]bool{cmdKindOreDrop: true, cmdKindOreDesk: true, cmdKindStanding: true}
+
 // renewable, repeatKinds and stockable are the kinds each instruction applies to.
-func renewable(kind string) bool { return kind == cmdKindDirective || cmdHoldKinds[kind] }
+func renewable(kind string) bool {
+	return !retiredKinds[kind] && (kind == cmdKindDirective || cmdHoldKinds[kind])
+}
 
 var repeatKinds = map[string]bool{
-	cmdKindFleet: true, cmdKindStanding: true, cmdKindSurvey: true, cmdKindHaul: true, cmdKindTrade: true, cmdKindBid: true,
+	cmdKindFleet: true, cmdKindSurvey: true, cmdKindHaul: true, cmdKindTrade: true, cmdKindBid: true,
 }
 
 func stockable(kind string) bool { return kind == cmdKindReq }
@@ -225,6 +232,9 @@ func (m *Mod) renewHold(ctx context.Context, c corpCommand, by int64) string {
 		return "the desk could not check the poster's rank"
 	} else if why != "" {
 		return why
+	}
+	if retiredKinds[c.Kind] {
+		return "that setting is no longer given"
 	}
 	k := c.persist()
 	days := k.HoldDays
@@ -529,7 +539,7 @@ func againable(kind string) bool {
 	case cmdKindChat, cmdKindHead, cmdKindSeat, cmdKindArm, cmdKindPosting, cmdKindMove, cmdKindSale, cmdKindFactory, cmdKindHangars, cmdKindHangarSetup:
 		return false
 	}
-	return true
+	return !retiredKinds[kind]
 }
 
 // stopFollowOn ends an order's standing instructions: an open one runs its course as given once, and

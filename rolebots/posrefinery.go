@@ -448,8 +448,7 @@ func (m *Mod) corpRefineryDrop(ctx context.Context, b *botRun, g *Gang, corpID, 
 		return err
 	}
 	isMember := func(id int64) bool { return members[id] }
-	unitValue := m.corpOreUnitValues(ctx, stationID)
-	frac := oreLabourFrac()
+	unitValue, frac := m.corpOreWage(ctx, corpID, stationID, m.corpOreUnitValues(ctx, stationID))
 	var labour []labourRow
 	var hauls []gangHaulRow
 	defer func() {

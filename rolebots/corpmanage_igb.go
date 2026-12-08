@@ -420,6 +420,8 @@ func (p *mgPage) act() string {
 		return p.stopFollowOn()
 	case "titles", "titleranks":
 		return p.saveTitles(form)
+	case "paynow":
+		return p.processPayroll()
 	}
 	a := p.arm()
 	var f *mgForm

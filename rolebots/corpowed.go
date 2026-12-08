@@ -38,8 +38,9 @@ func ensureOwedTable(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// oweWage writes down pay a human chair's wallet could not cover. Reports whether it is accounted for;
-// any other corporation owes nothing and the caller tries again.
+// oweWage writes down pay a human chair's corporation owes, to be paid when its payroll is processed
+// (corppayroll_human.go). Reports whether it is accounted for; any other corporation owes nothing and
+// the caller pays another way.
 func (m *Mod) oweWage(ctx context.Context, corpID, charID int64, amount float64, why string) bool {
 	if _, human := humanChaired(corpID); !human {
 		return false

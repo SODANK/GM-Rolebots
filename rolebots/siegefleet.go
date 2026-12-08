@@ -617,7 +617,6 @@ func (m *Mod) siegeMusterResolve(ctx context.Context, g *Gang, present, enRoute,
 	if err := saveGangState(ctx, m.db, g.GangID, &g.State); err != nil {
 		return err
 	}
-	m.stampFleetLive(ctx, g)
 	m.logBot(g.LeaderCharID, logInfo, "gang",
 		"siege fleet %q is formed up at %s — %d ship(s), %.0f DPS of the %.0f it takes (%.0f more on the way); sending it",
 		g.Name, m.stationLabel(ctx, g.State.StagingStationID), len(present), presentDPS, quota, enRouteDPS)

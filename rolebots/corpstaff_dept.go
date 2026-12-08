@@ -370,20 +370,27 @@ func (m *Mod) operationsDesk(ctx context.Context, c *corpCEO, ch Charter, d *sta
 		noteDeptDemand(c.CorpID, portOperations, 0.3)
 		return nil
 	}
-	var names []string
-	seen := map[string]bool{}
 	units := int64(0)
-	if deep {
-		for _, n := range deepOreNames {
-			seen[n] = true
-			names = append(names, n)
-		}
-	}
 	for _, b := range picks {
 		units += b.units
-		if n := oreFamilyBases[destiny.BaseOreType(b.typeID)]; n != "" && !seen[n] {
-			seen[n] = true
-			names = append(names, n)
+	}
+	// The fleets are told the minerals the factory wants most first, deep ones ahead, as the ore
+	// families richest in each (oreprio.go): the same ranking a chair's fleet order gets.
+	names := m.opsOrePriority(ctx, stationID, short)
+	if len(names) == 0 {
+		// No yield table: the ores the buy desk would bid for, deep ones first.
+		seen := map[string]bool{}
+		if deep {
+			for _, n := range deepOreNames {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+		for _, b := range picks {
+			if n := oreFamilyBases[destiny.BaseOreType(b.typeID)]; n != "" && !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
 		}
 	}
 	noteDeptDemand(c.CorpID, portOperations, math.Tanh(float64(units)/200000))
@@ -401,6 +408,35 @@ func (m *Mod) operationsDesk(ctx context.Context, c *corpCEO, ch Charter, d *sta
 			"ordered the mining fleets onto %s — %s", strings.Join(names, ", "), reason)
 	}
 	return nil
+}
+
+// opsOrePriority is the ore families the Operations desk sends the fleets for: the factory's short
+// minerals by what the missing units are worth, deep ones first, each as the families richest in it.
+// nil when the yields cannot be read or nothing a fleet digs is short.
+func (m *Mod) opsOrePriority(ctx context.Context, stationID int64, short map[int64]int64) []string {
+	order := opsMineralOrder(short, func(id int64) float64 { return m.mineralPrice(ctx, id) })
+	if len(order) == 0 {
+		return nil
+	}
+	vals, err := m.oreValues(ctx, []int64{m.stationRegionOf(ctx, stationID)}, oreValueAsk)
+	if err != nil || len(vals) == 0 {
+		return nil
+	}
+	return mineralOrePriority(vals, order, false)
+}
+
+// opsMineralOrder is a shortfall's minerals as the desk ranks them: deep ones first, then the rest,
+// each by what the missing units are worth. Pure.
+func opsMineralOrder(short map[int64]int64, price func(int64) float64) []int64 {
+	var deep, rest []int64
+	for _, id := range mineralsByNeed(short, price) {
+		if isDeepMineral(id) {
+			deep = append(deep, id)
+		} else {
+			rest = append(rest, id)
+		}
+	}
+	return append(deep, rest...)
 }
 
 // ── Security ────────────────────────────────────────────────────────────────

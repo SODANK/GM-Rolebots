@@ -50,6 +50,12 @@ type miningConfig struct {
 	// the "sell" disposal (same travel and station search); miningSell falls through to a
 	// sale. Not an operator field: resolveMiningDisposal decides it, so no json tag.
 	ListOre bool `json:"-"`
+	// AnchorSystemID is where the search walks out from in place of the pilot's own system: a
+	// chair's mining fleet works the belts nearest its drop office first. AreaID keeps it inside
+	// the constellation or region the chair gave, past the residency scope. Derived, never read
+	// from a config blob.
+	AnchorSystemID int64 `json:"-"`
+	AreaID         int64 `json:"-"`
 }
 
 // defaultOrePriority is the sensible classic hierarchy, top tier first.
@@ -672,6 +678,10 @@ func (m *Mod) findMiningTargetPass(ctx context.Context, b *botRun, cfg miningCon
 		if cfg.Strict && r.Band >= strictMiningMaxBand {
 			return nil, "", err
 		}
+		// An area order is its own scope: widening the residency band reaches nothing new.
+		if cfg.AreaID != 0 {
+			return nil, "", err
+		}
 		wider, ok := m.widen(ctx, b, r)
 		if !ok {
 			return nil, "", err
@@ -783,8 +793,12 @@ func (m *Mod) findMiningTargetIn(ctx context.Context, b *botRun, cfg miningConfi
 	// distress signal if the whole search comes up empty (beltdistress.go).
 	var hopelessSys []distressCand
 
-	seen := map[int64]bool{b.SystemID: true}
-	frontier := []int64{b.SystemID}
+	origin := b.SystemID
+	if _, ok := u.meta[cfg.AnchorSystemID]; ok {
+		origin = cfg.AnchorSystemID
+	}
+	seen := map[int64]bool{origin: true}
+	frontier := []int64{origin}
 	for depth := 0; len(frontier) > 0; depth++ {
 		// Branch and bound instead of a radius: beltSearchFloor (kept in step with
 		// beltCost) is the cheapest any system at this depth could be; once worse, stop.
@@ -794,6 +808,9 @@ func (m *Mod) findMiningTargetIn(ctx context.Context, b *botRun, cfg miningConfi
 		for _, sysID := range frontier {
 			ms := u.meta[sysID]
 			scanned++
+			if cfg.AreaID != 0 && !u.holds(cfg.AreaID, sysID) {
+				continue // walked through on the way to the chair's ground, not mined
+			}
 			if !hasBelts(sysID) {
 				noBelts++
 				continue
@@ -926,14 +943,15 @@ func (m *Mod) findMiningTargetIn(ctx context.Context, b *botRun, cfg miningConfi
 					blockedSec++
 					continue
 				}
-				// A security ceiling is a hard line too, as route() enforces.
-				if r.SecCeil > 0 && dispSec(nm.Security) >= r.SecCeil {
+				// A security ceiling is a hard line too, as route() enforces. A chair's area is
+				// its own scope, past the pilot's residency band.
+				if cfg.AreaID == 0 && r.SecCeil > 0 && dispSec(nm.Security) >= r.SecCeil {
 					blockedSec++
 					continue
 				}
 				// The residency scope prunes the walk here, not in u.allowed, because this search
 				// expands on its own: the frontier stops at the region line.
-				if len(r.Regions) > 0 && !r.Regions[nm.RegionID] {
+				if cfg.AreaID == 0 && len(r.Regions) > 0 && !r.Regions[nm.RegionID] {
 					blockedScope++
 					continue
 				}
