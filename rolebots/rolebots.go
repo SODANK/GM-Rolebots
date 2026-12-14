@@ -439,7 +439,7 @@ func (m *Mod) Init(ctx *modapi.Context) error {
 	m.startSCCBots(bctx)
 	// Mind Clash (clash.go): clashers, venue errands, bettors and fixers.
 	m.startClash(bctx)
-	// GMMordu's Network (gmmjobs.go): freelance sign-ons and collects.
+	// Freelance Job (gmmjobs.go): freelance sign-ons and collects.
 	m.startGMMJobs(bctx)
 
 	// The corporation work board's pay (corpwork.go): delivered corporation

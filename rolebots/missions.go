@@ -429,7 +429,13 @@ func (m *Mod) missionAgentPick(ctx context.Context, b *botRun, cfg combatConfig)
 		a.Jumps, a.Odds = jumps, odds
 		cands = append(cands, a)
 	}
+	// A Freelance Job mission contract this pilot is signed on to (gmmjobs.go) puts its poster's
+	// agents first: the contract pays only for missions turned in to them.
+	pulled := func(a missionAgent) bool { return gmmMissionPull(b.CharID, a.CorpID, a.SystemID) > 0 }
 	sort.Slice(cands, func(i, j int) bool {
+		if pi, pj := pulled(cands[i]), pulled(cands[j]); pi != pj {
+			return pi
+		}
 		if cands[i].Level != cands[j].Level {
 			return cands[i].Level > cands[j].Level
 		}
@@ -537,7 +543,9 @@ func (m *Mod) missionTacticWeight(ctx context.Context, b *botRun, cfg combatConf
 	if m.missionAgentFor(ctx, b, cfg) == nil {
 		return 0
 	}
-	return MissionsWeight()
+	// Signed on to a mission contract: up to twice the weight, by what it still pays (a pull of up
+	// to ten jumps, gmmjobs.go).
+	return MissionsWeight() * (1 + gmmMissionPull(b.CharID, 0, 0)/10)
 }
 
 // ── the trip ────────────────────────────────────────────────────────────────

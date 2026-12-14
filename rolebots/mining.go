@@ -769,7 +769,7 @@ func (m *Mod) findMiningTargetIn(ctx context.Context, b *botRun, cfg miningConfi
 	}
 
 	// Cost is in jumps, with this pilot's own weights (scoring.go). A signed mine job's
-	// pull (gmmjobs.go, zero without GMMordu) is the one bonus, so the floor subtracts it.
+	// pull (gmmjobs.go, zero without Freelance Job) is the one bonus, so the floor subtracts it.
 	// A corporation living out of a front or capital mines the sov its alliance holds around it:
 	// those belts cost sovMinePullJumps less (sovMineHome).
 	jobPullMax := gmmMinePullMax(b.CharID)

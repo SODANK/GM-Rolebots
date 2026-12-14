@@ -178,7 +178,13 @@ func (m *Mod) oreBidFairFloor(ctx context.Context, b *botRun, typeID int64) floa
 		return 0
 	}
 	net := m.refineHandAt(ctx, b, b.StationID, v.GroupID).Net()
-	return oreGateFloor(v.PerUnit, m.oreGateMineralPrices(ctx, b), net, oreGateShare(v))
+	floor := oreGateFloor(v.PerUnit, m.oreGateMineralPrices(ctx, b), net, oreGateShare(v))
+	// A Freelance Job sale contract pays its premium on top of the bid (gmmjobs.go): the rock is
+	// worth that much more sold than refined.
+	if p := gmmSellPremium(b.CharID, typeID, m.stationSystemOf(ctx, b.StationID)); p > 0 && floor > 0 {
+		floor = max(0.01, floor-p)
+	}
+	return floor
 }
 
 // oreBidGateShareFor is the share the gate cuts this rock at, for the refusal's log. 0 when it is

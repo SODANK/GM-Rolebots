@@ -1558,7 +1558,17 @@ func (m *Mod) findBountiedTarget(ctx context.Context, lb *botRun, side []*pvpCom
 	if err != nil {
 		return 0, 0, 0
 	}
-	defer rows.Close()
+	// Marks: the pilots a Freelance Job kill contract the leader is signed on to names come
+	// first (gmmjobs.go), then the bountied, highest price first.
+	marks := m.gmmHuntMarks(ctx, lb, maxJumps)
+	for rows.Next() {
+		var charID, sysID int64
+		var price float64
+		if rows.Scan(&charID, &sysID, &price) == nil {
+			marks = append(marks, [2]int64{charID, sysID})
+		}
+	}
+	rows.Close()
 	u, uerr := m.universe(ctx)
 	reachJumps := 20
 	if maxJumps > 0 {
@@ -1569,12 +1579,13 @@ func (m *Mod) findBountiedTarget(ctx context.Context, lb *botRun, side []*pvpCom
 		reach = gangReachMap(u, lb.SystemID, reachJumps)
 	}
 	doc := m.corpDoctrineFor(ctx, lb.CorpID)
-	for rows.Next() {
-		var charID, sysID int64
-		var price float64
-		if rows.Scan(&charID, &sysID, &price) != nil {
+	seen := map[int64]bool{}
+	for _, mk := range marks {
+		charID, sysID := mk[0], mk[1]
+		if seen[charID] || charID == lb.CharID {
 			continue
 		}
+		seen[charID] = true
 		if skip[charID] || popIsOffline(charID) {
 			continue
 		}

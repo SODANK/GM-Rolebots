@@ -392,7 +392,7 @@ func (m *Mod) pickIceField(ctx context.Context, b *botRun) (sysID, beltID int64,
 		}
 		danger := m.towerDanger(ctx, b.CorpID, c.sys, meta.Security, 1)
 		// A mine contract's ground is nearer than it looks by the job's pull
-		// (gmmjobs.go; zero without the GMMordu module).
+		// (gmmjobs.go; zero without the Freelance Job module).
 		jumps := max(0, float64(reach[c.sys])-gmmMinePull(b.CharID, c.sys))
 		c.score = topV / (1 + 0.25*jumps) / (1 + danger)
 		c.iceType = top

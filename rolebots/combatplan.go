@@ -242,7 +242,7 @@ func (m *Mod) combatSite(ctx context.Context, b *botRun, cfg combatConfig) (int6
 			homePlain = sysID
 		}
 	}
-	// A freelance kill contract's ground (gmmjobs.go; needs the GMMordu module), with the top of
+	// A freelance kill contract's ground (gmmjobs.go; needs the Freelance Job module), with the top of
 	// the band opened as in the wider walk.
 	if sysID := m.gmmCombatSite(ctx, b, u, func(sysID int64) (bool, bool) {
 		ok, engage, _ := weigh(sysID, cfg.SecMin, 1.0)

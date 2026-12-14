@@ -399,6 +399,10 @@ func (m *Mod) roamSite(ctx context.Context, b *botRun, cfg combatConfig) (int64,
 				(1-sec)*piracyRoughWorth
 			// A declared enemy working here is the fight the roam is for.
 			score += relMarkFor(b.CorpID, sysID)
+			// So are the targets of a Freelance Job kill contract this pilot is signed on to.
+			if q := gmmRoamPull(b.CharID, sysID); q > 0 {
+				score += float64(min(q, piracyPreyCap)) * piracyPreyWorth
+			}
 			// A war enemy out here counts again on top of being prey.
 			if warN > piracyPreyCap {
 				warN = piracyPreyCap
