@@ -113,7 +113,7 @@ func (m *Mod) writeYourPlace(ctx context.Context, b *strings.Builder, pg igbPage
 		}
 		who.WriteString("<br>")
 		atBase := me.Tier != armTierHead && m.baseRolesActive(ctx) && m.memberBaseID(ctx, me.CharID) != 0
-		if roles := armGrantShort(m.corpDivs(ctx, pr.CorpID), me.Arm, me.Tier, atBase); roles != "" {
+		if roles := armGrantShort(me.Arm, me.Tier, atBase); roles != "" {
 			who.WriteString(pg.soft("Your department gives you: "+esp.IGBText(roles)) + "<br>")
 		}
 	default:
@@ -299,7 +299,7 @@ func (m *Mod) deptCard(ctx context.Context, pg igbPage, pr *portalRoster, a corp
 
 	// What it opens.
 	opens := pg.soft("no corporation roles")
-	if r := armGrantShort(m.corpDivs(ctx, pr.CorpID), a, armTierMember, m.baseRolesActive(ctx)); r != "" {
+	if r := armGrantShort(a, armTierMember, m.baseRolesActive(ctx)); r != "" {
 		opens = pg.soft(esp.IGBText(r))
 	} else if a == armFinance {
 		opens = pg.soft("officer roles, for its officers")

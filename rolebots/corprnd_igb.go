@@ -592,7 +592,7 @@ func (m *Mod) writeRndOrders(ctx context.Context, b *strings.Builder, pg igbPage
 			status = pg.tint(armColor(armResearch), "in hand") + " " + pg.soft(strings.Join(held[w.WorkID], ", "))
 		case viewerBase != 0 && st == viewerBase && printOf[w.WorkID] != nil && printOf[w.WorkID].State == rndQueued:
 			status = pg.tint(pg.pal.Green, "take it here") + " " +
-				pg.soft("&mdash; install it for the corporation from the Blueprint Library")
+				pg.soft("&mdash; install it for the corporation from Blueprint Originals")
 		}
 		shade := ""
 		if viewerBase != 0 && st == viewerBase {

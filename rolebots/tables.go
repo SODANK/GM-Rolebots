@@ -2203,6 +2203,20 @@ func ensureTables(ctx context.Context, db *sql.DB) error {
 		// The factory the estate power chose (corpfacility.go): it outranks the headquarters in corpFactoryStation,
 		// so a desk moved to a station with research lines stays moved. 0 = no pin.
 		`ALTER TABLE rolebot_corp_policy ADD COLUMN IF NOT EXISTS factoryStationID BIGINT NOT NULL DEFAULT 0`,
+		// The CEO's hangar switches (corphangars.go): -1 until it sets one.
+		`ALTER TABLE rolebot_corp_policy ADD COLUMN IF NOT EXISTS hangarSort TINYINT NOT NULL DEFAULT -1`,
+		`ALTER TABLE rolebot_corp_policy ADD COLUMN IF NOT EXISTS meltLoot TINYINT NOT NULL DEFAULT -1`,
+		// The CEO is owed the letter about its rearranged hangars (corphangarmigrate.go).
+		`ALTER TABLE rolebot_corp_policy ADD COLUMN IF NOT EXISTS hangarLetter TINYINT NOT NULL DEFAULT 0`,
+		// Goods a capsuleer took out of an office, set against what it later delivers (corpassign.go).
+		`CREATE TABLE IF NOT EXISTS rolebot_corp_taken (
+			corporationID BIGINT NOT NULL,
+			characterID   BIGINT NOT NULL,
+			typeID        INT NOT NULL,
+			qty           BIGINT NOT NULL,
+			takenAt       BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (corporationID, characterID, typeID)
+		)`,
 		`ALTER TABLE rolebot_state ADD COLUMN IF NOT EXISTS errCount INT NOT NULL DEFAULT 0`,
 		`ALTER TABLE rolebot_state ADD COLUMN IF NOT EXISTS lastError TEXT NULL`,
 		`ALTER TABLE rolebot_state ADD COLUMN IF NOT EXISTS lastErrorAt BIGINT NOT NULL DEFAULT 0`,

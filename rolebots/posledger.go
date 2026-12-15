@@ -295,7 +295,7 @@ func (m *Mod) advanceTeardown(ctx context.Context, c *corpCEO, p *towerPlan) err
 			}
 			if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindBackhaul, PlanID: p.PlanID, FromKind: haulFromStructure,
 				FromID: src, FromSystemID: p.SystemID, ToKind: haulToOffice, ToStationID: p.StagingStationID,
-				ToFlag: corpDivProduct, Items: items, PostedBy: "ceo", Note: "emptying a tower before teardown"}); err != nil {
+				ToFlag: corpDivSales, Items: items, PostedBy: "ceo", Note: "emptying a tower before teardown"}); err != nil {
 				return err
 			}
 			posted = true

@@ -37,32 +37,46 @@ func TestArmRolesGeneralBits(t *testing.T) {
 }
 
 func TestArmOwnRolesQueryAndTake(t *testing.T) {
-	p := &divProfile{CorpID: 1, div: map[divPurpose]int{purArmory: 4}}
-	if got, want := armOwnRoles(p, armResearch), divQueryBit(2)|divTakeBit(2); got != want {
-		t.Errorf("R&D own roles = %#x, want %#x (Blueprint Library)", got, want)
-	}
-	if got, want := armOwnRoles(p, armSecurity), divQueryBit(4)|divTakeBit(4); got != want {
-		t.Errorf("Security own roles = %#x, want %#x (Armory in 4)", got, want)
-	}
-	if got := armOwnRoles(p, armSales); got&divTakeBit(4) != 0 {
-		t.Errorf("Sales holds take on the borrowed Armory division: %#x", got)
-	}
-	if got := armOwnRoles(p, armIndustry); got != divQueryBit(1)|divTakeBit(1)|divQueryBit(3)|divTakeBit(3) {
-		t.Errorf("Industry own roles = %#x, want Materials and Production", got)
-	}
-	if armOwnRoles(p, armSecurity)&^armRoleMask != 0 {
-		t.Error("own roles fall outside armRoleMask")
+	for _, c := range []struct {
+		arm  corpArm
+		divs []int
+	}{
+		{armSales, []int{1, 3}},
+		{armResearch, []int{2, 3}},
+		{armIndustry, []int{4}},
+		{armMining, []int{4, 5}},
+		{armSecurity, []int{5}},
+		{armInfrastructure, []int{6}},
+		{armFinance, nil},
+	} {
+		var want uint64
+		for _, d := range c.divs {
+			want |= divQueryBit(d) | divTakeBit(d)
+		}
+		got := armOwnRoles(c.arm)
+		if got != want {
+			t.Errorf("%s own roles = %#x, want %#x", c.arm, got, want)
+		}
+		if got&^armRoleMask != 0 {
+			t.Errorf("%s own roles fall outside armRoleMask: %#x", c.arm, got&^armRoleMask)
+		}
+		if got&(divTakeBit(7)|divQueryBit(7)) != 0 {
+			t.Errorf("%s is given the CEO's own hangar", c.arm)
+		}
 	}
 }
 
-func TestOwnedTakeBitsExemptsOwnWarChest(t *testing.T) {
-	p := &divProfile{CorpID: 1, div: map[divPurpose]int{purArmory: 4, purYard: 5}}
-	guarded := p.guardedTakeBits()
-	if got := guarded &^ ownedTakeBits(p, armSecurity); got != divTakeBit(5) {
-		t.Errorf("Security still barred from %#x, want only the Yard %#x", got, divTakeBit(5))
+func TestOwnedTakeBitsExemptsOwnHangars(t *testing.T) {
+	guarded := guardedTakeBits()
+	if guarded != divTakeBit(1)|divTakeBit(5) {
+		t.Fatalf("guarded = %#x, want Sales and the Fleet Yard", guarded)
 	}
-	if got := guarded &^ ownedTakeBits(p, armResearch); got != guarded {
-		t.Errorf("R&D exempted from %#x of the war chest", guarded&^got)
+	for arm, barred := range map[corpArm]uint64{
+		armSecurity: divTakeBit(1), armMining: divTakeBit(1), armSales: divTakeBit(5), armResearch: guarded,
+	} {
+		if got := guarded &^ ownedTakeBits(arm); got != barred {
+			t.Errorf("%s barred from %#x, want %#x", arm, got, barred)
+		}
 	}
 }
 
@@ -106,25 +120,24 @@ func TestMirrorLocationRoles(t *testing.T) {
 // ── portal text ─────────────────────────────────────────────────────────────
 
 func TestArmGrantShortNamesTheRoles(t *testing.T) {
-	p := &divProfile{CorpID: 1, div: map[divPurpose]int{purArmory: 4}}
 	cases := []struct {
 		arm  corpArm
 		want []string
 	}{
-		{armSales, []string{"Trader", "take from Trade"}},
-		{armSecurity, []string{"Security Officer", "take from Armory"}},
-		{armInfrastructure, []string{"Config Starbase Equipment", "take from Logistics"}},
-		{armResearch, []string{"Factory Manager", "view every hangar", "take from Blueprint Library"}},
+		{armSales, []string{"Trader", "use Sales"}},
+		{armSecurity, []string{"Security Officer", "use Fleet Yard"}},
+		{armInfrastructure, []string{"Config Starbase Equipment", "use Logistics"}},
+		{armResearch, []string{"Factory Manager", "view every hangar", "use Blueprint Originals"}},
 	}
 	for _, c := range cases {
-		got := armGrantShort(p, c.arm, armTierMember, false)
+		got := armGrantShort(c.arm, armTierMember, false)
 		for _, w := range c.want {
 			if !contains(got, w) {
 				t.Errorf("%s: %q lacks %q", c.arm, got, w)
 			}
 		}
 	}
-	if got := armGrantShort(p, armResearch, armTierMember, true); !contains(got, "at your Base office") {
+	if got := armGrantShort(armResearch, armTierMember, true); !contains(got, "at your Base office") {
 		t.Errorf("Base-scoped text %q does not say so", got)
 	}
 }

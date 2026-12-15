@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -13,11 +14,10 @@ import (
 	evedb "gurimoon/db"
 )
 
-// The Armory and the Fleet Yard: ships a corporation lends for a fleet op (docs/FLEET_DOCTRINE.md
-// section 6).
+// The Fleet Yard: ships a corporation lends for a fleet op (docs/FLEET_DOCTRINE.md section 6).
 //
 // The quartermaster keeps one kit per seat of the standing doctrine (hull and fit, assembled, in
-// the Armory division at the fleet base), and the Yard keeps an industrial for the mining op's
+// the Fleet Yard at the fleet base), and an industrial for the mining op's
 // hauler seat. A recruit with no hull in its seat's band is lent one (corparmory_issue.go).
 // A lent kit stays the corporation's property, so every bot path that sells, escrows, insures,
 // strips or registers a ship (it asks ownerID = charID) never sees it; loadShipsBulk reads
@@ -246,14 +246,6 @@ func (m *Mod) kitStation(ctx context.Context, corpID int64, kind string) (statio
 	return pick, o
 }
 
-// kitPurpose is the war-chest division a kit kind lives in.
-func kitPurpose(kind string) divPurpose {
-	if kind == kitYard {
-		return purYard
-	}
-	return purArmory
-}
-
 // ---- what the shelf should hold ----
 
 // kitTarget is one seat the shelf keeps a kit for.
@@ -451,14 +443,17 @@ func (m *Mod) quartermasterChore(ctx context.Context, c *corpCEO, ch Charter, fa
 	m.pruneIssues(ctx)
 	m.reconcileBotIssues(ctx, c)
 	m.armoryWatchHumans(ctx, c)
-	p := m.corpDivs(ctx, c.CorpID)
 	var raceID int64
+	combat, mining := false, false
 	if facts != nil {
 		raceID = facts.RaceID
+		arms := m.corpArmsNow(ctx, c.CorpID, facts)
+		combat = slices.Contains(arms, armSecurity)
+		mining = slices.Contains(arms, armMining) || slices.Contains(corpFleetActivities(facts.Policy), ActMining)
 	}
 
 	var doc *FleetDoctrine
-	if _, ok := p.Flag(purArmory); ok && fleetArmoryOn.Load() {
+	if combat && fleetArmoryOn.Load() {
 		if have := m.fleetDoctrinesFor(ctx, c.CorpID); len(have) > 0 {
 			kind := kindForOrder(have, m.corpDoctrineFor(ctx, c.CorpID), false, false, relCorpAtWar(c.CorpID), false)
 			for _, d := range have {
@@ -469,8 +464,7 @@ func (m *Mod) quartermasterChore(ctx context.Context, c *corpCEO, ch Charter, fa
 			}
 		}
 	}
-	_, yardOK := p.Flag(purYard)
-	targets := kitTargetsFor(doc, yardOK && fleetYardOn.Load(), int(armorySparesV.Load()))
+	targets := kitTargetsFor(doc, mining && fleetYardOn.Load(), int(armorySparesV.Load()))
 
 	kits, err := m.corpKits(ctx, c.CorpID, "")
 	if err != nil {
@@ -523,7 +517,7 @@ func (m *Mod) quartermasterChore(ctx context.Context, c *corpCEO, ch Charter, fa
 		if ferr != nil || free < value {
 			if clock.Unix()-m.lastCEOActionAt(ctx, c.CorpID, "kit.short") >= 86400 {
 				m.ceoLog(ctx, c, powerProduction, "kit.short", hull.TypeID, value,
-					"cannot afford a %s kit (%s) for its %s yet", hull.Name, iskString(value), kitLabel(t.Kind))
+					"cannot afford a %s kit (%s) for its Fleet Yard yet", hull.Name, iskString(value))
 			}
 			break // the cheapest are not cheaper further down; try next pass
 		}
@@ -535,15 +529,8 @@ func (m *Mod) quartermasterChore(ctx context.Context, c *corpCEO, ch Charter, fa
 	return nil
 }
 
-func kitLabel(kind string) string {
-	if kind == kitYard {
-		return "Fleet Yard"
-	}
-	return "Armory"
-}
-
-// wingFloorSkills is the floor skills of who would borrow this kind: the Security arm for the
-// Armory, the Mining arm for the Yard, the whole roster when the arm is empty.
+// wingFloorSkills is the floor skills of who would borrow this kind: the Security arm for a
+// doctrine kit, the Mining arm for an op hull, the whole roster when the arm is empty.
 func (m *Mod) wingFloorSkills(ctx context.Context, corpID int64, kind string) map[int64]int {
 	arm := armSecurity
 	if kind == kitYard {
@@ -568,13 +555,9 @@ func (m *Mod) wingFloorSkills(ctx context.Context, corpID int64, kind string) ma
 	return floorSkills(sheets, kitFloorShare)
 }
 
-// planKit writes a planned kit and requisitions everything it needs that the Armory and
-// Spoils do not already hold.
+// planKit writes a planned kit and requisitions everything it needs that the Fleet Yard and
+// Sales do not already hold.
 func (m *Mod) planKit(ctx context.Context, c *corpCEO, t kitTarget, fit *Fit, hull *HullProfile, value float64, stationID int64) error {
-	flag, ok := m.corpDivFlag(ctx, c.CorpID, kitPurpose(t.Kind))
-	if !ok {
-		return nil
-	}
 	raw, err := json.Marshal(fit)
 	if err != nil {
 		return err
@@ -590,28 +573,61 @@ func (m *Mod) planKit(ctx context.Context, c *corpCEO, t kitTarget, fit *Fit, hu
 	}
 	kitID, _ := res.LastInsertId()
 	officeID, _, _ := evedb.GetCorpOfficeAt(ctx, m.db, c.CorpID, stationID)
-	need := kitParts(fit)
-	onHand := m.kitStock(ctx, c.CorpID, officeID, flag)
+	posted, err := m.orderKitParts(ctx, c, kitID, hull.Name, kitParts(fit), stationID, officeID, t.Deadline)
+	if err != nil {
+		return err
+	}
+	m.ceoLog(ctx, c, powerProduction, "kit.plan", hull.TypeID, value,
+		"planned a %s kit for its Fleet Yard (%s seat, %s) — %d line(s) requisitioned",
+		hull.Name, seatRoleLabel(t.Spec.Role), iskString(value), posted)
+	return nil
+}
+
+// orderKitParts requisitions what a kit needs beyond what the Fleet Yard and Sales hold free and
+// what is already on order. Answers how many lines it posted.
+func (m *Mod) orderKitParts(ctx context.Context, c *corpCEO, kitID int64, hull string, need map[int64]int64,
+	stationID, officeID, deadline int64) (int, error) {
+	onHand := m.kitStock(ctx, c.CorpID, officeID)
 	reserved := kitReservedParts(ctx, m, c.CorpID) // other planned kits' claims
 	posted := 0
 	for typeID, qty := range need {
 		have := onHand[typeID] - reserved[typeID] + qty // this kit's own claim is in reserved
 		short := qty - max(0, have)
-		short -= m.reqPending(ctx, c.CorpID, typeID, stationID, flag)
+		short -= m.reqPending(ctx, c.CorpID, typeID, stationID, corpDivYard)
 		if short <= 0 {
 			continue
 		}
 		if _, err := m.postRequisition(ctx, c, requisition{TypeID: typeID, Qty: short,
-			DestStationID: stationID, DestFlag: flag, Requester: "security", RefKind: "kit", RefID: kitID,
-			Deadline: t.Deadline, Note: "kit: " + hull.Name}); err != nil {
-			return err
+			DestStationID: stationID, DestFlag: corpDivYard, Requester: "security", RefKind: "kit", RefID: kitID,
+			Deadline: deadline, Note: "kit: " + hull}); err != nil {
+			return posted, err
 		}
 		posted++
 	}
-	m.ceoLog(ctx, c, powerProduction, "kit.plan", hull.TypeID, value,
-		"planned a %s kit for its %s (%s seat, %s) — %d line(s) requisitioned",
-		hull.Name, kitLabel(t.Kind), seatRoleLabel(t.Spec.Role), iskString(value), posted)
-	return nil
+	return posted, nil
+}
+
+// reorderKitParts orders again what a planned kit is missing when nothing is on its way: its lines
+// were cancelled, expired, or filed for parts that went elsewhere. Without it a hull with one empty
+// slot waits for ever.
+func (m *Mod) reorderKitParts(ctx context.Context, c *corpCEO, k *corpKit, missing []ShopItem, officeID int64) error {
+	var open int
+	if err := m.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM rolebot_corp_requisition
+		 WHERE refKind = 'kit' AND refID = ? AND status NOT IN ('done', 'void')`, k.KitID).Scan(&open); err != nil || open > 0 {
+		return err
+	}
+	need := map[int64]int64{}
+	for _, it := range missing {
+		need[it.TypeID] += it.Qty
+	}
+	hull := m.typeNameOr(ctx, k.Fit.HullTypeID)
+	n, err := m.orderKitParts(ctx, c, k.KitID, hull, need, k.StationID, officeID, 0)
+	if n > 0 {
+		m.ceoLog(ctx, c, powerProduction, "kit.reorder", k.Fit.HullTypeID, k.Value,
+			"ordered %d missing part(s) again for its %s kit", n, hull)
+	}
+	return err
 }
 
 func seatRoleLabel(role string) string {
@@ -643,18 +659,13 @@ func kitParts(f *Fit) map[int64]int64 {
 	return out
 }
 
-// kitStock is what the Armory (or Yard) and Spoils hold at one office, loose stacks only, by
-// typeID.
-func (m *Mod) kitStock(ctx context.Context, corpID, officeID, flag int64) map[int64]int64 {
+// kitStock is what the Fleet Yard and Sales hold at one office, loose stacks only, by typeID.
+func (m *Mod) kitStock(ctx context.Context, corpID, officeID int64) map[int64]int64 {
 	out := map[int64]int64{}
-	flags := []any{flag}
-	if sf, ok := m.corpDivFlag(ctx, corpID, purSpoils); ok && sf != flag {
-		flags = append(flags, sf)
-	}
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT typeID, SUM(quantity) FROM entity
-		 WHERE locationID = ? AND ownerID = ? AND singleton = 0 AND flag IN (`+placeholders(len(flags))+`)
-		 GROUP BY typeID`, append([]any{officeID, corpID}, flags...)...)
+		 WHERE locationID = ? AND ownerID = ? AND singleton = 0 AND flag IN (?, ?)
+		 GROUP BY typeID`, officeID, corpID, corpDivYard, corpDivSales)
 	if err != nil {
 		return out
 	}
@@ -669,7 +680,7 @@ func (m *Mod) kitStock(ctx context.Context, corpID, officeID, flag int64) map[in
 }
 
 // kitReservedParts is what the corporation's planned kits still need, by typeID, held back
-// from the Spoils listing (corpspoils.go).
+// from the Sales listing (corpsales.go).
 func kitReservedParts(ctx context.Context, m *Mod, corpID int64) map[int64]int64 {
 	kits, err := m.corpKits(ctx, corpID, "status = ?", kitPlanned)
 	if err != nil || len(kits) == 0 {
@@ -702,16 +713,15 @@ func (m *Mod) assembleKit(ctx context.Context, c *corpCEO, k *corpKit) error {
 		_, err := m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_kit WHERE kitID = ?`, k.KitID)
 		return err
 	}
-	flag, ok := m.corpDivFlag(ctx, c.CorpID, kitPurpose(k.Kind))
-	if !ok {
-		return nil
-	}
 	officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, c.CorpID, k.StationID)
 	if err != nil || officeID == 0 || officeID == k.StationID {
 		return nil // the office went; the plan waits for a new base
 	}
 	if k.ShipItemID == 0 {
-		hull := m.corpStackAt(ctx, c.CorpID, officeID, k.Fit.HullTypeID, flag)
+		hull := m.corpStackAt(ctx, c.CorpID, officeID, k.Fit.HullTypeID, corpDivYard)
+		if hull == 0 {
+			hull = m.corpStackAt(ctx, c.CorpID, officeID, k.Fit.HullTypeID, corpDivSales)
+		}
 		if hull == 0 {
 			if m.kitHullLost(ctx, k) {
 				m.dropKitPlan(ctx, k.KitID)
@@ -730,7 +740,7 @@ func (m *Mod) assembleKit(ctx context.Context, c *corpCEO, k *corpKit) error {
 			return err
 		}
 		if _, err := m.db.ExecContext(ctx,
-			`UPDATE entity SET singleton = 1, flag = ? WHERE itemID = ?`, flag, id); err != nil {
+			`UPDATE entity SET singleton = 1, flag = ? WHERE itemID = ?`, corpDivYard, id); err != nil {
 			return err
 		}
 		k.ShipItemID = id
@@ -746,25 +756,23 @@ func (m *Mod) assembleKit(ctx context.Context, c *corpCEO, k *corpKit) error {
 		}
 		return err
 	}
-	left := 0
+	var left []ShopItem
 	for _, it := range missing {
-		stack := m.corpStackAt(ctx, c.CorpID, officeID, it.TypeID, flag)
+		stack := m.corpStackAt(ctx, c.CorpID, officeID, it.TypeID, corpDivYard)
 		if stack == 0 {
-			if sf, ok := m.corpDivFlag(ctx, c.CorpID, purSpoils); ok && sf != flag {
-				stack = m.corpStackAt(ctx, c.CorpID, officeID, it.TypeID, sf)
-			}
+			stack = m.corpStackAt(ctx, c.CorpID, officeID, it.TypeID, corpDivSales)
 		}
 		if stack == 0 {
-			left++
+			left = append(left, it)
 			continue
 		}
 		if err := m.applyKitItem(ctx, k.ShipItemID, it, stack); err != nil {
 			rlogf("rolebots: kit %d fit %d: %v", k.KitID, it.TypeID, err)
-			left++
+			left = append(left, it)
 		}
 	}
-	if left > 0 {
-		return nil
+	if len(left) > 0 {
+		return m.reorderKitParts(ctx, c, k, left, officeID)
 	}
 	if _, err := m.db.ExecContext(ctx,
 		`UPDATE rolebot_corp_kit SET status = ? WHERE kitID = ?`, kitReady, k.KitID); err != nil {
@@ -772,7 +780,7 @@ func (m *Mod) assembleKit(ctx context.Context, c *corpCEO, k *corpKit) error {
 	}
 	k.Status = kitReady
 	m.ceoLog(ctx, c, powerProduction, "kit.ready", k.HullTypeID, k.Value,
-		"put a fitted %s on the %s shelf at %s", m.typeNameOr(ctx, k.HullTypeID), kitLabel(k.Kind),
+		"put a fitted %s in the Fleet Yard at %s", m.typeNameOr(ctx, k.HullTypeID),
 		m.stationLabel(ctx, k.StationID))
 	return nil
 }
@@ -798,16 +806,31 @@ func (m *Mod) dropKitPlan(ctx context.Context, kitID int64) {
 		 WHERE refKind = 'kit' AND refID = ? AND status IN ('open','bidding','buying')`, kitID)
 }
 
-// kitHullLost reports whether a kit's hull line was filed as delivered more than
-// kitHullMissingSec ago while no hull sits on the shelf for it: the hull was never bought
-// or went elsewhere, and the plan waits for nothing.
+// kitHullLost reports whether a kit with no hull on the shelf waits for nothing: no hull line is on
+// its way, and the last one was cancelled, or was filed as delivered more than kitHullMissingSec ago.
 func (m *Mod) kitHullLost(ctx context.Context, k *corpKit) bool {
-	var closedAt int64
+	var lines, open int
+	var doneAt int64
 	err := m.db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(closedAt), 0) FROM rolebot_corp_requisition
-		 WHERE refKind = 'kit' AND refID = ? AND typeID = ? AND status = 'done'`,
-		k.KitID, k.Fit.HullTypeID).Scan(&closedAt)
-	return err == nil && closedAt > 0 && clock.Unix()-closedAt > kitHullMissingSec
+		SELECT COUNT(*), COALESCE(SUM(status NOT IN ('done', 'void')), 0), COALESCE(MAX(IF(status = 'done', closedAt, 0)), 0)
+		  FROM rolebot_corp_requisition
+		 WHERE refKind = 'kit' AND refID = ? AND typeID = ?`,
+		k.KitID, k.Fit.HullTypeID).Scan(&lines, &open, &doneAt)
+	return err == nil && kitHullGone(lines, open, doneAt, k.PlannedAt, clock.Unix())
+}
+
+// kitHullGone is kitHullLost's rule. A plan with no hull line at all counted on a hull that was on the
+// shelf when it was made. Pure.
+func kitHullGone(lines, open int, doneAt, plannedAt, now int64) bool {
+	switch {
+	case open > 0:
+		return false
+	case lines == 0:
+		return now-plannedAt > kitHullMissingSec
+	case doneAt > 0:
+		return now-doneAt > kitHullMissingSec
+	}
+	return true
 }
 
 // corpStackAt is the biggest loose corporation stack of a type in one office division, 0 for

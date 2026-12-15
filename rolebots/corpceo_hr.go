@@ -425,10 +425,10 @@ func (m *Mod) workHRDesk(ctx context.Context, c *corpCEO, ch Charter, rd hrReade
 		if a.OnRoster && m.defaultedOnCorp(ctx, c.CorpID, a.CharID) {
 			v = hrVerdict{Rule: "default", Why: "left this corporation once holding its money"}
 		}
-		// A pilot who walked off with an Armory kit is not taken back, human
+		// A pilot who walked off with a Fleet Yard kit is not taken back, human
 		// or not (corparmory_human.go).
 		if barred, why := m.kitBarred(ctx, c.CorpID, a.CharID); barred && why == "theft" {
-			v = hrVerdict{Rule: "theft", Why: "stole from this corporation's Armory"}
+			v = hrVerdict{Rule: "theft", Why: "stole from this corporation's Fleet Yard"}
 		}
 		// A pilot this corporation's own recruiter invited (headhunting,
 		// corpstaff_dept.go) is taken on its fit and heads the queue for an opening.

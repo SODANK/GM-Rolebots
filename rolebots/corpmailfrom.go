@@ -10,7 +10,7 @@ import "context"
 // The topics a letter can be about.
 const (
 	mailFromChair          = "chair"          // bulletins, the weekly report, war: the CEO
-	mailFromSecurity       = "security"       // patrols, the Armory, ship replacement
+	mailFromSecurity       = "security"       // patrols, the Fleet Yard, ship replacement
 	mailFromIndustry       = "industry"       // build work, the Production Board
 	mailFromCommerce       = "commerce"       // deliveries into the corporation's bids
 	mailFromInfrastructure = "infrastructure" // tower fuel

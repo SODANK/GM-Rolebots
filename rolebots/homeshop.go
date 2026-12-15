@@ -219,6 +219,8 @@ func (m *Mod) shoppingStep(ctx context.Context, b *botRun) (bool, error) {
 	}
 	// The corporation deputy's refinery chore (corpbuyback.go).
 	m.corpRefineChore(ctx, b)
+	// Loot its corporation cannot sell, melted for the builders (corpsales.go).
+	m.corpMeltChore(ctx, b)
 
 	return false, m.finishShopping(ctx, b, "")
 }

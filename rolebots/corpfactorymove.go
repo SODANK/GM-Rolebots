@@ -15,7 +15,7 @@ import (
 
 // Moving the factory: carrying the desk's stock from an office that stopped
 // being the factory to the one that is. When the estate power pins a new
-// factory (corpfacility.go), the old office keeps the library, Materials and
+// factory (corpfacility.go), the old office keeps the library, Industry and
 // store stock, which the work board, buyback and store read only at the factory
 // office. So the director or deputy flies to the old office, loads a hold (prints
 // first), flies to the new factory and puts each item back in its division, up
@@ -36,7 +36,7 @@ const (
 )
 
 // corpMoveDivisions are the desk's divisions a move carries (flags).
-const corpMoveDivisions = "4, 116, 117, 118"
+const corpMoveDivisions = "4, 116, 117, 118, 119"
 
 // movedItem is one item in the carrier's hold and the division it goes back
 // into. Lock marks an original that was locked at the old office: the lock comes

@@ -413,9 +413,9 @@ func (m *Mod) corpPrintSaleChoreN(ctx context.Context, b *botRun, stationID, off
 		escrowID, err := m.postPrintListing(ctx, b, s.itemID, s.typeID, price, desc, expiry, s.isCopy, runs, s.me, s.pe, b.CorpID)
 		if err != nil {
 			_, _ = m.db.ExecContext(ctx, `
-				UPDATE entity SET ownerID = ?, locationID = ?, flag = ?
-				 WHERE itemID = ? AND ownerID = ? AND locationID = ?`,
-				b.CorpID, officeID, corpDivLibrary, s.itemID, b.CharID, stationID)
+				UPDATE entity e SET e.flag = `+corpShelfFlagSQL+`, e.ownerID = ?, e.locationID = ?
+				 WHERE e.itemID = ? AND e.ownerID = ? AND e.locationID = ?`,
+				b.CorpID, officeID, s.itemID, b.CharID, stationID)
 			refund()
 			m.logBot(b.CharID, logError, "escrow", "could not list its corporation's %s: %v", name, err)
 			return
@@ -510,9 +510,9 @@ func (m *Mod) settlePrintSales(ctx context.Context) {
 			d.corpID, d.station).Scan(&officeID)
 		if officeID != 0 {
 			_, _ = m.db.ExecContext(ctx, `
-				UPDATE entity SET ownerID = ?, locationID = ?, flag = ?
-				 WHERE itemID = ? AND ownerID = ? AND locationID = ?`,
-				d.corpID, officeID, corpDivLibrary, d.itemID, d.brokerID, d.station)
+				UPDATE entity e SET e.flag = `+corpShelfFlagSQL+`, e.ownerID = ?, e.locationID = ?
+				 WHERE e.itemID = ? AND e.ownerID = ? AND e.locationID = ?`,
+				d.corpID, officeID, d.itemID, d.brokerID, d.station)
 			// An original listed before the vault comes home locked.
 			m.lockArrivedPrint(ctx, d.corpID, d.itemID)
 		}

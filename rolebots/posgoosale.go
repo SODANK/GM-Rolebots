@@ -7,7 +7,7 @@ import (
 )
 
 // Moon-goods sale runs: a tower's goo carried to the bidder that pays for it. The
-// Infrastructure arm hauls the harvest to the staging office's Production division
+// Infrastructure arm hauls the harvest to the staging office's Sales hangar
 // (posindustry.go, haulKindBackhaul); the T2 manufacturers who buy it bid at their own stations.
 // When the best bid within gooSaleMaxJumps, net of sales tax and the hauler's wage, beats the
 // home listing by gooSaleMinGainISK, the corporation posts a line. A Sales member with a
@@ -156,7 +156,7 @@ func (m *Mod) officeGoodsUnits(ctx context.Context, corpID, office, typeID int64
 	_ = m.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(quantity), 0) FROM entity
 		 WHERE ownerID = ? AND locationID = ? AND typeID = ? AND flag = ? AND singleton = 0`,
-		corpID, office, typeID, corpDivProduct).Scan(&n)
+		corpID, office, typeID, corpDivSales).Scan(&n)
 	return n
 }
 
@@ -210,7 +210,7 @@ func (m *Mod) gooSaleRun(ctx context.Context, c *corpCEO, staging, typeID int64,
 			(corporationID, typeID, qty, destStationID, destFlag, requester, refKind, refID, deadline, budget,
 			 openedAt, note, srcStationID, maxPrice, wage)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.CorpID, typeID, take, best.StationID, corpDivProduct, reqTrade, refGooSale, best.StationID,
+		c.CorpID, typeID, take, best.StationID, corpDivSales, reqTrade, refGooSale, best.StationID,
 		now+tradeDeskDeadlineSec, wage, now, note, staging, floor, wage)
 	if err != nil {
 		rlogf("rolebots: corp %d goo sale run: %v", c.CorpID, err)
@@ -305,7 +305,7 @@ func (m *Mod) posGooTrip(ctx context.Context, b *botRun, reqs []requisition) (bo
 	return true, m.beginTravel(ctx, b, m.stationSystemID(ctx, lead.SrcStationID), lead.SrcStationID, string(TaskPosBuy))
 }
 
-// loadGooLine loads a sale run's goods from the staging office's Production division into
+// loadGooLine loads a sale run's goods from the staging office's Sales hangar into
 // the carrier's hold as corporation property, as much as room takes. A run whose goods have
 // gone shrinks to what was loaded, or is void when nothing was. Returns the units loaded.
 func (m *Mod) loadGooLine(ctx context.Context, b *botRun, r *requisition, room float64) int64 {
@@ -323,7 +323,7 @@ func (m *Mod) loadGooLine(ctx context.Context, b *botRun, r *requisition, room f
 		m.reqDecline(ctx, b.CharID, r, fmt.Sprintf("no room left in its hold: %.2f m³ a unit, %.0f m³ free", vol, room))
 		return 0
 	}
-	moved, err := m.moveUnits(ctx, b.CorpID, office, corpDivProduct, r.TypeID, qty, b.ShipID, 5, b.CorpID)
+	moved, err := m.moveUnits(ctx, b.CorpID, office, corpDivSales, r.TypeID, qty, b.ShipID, 5, b.CorpID)
 	if err != nil {
 		m.logBot(b.CharID, logError, "corp", "could not load the tower goods (%s): %v", m.typeNameOr(ctx, r.TypeID), err)
 		return 0

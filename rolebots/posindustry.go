@@ -576,7 +576,6 @@ func (m *Mod) ceoTowerNetwork(ctx context.Context, c *corpCEO, ch Charter, plans
 	}
 	m.corpBuyMemberT2(ctx, c, ch, plans)
 	m.requestComponentPrints(ctx, c, plans)
-	m.feedFactoryMaterials(ctx, c)
 }
 
 func siloFor(p *towerPlan, material int64) int64 {
@@ -689,8 +688,8 @@ func (m *Mod) insertReaction(ctx context.Context, b *botRun, p *towerPlan, l *ha
 
 // traderDesk disposes of tower output: a silo the chain does not route is
 // emptied home when it is siloSellFrac full; what lands in the staging
-// office's Production division is filed into Materials when the factory
-// wants it (feedFactoryMaterials), else listed at the staging station.
+// office's Sales hangar goes to Industry when the factory wants it (the
+// sorter, or a courier from a staging office), else is listed at the staging station.
 func (m *Mod) traderDesk(ctx context.Context, c *corpCEO, ch Charter, plans []*towerPlan) {
 	routed := map[int64]bool{}
 	if rows, err := m.db.QueryContext(ctx, `SELECT fromPlanID, typeID FROM rolebot_corp_chain WHERE corporationID = ?`, c.CorpID); err == nil {
@@ -725,7 +724,7 @@ func (m *Mod) traderDesk(ctx context.Context, c *corpCEO, ch Charter, plans []*t
 			}
 			_, _ = m.postHaul(ctx, c, haulLeg{Kind: haulKindBackhaul, PlanID: p.PlanID, FromKind: haulFromStructure,
 				FromID: pc.ItemID, FromSystemID: p.SystemID, ToKind: haulToOffice, ToStationID: p.StagingStationID,
-				ToFlag: corpDivProduct, Items: []haulItem{{TypeID: pc.Provision, Qty: used, Flag: -1}}, PostedBy: "trader",
+				ToFlag: corpDivSales, Items: []haulItem{{TypeID: pc.Provision, Qty: used, Flag: -1}}, PostedBy: "trader",
 				Note: fmt.Sprintf("%d× %s from %s", used, m.typeNameOr(ctx, pc.Provision), moonNameOf(ctx, m, p.MoonID))})
 		}
 	}
@@ -753,8 +752,8 @@ func (m *Mod) isReactionInput(ctx context.Context, p *towerPlan, typeID int64) b
 // beat (listTowerGoods): the goo is carried to the empire market, never listed in 0.0.
 const gooExportListShare = 0.5
 
-// listTowerGoods sells moon goo and reaction output in the staging offices' Production
-// division: into a bid at the staging station when one pays the ask; else on a sale run to the
+// listTowerGoods sells moon goo and reaction output in the staging offices' Sales
+// hangar: into a bid at the staging station when one pays the ask; else on a sale run to the
 // best bidder in reach when that beats listing (posgoosale.go); else listed, one stack per
 // order, a hair under the best regional ask.
 func (m *Mod) listTowerGoods(ctx context.Context, c *corpCEO, plans []*towerPlan) {
@@ -784,7 +783,7 @@ func (m *Mod) listTowerGoods(ctx context.Context, c *corpCEO, plans []*towerPlan
 			SELECT e.itemID, e.typeID, e.quantity FROM entity e JOIN invTypes t ON t.typeID = e.typeID
 			 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.singleton = 0
 			   AND t.groupID IN (?, ?, ?)
-			 ORDER BY e.quantity DESC LIMIT 6`, c.CorpID, office, corpDivProduct,
+			 ORDER BY e.quantity DESC LIMIT 6`, c.CorpID, office, corpDivSales,
 			moonMaterialGroup, intermediateGroup, compositeGroup)
 		if err != nil {
 			continue
@@ -800,7 +799,7 @@ func (m *Mod) listTowerGoods(ctx context.Context, c *corpCEO, plans []*towerPlan
 		rows.Close()
 		for _, l := range lots {
 			if m.factoryWants(ctx, c.CorpID, l.typeID) {
-				continue // feedFactoryMaterials files it
+				continue // it goes to the factory's Industry hangar
 			}
 			regionID, _ := evedb.GetRegionForStation(ctx, m.db, st)
 			price := towerGoodsAsk(m.reqAskNear(ctx, l.typeID, st), evedb.TypeValueOf(ctx, m.db, l.typeID).Value,
@@ -1126,7 +1125,7 @@ func (m *Mod) requestComponentPrints(ctx context.Context, c *corpCEO, plans []*t
 }
 
 // factoryWants is whether a library T2 or component print's bill uses a type: tower output of
-// it is then filed into Materials rather than sold.
+// it is then filed into Industry rather than sold.
 func (m *Mod) factoryWants(ctx context.Context, corpID, typeID int64) bool {
 	var n int
 	_ = m.db.QueryRowContext(ctx, `
@@ -1134,41 +1133,4 @@ func (m *Mod) factoryWants(ctx context.Context, corpID, typeID int64) bool {
 		  JOIN tl2materialsfortypewithactivity mm ON mm.typeID = l.bpTypeID AND mm.activity = 1
 		 WHERE l.corporationID = ? AND mm.requiredTypeID = ?`, corpID, typeID).Scan(&n)
 	return n > 0
-}
-
-// feedFactoryMaterials files what the factory's prints need out of the
-// Production division and the staging offices into the factory's Materials:
-// components the corporation built, composites its hub reacted.
-func (m *Mod) feedFactoryMaterials(ctx context.Context, c *corpCEO) {
-	stationID, officeID := m.corpFactoryOffice(ctx, c.CorpID)
-	if officeID == 0 {
-		return
-	}
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT e.typeID, SUM(e.quantity) FROM entity e JOIN invTypes t ON t.typeID = e.typeID
-		 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND t.groupID IN (?, ?, ?, ?)
-		 GROUP BY e.typeID`, c.CorpID, officeID, corpDivProduct, componentGroup, compositeGroup,
-		intermediateGroup, moonMaterialGroup)
-	if err != nil {
-		return
-	}
-	type stack struct{ typeID, qty int64 }
-	var stacks []stack
-	for rows.Next() {
-		var s stack
-		if rows.Scan(&s.typeID, &s.qty) == nil {
-			stacks = append(stacks, s)
-		}
-	}
-	rows.Close()
-	for _, s := range stacks {
-		if !m.factoryWants(ctx, c.CorpID, s.typeID) {
-			continue
-		}
-		if n, err := m.moveUnits(ctx, c.CorpID, officeID, corpDivProduct, s.typeID, s.qty, officeID, corpDivMaterials, c.CorpID); err == nil && n > 0 {
-			m.ceoLog(ctx, c, powerProduction, "feed", s.typeID, 0,
-				"filed %d× %s into the factory's Materials for its Tech II line at %s", n, m.typeNameOr(ctx, s.typeID),
-				m.stationLabel(ctx, stationID))
-		}
-	}
 }

@@ -211,6 +211,16 @@ func newManageDB() *fakeDB {
 	none := func([]driver.NamedValue) []fakeRow { return nil }
 
 	add("FROM rolebot_ceos", none)
+	// Hangars as an earlier build left them, one of them named by the CEO.
+	add("SELECT division1, division2", func([]driver.NamedValue) []fakeRow {
+		return one1("[IND] Materials", "Blueprint Originals", "[IND] Production", "[SEC] Armory", "Dad's Ships", "Logistics", nil)
+	})
+	add("SELECT o.stationID, o.itemID, e.itemID, e.quantity, e.flag, e.singleton", func([]driver.NamedValue) []fakeRow {
+		return []fakeRow{
+			{tStation, tOffice, int64(1), int64(5000), int64(4), int64(0), int64(34), int64(groupMineral), int64(4), int64(0)},
+			{tStation, tOffice, int64(2), int64(1), int64(119), int64(1), int64(691), int64(105), int64(catBlueprint), int64(1)},
+		}
+	})
 	add("SELECT ch.corporationID, COALESCE(c.ceoID, 0), cr.corprole", func(a []driver.NamedValue) []fakeRow {
 		p, ok := tPilots[argInt(a, 0)]
 		if !ok {
@@ -662,7 +672,7 @@ func TestManagementOrders(t *testing.T) {
 		{"research", tCEO, true, with(research, "confirm", "1", "n", "0123456789abcde7"), `"bpItemID":1001`, "Order given"},
 		{"copies", tCEO, true, with(research, "what", "copy", "confirm", "1", "n", "0123456789abcde8"), `"kind":"copy"`, "Order given"},
 		{"a requisition by a head", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
-			"flag": {"1"}, "days": {"4"}, "confirm": {"1"}, "n": {"0123456789abcde9"}}, "|mining|false|", "Order given"},
+			"flag": {"4"}, "days": {"4"}, "confirm": {"1"}, "n": {"0123456789abcde9"}}, "|mining|false|", "Order given"},
 		{"an item half named", tCEO, true, url.Values{"div": {"mining"}, "form": {"req"}, "item": {"rifter"}, "qty": {"1"}, "station": {fmt.Sprint(tStation)},
 			"flag": {"1"}, "days": {"4"}, "n": {"0123456789abcd20"}}, "|req|", "Order given"},
 		{"an item misnamed", tCEO, true, url.Values{"div": {"mining"}, "form": {"req"}, "item": {"control"}, "qty": {"1"}, "station": {fmt.Sprint(tStation)},
@@ -709,14 +719,20 @@ func TestManagementOrders(t *testing.T) {
 			"confirm": {"1"}, "n": {"0123456789abcdf0"}}, "", "Pick a character"},
 		{"a head's setting", tMiner, true, url.Values{"div": {mgCorp}, "form": {"budget"}, "reserve": {"0"}, "confirm": {"1"}, "n": {"0123456789abcdf1"}}, "",
 			"not an order you can give"},
-		{"the CEO's hangars", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "armory": {"4"}, "yard": {"none"}, "spoils": {""},
+		{"the CEO's hangars", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "sort": {"off"}, "melt": {"on"},
 			"confirm": {"1"}, "n": {"0123456789abcdf4"}}, "|hangars|", "Order given"},
-		{"a head's hangars", tMiner, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "armory": {"4"}, "confirm": {"1"},
+		{"the CEO sets up the hangars", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangarsetup"}, "confirm": {"1"},
+			"n": {"0123456789abce01"}}, "|hangarsetup|", "Order given"},
+		{"the set-up names what it replaces", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangarsetup"}, "n": {"0123456789abce03"}}, "|hangarsetup|", "your own name for it"},
+		{"the set-up says what moves", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangarsetup"}, "n": {"0123456789abce04"}}, "|hangarsetup|", "2 stacks moved"},
+		{"a head sets up the hangars", tMiner, true, url.Values{"div": {mgCorp}, "form": {"hangarsetup"}, "confirm": {"1"},
+			"n": {"0123456789abce02"}}, "", "not an order you can give"},
+		{"a head's hangars", tMiner, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "sort": {"off"}, "melt": {"on"}, "confirm": {"1"},
 			"n": {"0123456789abcdf5"}}, "", "not an order you can give"},
-		{"a hangar no war chest can stand in", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "armory": {"1"}, "confirm": {"1"},
-			"n": {"0123456789abcdf6"}}, "", "hangar 2, 3, 4, 5 or 7 only"},
-		{"hangars as they stand", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "confirm": {"1"},
-			"n": {"0123456789abcdf7"}}, "", "already stand"},
+		{"a hangar switch left unset", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "sort": {"off"}, "confirm": {"1"},
+			"n": {"0123456789abcdf6"}}, "", "on or off for both"},
+		{"hangars as they stand", tCEO, true, url.Values{"div": {mgCorp}, "form": {"hangars"}, "sort": {"on"}, "melt": {"off"}, "confirm": {"1"},
+			"n": {"0123456789abcdf7"}}, "", "already stands"},
 		{"a trade run at the going rate", tCEO, true, url.Values{"div": {"sales"}, "form": {"trade"}, "item": {"Tritanium"}, "qty": {"100"},
 			"system": {"Alentene"}, "price": {"6"}, "station": {fmt.Sprint(tStation2)}, "wage": {""}, "confirm": {"1"}, "n": {"0123456789abcdf8"}},
 			"|trade|", "Order given"},
@@ -738,9 +754,9 @@ func TestManagementOrders(t *testing.T) {
 		{"a fleet given again daily", tMiner, true, mineFleet("repeat", "day", "n", "0123456789abcd11"), `"repeatSec":86400`, "Order given"},
 		{"a fleet given again hourly", tMiner, true, mineFleet("repeat", "hour", "n", "0123456789abcd12"), "", "once, daily or weekly"},
 		{"a requisition kept on hand", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
-			"flag": {"1"}, "days": {"4"}, "stock": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd13"}}, `"stockTarget":1000`, "Order given"},
+			"flag": {"4"}, "days": {"4"}, "stock": {"1"}, "confirm": {"1"}, "n": {"0123456789abcd13"}}, `"stockTarget":1000`, "Order given"},
 		{"a requisition cannot be repeated", tMiner, true, url.Values{"form": {"req"}, "item": {"tritanium"}, "qty": {"1000"}, "station": {fmt.Sprint(tStation)},
-			"flag": {"1"}, "days": {"4"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd14"}}, "", "cannot be repeated"},
+			"flag": {"4"}, "days": {"4"}, "repeat": {"day"}, "confirm": {"1"}, "n": {"0123456789abcd14"}}, "", "cannot be repeated"},
 		{"a head's order given again", tMiner, true, url.Values{"form": {"again"}, "id": {"2"}, "confirm": {"1"}, "n": {"0123456789abcd15"}}, "|fleet|",
 			"Order given"},
 		{"giving again is previewed", tCEO, true, url.Values{"form": {"again"}, "id": {"2"}}, "", "Give it again?"},

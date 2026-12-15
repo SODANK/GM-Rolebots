@@ -333,11 +333,11 @@ func (m *Mod) corpOreDrop(ctx context.Context, b *botRun, g *Gang, corpID, offic
 			}
 		}
 		if memberUnits > 0 {
-			moved, err := m.moveCargoUnitsInto(ctx, b, lot.TypeID, memberUnits, corpID, officeID)
+			moved, err := m.moveCargoUnitsIntoFlag(ctx, b, lot.TypeID, memberUnits, corpID, officeID, corpDivIndustry)
 			if err != nil {
 				return toCorp, len(gaveBack), err
 			}
-			m.stackContainer(ctx, corpID, officeID, flagHangar)
+			m.stackContainer(ctx, corpID, officeID, corpDivIndustry)
 			if moved > 0 {
 				toCorp += moved
 				m.noteOreFlow(ctx, lot.TypeID, oreStageStockpiled, moved, 0)

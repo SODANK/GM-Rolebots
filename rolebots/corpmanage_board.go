@@ -30,7 +30,7 @@ func divisionForms() []mgForm {
 			Note:  "A commander of the corporation musters the fleet at their home station and takes it where you say.",
 			Write: writeFleetForm, Parse: parseFleetForm},
 		{Form: "build", Icon: uiTile("18_04"), Title: "Build", Short: "paid runs on the board", Arms: []corpArm{armIndustry},
-			Note: "Paid runs of a print on the shelf at a factory base, fed from the Materials division there. Members with Factory Manager take them, " +
+			Note: "Paid runs of a print on the shelf at a factory base, fed from the Industry hangar there. Members with Factory Manager take them, " +
 				"bots and capsuleers alike, and are paid on delivery.",
 			Write: writeBuildForm, Parse: parseBuildForm},
 		{Form: "research", Icon: uiTile("33_02"), Title: "Research and copying", Short: "ME, PE and copies", Arms: []corpArm{armResearch},
@@ -47,7 +47,7 @@ func divisionForms() []mgForm {
 			Note:  "Goods from a division of one office to a division of another, carried by members for a wage.",
 			Write: writeHaulForm, Parse: parseHaulForm},
 		{Form: "trade", Icon: typeTile(649), Title: "Trade run", Short: "buy there, sell here", Arms: []corpArm{armSales},
-			Note:  "A hauler is funded to buy at a system's best price and bring the goods to the Trade division of an office.",
+			Note:  "A hauler is funded to buy at a system's best price and bring the goods to the Sales hangar of an office.",
 			Write: writeTradeForm, Parse: parseTradeForm},
 		{Form: "printbuy", Icon: uiTile("07_12"), Title: "Buy a blueprint", Short: "send a bot for a print", Arms: []corpArm{armIndustry, armResearch},
 			Note:  "A bot is funded to buy it and bring it to the library. One at a time.",
@@ -241,7 +241,7 @@ func (p *mgPage) office(field string) (int64, string) {
 
 // divSelect is a hangar division select. A division head is offered its own divisions first.
 func (p *mgPage) divSelect(name string, a corpArm, cur string, only bool) string {
-	divs := armDivisions(p.m.corpDivs(p.ctx, p.corpID), a)
+	divs := armDivisions(a)
 	if len(divs) == 0 || !only || p.scope.CEO {
 		own := map[int]bool{}
 		for _, d := range divs {
@@ -339,7 +339,7 @@ func (m *Mod) buildPrints(ctx context.Context, corpID int64) []buildPrint {
 func writeBuildForm(p *mgPage, b *strings.Builder, a corpArm) {
 	prints := p.m.buildPrints(p.ctx, p.corpID)
 	if len(prints) == 0 {
-		b.WriteString(p.pg.dim3("There is nothing to build from: rent an office at a station with assembly lines and put prints in its Blueprint Library division.") + "<br>")
+		b.WriteString(p.pg.dim3("There is nothing to build from: rent an office at a station with assembly lines and put prints in its Blueprint Originals or Blueprint Copies hangar.") + "<br>")
 		return
 	}
 	bases := map[int64]bool{}
@@ -425,21 +425,21 @@ func parseBuildForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpComma
 	}
 	pay := cmdWorkPayload{Kind: workKindBuild, BPTypeID: bp, ProductTypeID: product, StationID: st, Runs: int(runs),
 		WagePerRun: wage, Priority: p.priority()}
-	where := "Production"
+	where := hangarNames[flagDiv(corpDivSales)]
 	if p.q.Get("dest") != "" {
 		flag, bad := p.division("dest")
 		if bad != "" {
 			return no(bad)
 		}
 		pay.DestFlag = flag
-		pay.RequesterArm = string(divisionArm(p.m.corpDivs(p.ctx, p.corpID), flagDiv(flag)))
+		pay.RequesterArm = string(divisionArm(flagDiv(flag)))
 		where = p.m.divLabelAt(p.ctx, p.corpID, flag)
 	}
 	p.keep(hidden, "print", "runs", "wage", "prio", "dest", "note")
 	c := corpCommand{Kind: cmdKindWork, Payload: encodeCommandPayload(pay), Note: clampText(strings.TrimSpace(p.q.Get("note")), 160)}
 	return one(c, esp.ShipIcon(product, 32)+" "+igbF3(fmt.Sprintf("Build <b>%d</b> run(s) of <b>%s</b> at %s into %s, <b>%s</b> per run: <b>%s</b> in wages.",
 		runs, esp.IGBText(p.m.typeNameOr(p.ctx, product)), esp.IGBText(p.m.stationLabel(p.ctx, st)), esp.IGBText(where), iskString(wage), iskString(cost)))+
-		"<br>"+p.pg.dim3("The materials come out of the Materials division at that office."))
+		"<br>"+p.pg.dim3("The materials come out of the Industry hangar at that office."))
 }
 
 // ── research and copying ────────────────────────────────────────────────────
@@ -478,7 +478,7 @@ func writeResearchForm(p *mgPage, b *strings.Builder, a corpArm) {
 		}
 	}
 	if len(labs) == 0 {
-		b.WriteString(p.pg.dim3("No original of the corporation's is at an office with laboratory lines. Put one in the Blueprint Library division there, or move one there below.") + "<br>")
+		b.WriteString(p.pg.dim3("No original of the corporation's is at an office with laboratory lines. Put one in the Blueprint Originals hangar there, or move one there below.") + "<br>")
 		return
 	}
 	b.WriteString(p.open("research") + `<select name="what">`)
@@ -612,7 +612,7 @@ func parseBidForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand
 	c := corpCommand{Kind: cmdKindBid, Payload: encodeCommandPayload(cmdBoardPayload{TypeID: id, Qty: qty, Price: price, StationID: st})}
 	return one(c, esp.ShipIcon(id, 32)+" "+igbF3(fmt.Sprintf("Bid for <b>%s</b> <b>%s</b> at <b>%s</b> each at %s: <b>%s</b> in escrow.",
 		fmtUnits(qty), esp.IGBText(name), iskString(price), esp.IGBText(p.m.stationLabel(p.ctx, st)), iskString(price*float64(qty))))+
-		"<br>"+p.pg.dim3("Placed by a bot of the corporation that holds Trader or Director and has an order slot free. It delivers into division 1."))
+		"<br>"+p.pg.dim3("Placed by a bot of the corporation that holds Trader or Director and has an order slot free. It delivers into Sales (hangar 1), and the bots put nothing you bought back on the market."))
 }
 
 // ── requisitions ────────────────────────────────────────────────────────────
@@ -651,7 +651,7 @@ func parseReqForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpCommand
 	if bad != "" {
 		return no(bad)
 	}
-	if own := armDivisions(p.m.corpDivs(p.ctx, p.corpID), a); !p.scope.CEO && len(own) > 0 {
+	if own := armDivisions(a); !p.scope.CEO && len(own) > 0 {
 		mine := false
 		for _, d := range own {
 			mine = mine || d == flagDiv(flag)
@@ -723,7 +723,7 @@ func parseHaulForm(p *mgPage, a corpArm, hidden map[string]string) ([]corpComman
 	if bad != "" {
 		return no(bad)
 	}
-	if own := armDivisions(p.m.corpDivs(p.ctx, p.corpID), a); !p.scope.CEO && len(own) > 0 {
+	if own := armDivisions(a); !p.scope.CEO && len(own) > 0 {
 		mine := false
 		for _, d := range own {
 			mine = mine || d == flagDiv(ff)
@@ -771,7 +771,7 @@ func writeTradeForm(p *mgPage, b *strings.Builder, a corpArm) {
 	b.WriteString(p.line("Buy in this system", "system", p.cur("trade", "system", ""), 18, hintSystem+" The cheapest seller there is used.", "system"))
 	b.WriteString(p.line("Highest price each (ISK)", "price", p.cur("trade", "price", ""), 12,
 		"The hauler pays no more than this per unit. The preview shows what sellers ask now.", ""))
-	b.WriteString(p.lineHTML("Bring them to", off, "The Trade division of this office."))
+	b.WriteString(p.lineHTML("Bring them to", off, "The Sales hangar of this office."))
 	b.WriteString(p.line("Hauler's wage (ISK)", "wage", p.cur("trade", "wage", ""), 12,
 		"Leave empty for the going rate for the distance and the load. The Treasury pays it.", ""))
 	b.WriteString(p.repeatField("trade") + p.submit("Post trade run"))
@@ -1075,7 +1075,7 @@ func writeAssignmentForm(p *mgPage, b *strings.Builder, a corpArm) {
 			b.WriteString(form + mgText("Kill", "qty", cur("qty"), 4, "pirates") + mgText("for", "reward", cur("reward"), 10, "ISK") + "<br><br>\n" +
 				p.placeLine("Where", cur("place")))
 		case assignDeliver:
-			off, ok := p.officeField("assign", "to division 1 at", "station")
+			off, ok := p.officeField("assign", "to the Industry hangar at", "station")
 			if !ok {
 				p.noOffice(b)
 				continue

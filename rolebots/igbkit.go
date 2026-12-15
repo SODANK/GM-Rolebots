@@ -378,30 +378,14 @@ func armRoleShort(mask uint64) string {
 	return strings.Join(out, ", ")
 }
 
-// divPlainName is what a division holds: its war-chest label, its desk name, or
-// its number. Pure over the profile.
-func divPlainName(p *divProfile, d int) string {
-	if l := p.Label(d); l != "" {
-		return l
-	}
-	if n, ok := corpDivisionNames[d]; ok {
-		return n
-	}
-	if n, ok := starbaseDivisionNames[d]; ok {
-		return n
-	}
-	return "Division " + itoa(d)
-}
-
 // armGrantShort is everything a capsuleer at a tier of an arm is granted by it
 // (armRoles and armOwnRoles, as applyArmRoles grants them), short enough for a
-// card. atBase marks the hangar roles as held at the member's Base office only.
-// Pure over the profile.
-func armGrantShort(p *divProfile, a corpArm, tier int, atBase bool) string {
+// card. atBase marks the hangar roles as held at the member's Base office only. Pure.
+func armGrantShort(a corpArm, tier int, atBase bool) string {
 	if a == "" {
 		return ""
 	}
-	mask := armRoles(a, tier, false) | armOwnRoles(p, a)
+	mask := armRoles(a, tier, false) | armOwnRoles(a)
 	var out []string
 	if r := armRoleShort(mask); r != "" {
 		out = append(out, r)
@@ -411,11 +395,11 @@ func armGrantShort(p *divProfile, a corpArm, tier int, atBase bool) string {
 		hang = append(hang, "view every hangar")
 	}
 	var take []string
-	for _, d := range armDivisions(p, a) {
-		take = append(take, divPlainName(p, d))
+	for _, d := range armDivisions(a) {
+		take = append(take, hangarNames[d])
 	}
 	if len(take) > 0 {
-		hang = append(hang, "take from "+strings.Join(take, ", "))
+		hang = append(hang, "use "+strings.Join(take, ", "))
 	}
 	if len(hang) > 0 {
 		h := strings.Join(hang, ", ")

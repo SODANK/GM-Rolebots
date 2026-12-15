@@ -309,15 +309,6 @@ func (m *Mod) prodOpen(ctx context.Context, c *corpCEO, ch Charter) (*prodWindow
 	// (corpbuildbases.go). A base with no research lines is not an R&D base.
 	labBases := m.armBaseStations(ctx, c.CorpID, armResearch)
 	m.sweepStaleWork(ctx, c, open, stationID, labBases, m.industryBaseStations(ctx, c.CorpID))
-	// What the factory already made goes down the ladder before anything
-	// new is planned: replacements owed, the store, the market (corpstore.go).
-	// A human chair's stock is its own to give out.
-	if !human {
-		if err := m.ceoOutput(ctx, c, ch); err != nil {
-			m.logBot(c.CharID, logError, "ceo", "output: %v", err)
-		}
-	}
-
 	free, _, err := m.corpFreeCapital(ctx, c.CorpID, ch)
 	if err != nil {
 		return nil, err
@@ -358,7 +349,7 @@ func (m *Mod) prodBuild(ctx context.Context, c *corpCEO, ch Charter, w *prodWind
 	// The print fund saves its share of what is left before anything else spends it (corpfund.go).
 	w.budget -= m.feedFunds(ctx, c, ch, w.budget)
 	// The capital program walks a stage (corpprogram.go): prints through the
-	// program fund, parts into Materials, the hull to its pilot.
+	// program fund, parts into Industry, the hull to its pilot.
 	m.ceoProgram(ctx, c, ch, w.facts, w.stationID)
 	return buildable
 }
@@ -703,17 +694,13 @@ func (m *Mod) postBuildOrders(ctx context.Context, c *corpCEO, ch Charter, facts
 				where = " at " + stationNameOf(ctx, m, at)
 			}
 		}
-		// Who it is for (corprequest.go): a market build is Sales' order and goes onto its Trade shelf.
+		// Who it is for (corprequest.go): a market build is Sales' order.
 		// Everything else keeps the board's default.
 		w := corpWork{CorpID: c.CorpID, Kind: workKindBuild, BPTypeID: r.BPTypeID,
 			ProductTypeID: r.ProductTypeID, StationID: at, RunsWanted: runs, WagePerRun: r.WagePerRun,
 			Purpose: r.Purpose, Priority: r.Priority, Note: note}
 		if r.Purpose == "market" {
-			w.RequesterArm = string(armSales)
-			// Unless a war chest borrowed the Trade slot: then Production, and the lister finds it there.
-			if divisionArm(m.corpDivs(ctx, c.CorpID), flagDiv(corpDivTrade)) == armSales {
-				w.DestFlag = corpDivTrade
-			}
+			w.RequesterArm, w.DestFlag = string(armSales), corpDivSales
 		}
 		if _, err := m.postWork(ctx, w); err != nil {
 			if isDemand {
@@ -1217,7 +1204,7 @@ func (m *Mod) boardExtras(ctx context.Context, corpID int64, ch Charter) []strin
 	}
 	out = append(out, `<br>The live board is on your Corporate Portal: <a href="`+esp.IGBHost()+`/corp/industry">Industry</a>.`)
 	if ch.SRPCap > 0 {
-		out = append(out, fmt.Sprintf("<br>Doctrines: the factory builds the Armory's hulls (up to %s) and their fittings first; everything else goes to market.", iskString(ch.SRPCap)))
+		out = append(out, fmt.Sprintf("<br>Doctrines: the factory builds the Fleet Yard's hulls (up to %s) and their fittings first; everything else goes to market.", iskString(ch.SRPCap)))
 	}
 	return out
 }

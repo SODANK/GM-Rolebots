@@ -325,7 +325,8 @@ func (m *Mod) chairDesk(ctx context.Context, c *corpCEO, ch Charter, h corpHead)
 		case "list":
 			if deskDue(c.CorpID, "chair.list", chairSalesEverySec) {
 				if err = m.ceoListCorpStock(ctx, c); err == nil {
-					err = m.ceoListCorpSpoils(ctx, c)
+					// What a person's corporation built stays its own to sell.
+					err = m.ceoListSales(ctx, c, ch, corpOrderSpoils)
 				}
 			}
 		case "starbases":

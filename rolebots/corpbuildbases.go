@@ -13,7 +13,7 @@ import (
 //   - a market build order goes to one base (pickBuildBase): where a copy of its
 //     print sits, else an original, else the least queued production per line;
 //   - internal demand (SRP hulls, the store shelf) stays at the pinned factory;
-//   - each base's Materials division feeds its orders, the buyback bids per base
+//   - each base's Industry hangar feeds its orders, the buyback bids per base
 //     (corpbuyback.go), and what it builds is listed from that station;
 //   - copies move to the base that needs them (corpprintmove.go planCopyMoves)
 //     and members are spread by queued production (corpposting.go postingQuotas).

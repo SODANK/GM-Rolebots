@@ -408,7 +408,7 @@ func (m *Mod) logSeatChanges(ctx context.Context, c *corpCEO, corpName string, b
 // relogging. Every module role write goes through here.
 func (m *Mod) setMemberRoles(ctx context.Context, charID int64, roles uint64) error {
 	old, _ := evedb.GetCorporationMemberInfo(ctx, m.db, charID)
-	// A human never holds take on the war chest (corpdivisions.go), whatever
+	// A human never holds take on the guarded hangars (corphangarlayout.go), whatever
 	// a bundle computed for its seat.
 	tc := thinkCacheAny(ctx)
 	corpID, carried := int64(0), false

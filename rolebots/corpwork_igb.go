@@ -14,8 +14,8 @@ import (
 // The parts of the Industry page (corpigb.go industryBody): how a member takes part, the
 // build board, the jobs on the factory floor, the materials against the board, the factory
 // bases and the originals at the factory. The R&D page (corprnd_igb.go) reads the same jobs.
-// A corporation job needs Factory Manager plus view access to the Materials, Blueprint
-// Library and Production divisions, which the Industry and R&D departments give every member
+// A corporation job needs Factory Manager plus view access to the Industry and
+// blueprint hangars, which the Industry and R&D departments give every member
 // (armIndustryRoles). The page says whether the reader holds them and links the department.
 
 // runningJob is one corporation job on a line: what print is in it (by item,
@@ -167,12 +167,12 @@ func (m *Mod) writeTakePart(ctx context.Context, b *strings.Builder, pg igbPage,
 		armColor(armResearch)+`><b>Research &amp; Development</b></font> for research and copies, on the `+
 		`<a href="`+host+`/corp/">Overview</a>. The corporation mails you a one-click confirmation.`)
 	step(2, "Your department gives you the roles the work needs: <b>Factory Manager</b> and view access to "+
-		"every hangar division, so the Output list shows them all. Viewing is not taking: nothing lets a print leave the office.")
+		"every hangar division, so the Output list shows them all. The originals are locked down and do not leave the office.")
 	step(3, "Dock at "+factory+" &mdash; work is taken at the office you are posted to, your <b>Base</b>. In Science "+
-		"&amp; Industry, pick the print from the Blueprint Library and install it <b>for the corporation</b>; the "+
-		"materials come out of Materials.")
+		"&amp; Industry, pick the print from Blueprint Originals or Blueprint Copies and install it <b>for the corporation</b>; the "+
+		"materials come out of Industry.")
 	step(4, "Set <b>Output</b> to the division the order names under it &mdash; Sales' shelf for market goods, the "+
-		"Armory for Security's kit, <b>Production</b> when it names none (every request is on "+
+		"Fleet Yard for a kit, <b>Sales</b> when it names none (every request is on "+
 		`<a href="`+host+requestsPath+`">Requests</a>). The wage is paid on delivery wherever it lands, and the `+
 		"corporation files it where it was asked for. The work earns merit toward your next rank.")
 
@@ -270,7 +270,7 @@ func (m *Mod) writeFactoryBases(ctx context.Context, b *strings.Builder, pg igbP
 	esp.PanelGrid(b, pg.pal, [][]esp.Panel{{p}})
 }
 
-// materialRow is one material: held in the Materials division against what
+// materialRow is one material: held in the Industry hangar against what
 // the open build orders need.
 type materialRow struct {
 	TypeID     int64
@@ -308,7 +308,7 @@ func coverage(r materialRow) float64 {
 }
 
 // writeMaterialsBand is the materials against the board beside the buyback:
-// one panel per Industry base, each its own Materials division against the
+// one panel per Industry base, each its own Industry hangar against the
 // orders posted there.
 func (m *Mod) writeMaterialsBand(ctx context.Context, b *strings.Builder, pg igbPage, corpID, factoryID, officeID int64, bases []int64) {
 	var panels []esp.Panel
@@ -319,11 +319,11 @@ func (m *Mod) writeMaterialsBand(ctx context.Context, b *strings.Builder, pg igb
 				off = 0
 			}
 			panels = append(panels, m.materialsPanel(ctx, pg, corpID, st, off,
-				"At "+esp.IGBText(stationNameOf(ctx, m, st)), "Materials division against the orders posted here"))
+				"At "+esp.IGBText(stationNameOf(ctx, m, st)), "Industry hangar against the orders posted here"))
 		}
 	} else {
 		panels = append(panels, m.materialsPanel(ctx, pg, corpID, factoryID, officeID,
-			"On hand vs needed", "Materials division against every open build order"))
+			"On hand vs needed", "Industry hangar against every open build order"))
 	}
 	buys := esp.Panel{Title: "The corporation buys", Note: "sell into its buy orders",
 		Align: []string{"", "", "", "right"}, Width: []string{"36", "", "110", "120"}, Empty: "No standing buy orders."}
@@ -343,7 +343,7 @@ func (m *Mod) writeMaterialsBand(ctx context.Context, b *strings.Builder, pg igb
 	esp.PanelGrid(b, pg.pal, grid)
 }
 
-// materialsPanel is one base's Materials division against the build orders
+// materialsPanel is one base's Industry hangar against the build orders
 // posted there, the shortest first.
 func (m *Mod) materialsPanel(ctx context.Context, pg igbPage, corpID, stationID, officeID int64, title, note string) esp.Panel {
 	const maxRows = 12
@@ -355,7 +355,7 @@ func (m *Mod) materialsPanel(ctx context.Context, pg igbPage, corpID, stationID,
 		if rows, err := m.db.QueryContext(ctx, `
 			SELECT typeID, SUM(quantity) FROM entity
 			 WHERE ownerID = ? AND locationID = ? AND flag = ? GROUP BY typeID`,
-			corpID, officeID, corpDivMaterials); err == nil {
+			corpID, officeID, corpDivIndustry); err == nil {
 			for rows.Next() {
 				var t, n int64
 				if rows.Scan(&t, &n) == nil {

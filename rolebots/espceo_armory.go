@@ -5,8 +5,8 @@ import (
 	"fmt"
 )
 
-// The corporation page's War chest card (corpdivisions.go, corparmory.go):
-// which hangar divisions the Armory, Fleet Yard and Spoils borrowed, the kit
+// The corporation page's Fleet Yard card (corphangarlayout.go, corparmory.go):
+// the signed-out hangars, the kit
 // shelf, who holds a kit right now, and who is barred from it.
 
 type ceoKitRow struct {
@@ -30,17 +30,24 @@ type ceoArmoryView struct {
 	Lost7d    int
 }
 
-// ceoArmoryView reads the card; nil when the corporation has no war chest
+// kitUse is what a kit is kept for, for the card.
+func kitUse(kind string) string {
+	if kind == kitYard {
+		return "mining op"
+	}
+	return "doctrine"
+}
+
+// ceoArmoryView reads the card; nil when the corporation has no kits
 // and has never lent anything.
 func (m *Mod) ceoArmoryView(ctx context.Context, corpID int64) *ceoArmoryView {
-	p := m.corpDivs(ctx, corpID)
 	v := &ceoArmoryView{}
-	for _, d := range p.guardedDivs() {
-		v.Divisions = append(v.Divisions, fmt.Sprintf("division %d: %s", d, p.Label(d)))
+	for _, d := range guardedDivs {
+		v.Divisions = append(v.Divisions, fmt.Sprintf("division %d: %s", d, hangarNames[d]))
 	}
 	if kits, err := m.corpKits(ctx, corpID, ""); err == nil {
 		for _, k := range kits {
-			v.Kits = append(v.Kits, ceoKitRow{Kind: kitLabel(k.Kind), Seat: seatRoleLabel(k.SeatRole),
+			v.Kits = append(v.Kits, ceoKitRow{Kind: kitUse(k.Kind), Seat: seatRoleLabel(k.SeatRole),
 				Hull: m.typeNameOr(ctx, k.HullTypeID), Where: m.stationLabel(ctx, k.StationID),
 				Status: k.Status, Value: iskString(k.Value)})
 		}
@@ -57,7 +64,7 @@ func (m *Mod) ceoArmoryView(ctx context.Context, corpID int64) *ceoArmoryView {
 		rows.Close()
 		for _, is := range list {
 			v.Issues = append(v.Issues, ceoIssueRow{Pilot: m.charNameOr(ctx, is.CharID),
-				Hull: m.typeNameOr(ctx, is.HullTypeID), Kind: kitLabel(is.Kind),
+				Hull: m.typeNameOr(ctx, is.HullTypeID), Kind: kitUse(is.Kind),
 				Since: fmtDuration(max(0, now-is.IssuedAt)), Due: fmtDuration(max(0, is.DueAt-now)),
 				Human: is.Human, Overdue: now > is.DueAt})
 		}
@@ -101,15 +108,15 @@ func (m *Mod) ceoArmoryView(ctx context.Context, corpID int64) *ceoArmoryView {
 const tmplCEOArmory = `
 {{with .Armory}}
 <div class="card">
-  <h3>War chest</h3>
-  <p style="font-size:12px">{{if .Divisions}}{{range $i, $d := .Divisions}}{{if $i}} &middot; {{end}}{{$d}}{{end}}{{else}}no division free for an Armory, Yard or Spoils{{end}}
+  <h3>Fleet Yard</h3>
+  <p style="font-size:12px">Signed-out hangars: {{range $i, $d := .Divisions}}{{if $i}} &middot; {{end}}{{$d}}{{end}}
    &middot; kits lost in 7 days: {{.Lost7d}}</p>
   {{if .Kits}}<h4>Shelf</h4>
-  <table class="tbl" style="font-size:12px"><tr><th>Shelf</th><th>Seat</th><th>Hull</th><th>At</th><th>Status</th><th>Value</th></tr>
+  <table class="tbl" style="font-size:12px"><tr><th>For</th><th>Seat</th><th>Hull</th><th>At</th><th>Status</th><th>Value</th></tr>
     {{range .Kits}}<tr><td>{{.Kind}}</td><td>{{.Seat}}</td><td>{{.Hull}}</td><td>{{.Where}}</td><td>{{.Status}}</td><td>{{.Value}}</td></tr>{{end}}
   </table>{{end}}
   {{if .Issues}}<h4>Out on loan</h4>
-  <table class="tbl" style="font-size:12px"><tr><th>Pilot</th><th>Hull</th><th>Shelf</th><th>Out for</th><th>Due in</th></tr>
+  <table class="tbl" style="font-size:12px"><tr><th>Pilot</th><th>Hull</th><th>For</th><th>Out for</th><th>Due in</th></tr>
     {{range .Issues}}<tr><td>{{.Pilot}}{{if .Human}} <b>(capsuleer)</b>{{end}}</td><td>{{.Hull}}</td><td>{{.Kind}}</td><td>{{.Since}}</td>
       <td>{{if .Overdue}}<b style="color:#ef4444">overdue</b>{{else}}{{.Due}}{{end}}</td></tr>{{end}}
   </table>{{end}}

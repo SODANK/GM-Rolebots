@@ -38,7 +38,7 @@ func (m *Mod) requestsBody(ctx context.Context, r *http.Request, corpID, _ int64
 
 	var b strings.Builder
 	b.WriteString(pg.soft(`Every department keeps its own hangar division, and asks the others for what it needs: `+
-		`Security its Armory, Sales goods for its shelf, Industry prints from Research. A request names the `+
+		`Security and Mining the Fleet Yard, Sales goods for its shelf, Industry prints from Research. A request names the `+
 		`hangar the result goes into. Building one of these yourself? Install it as a corporation job and set `+
 		`<b>Output</b> to the division shown. Delivered anywhere else it is still paid, and filed where it was asked for.`) +
 		"<br><br>\n")
@@ -116,7 +116,7 @@ var (
 	requestGridWidth = []string{"36", "", "140"}
 )
 
-// deliverLine is "for Security, deliver to [SEC] Armory at Station". Shared by both panels
+// deliverLine is "for Security, deliver to Fleet Yard at Station". Shared by both panels
 // so a work order and the requisition behind it read alike.
 func (m *Mod) deliverLine(ctx context.Context, pg igbPage, corpID int64, arm corpArm, flag, stationID int64) string {
 	where := esp.IGBText(m.divLabelAt(ctx, corpID, flag))
@@ -195,16 +195,14 @@ func (m *Mod) requestReqPanel(ctx context.Context, pg igbPage, corpID int64, tit
 // hangarOwnersPanel is the seven divisions: name, owner and what it is for.
 func (m *Mod) hangarOwnersPanel(ctx context.Context, pg igbPage, corpID int64) esp.Panel {
 	p := esp.Panel{Title: "Who keeps which division",
-		Note:  "Every member can see into its own department's hangars. Taking from one is earned.",
-		Align: []string{"right", "", ""}, Width: []string{"36", "", "160"}}
+		Note:  "A department's members see into its hangars, put goods there and take from them. Sales and the Fleet Yard are for the departments named, and ships and modules taken from them are signed out.",
+		Align: []string{"right", "", ""}, Width: []string{"36", "", "200"}}
 	names, _ := m.divisionNames(ctx, corpID)
-	prof := m.corpDivs(ctx, corpID)
 	for d := 1; d <= 7; d++ {
-		owner := divisionArm(prof, d)
 		p.Rows = append(p.Rows, []string{
 			igbF3(fmt.Sprint(d)),
-			igbF3(esp.IGBText(divDisplayName(prof, d, names[d]))),
-			pg.soft(esp.IGBText(armLabel(owner))),
+			igbF3(esp.IGBText(divDisplayName(d, names[d]))),
+			pg.soft(esp.IGBText(hangarOwnerWords(d))),
 		})
 	}
 	return p

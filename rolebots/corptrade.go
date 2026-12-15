@@ -19,7 +19,7 @@ import (
 // and posts a run that clears as a requisition line (posreq.go). A member with a hauler
 // flies the funded buy trip and is paid the haul board's rate on delivery. At the far
 // end it sells into bids on its own account and hands the proceeds to the corporation
-// (sellTradeRunHere), or files the goods into the Trade division at an office, where the
+// (sellTradeRunHere), or files the goods into Sales at an office, where the
 // desk lists them. Scope: corporations tagged trade, retail or hauling (tradeDeskTagged).
 
 const (
@@ -119,8 +119,11 @@ func (m *Mod) tradeDesk(ctx context.Context, c *corpCEO, ch Charter) error {
 	if err != nil {
 		return err
 	}
-	if err := m.ceoListTradeStock(ctx, c); err != nil {
-		return err
+	// A bot chair's Sales desk lists the trade goods with the rest of the shelf (ceoBusiness).
+	if c.Origin == ceoOriginHuman {
+		if err := m.ceoListSales(ctx, c, ch, corpOrderTrade); err != nil {
+			return err
+		}
 	}
 	if open >= tradeDeskMaxOpen {
 		return nil
@@ -382,7 +385,7 @@ func (m *Mod) tradeDeskScan(ctx context.Context, c *corpCEO, ch Charter) error {
 		}
 		return nil
 	}
-	if m.reqPending(ctx, c.CorpID, deal.TypeID, deal.SellStationID, corpDivTrade) > 0 {
+	if m.reqPending(ctx, c.CorpID, deal.TypeID, deal.SellStationID, corpDivSales) > 0 {
 		return nil // the same lane is already in flight
 	}
 	if tradeLaneCooling(c.CorpID, deal.TypeID, deal.BuyStationID, deal.SellStationID, clock.Unix()) {
@@ -430,7 +433,7 @@ func (m *Mod) postTradeReq(ctx context.Context, c *corpCEO, d *tradeDeal, wage f
 			(corporationID, typeID, qty, destStationID, destFlag, requester, refKind, refID, deadline, budget,
 			 openedAt, note, srcStationID, maxPrice, wage)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.CorpID, d.TypeID, d.Units, d.SellStationID, corpDivTrade, reqTrade, reqTrade, d.BuyStationID,
+		c.CorpID, d.TypeID, d.Units, d.SellStationID, corpDivSales, reqTrade, reqTrade, d.BuyStationID,
 		clock.Unix()+tradeDeskDeadlineSec, budget, clock.Unix(), note, d.BuyStationID, maxPrice, wage)
 	if err != nil {
 		return 0, fmt.Errorf("postTradeReq: %w", err)
@@ -797,129 +800,4 @@ func (m *Mod) tradeLandedCost(ctx context.Context, corpID, stationID, typeID int
 		return 0
 	}
 	return (spent.Float64 + wage.Float64) / float64(done.Int64)
-}
-
-// ceoListTradeStock lists what the desk's runs delivered: the biggest stack
-// of each type in the Trade division of each office, one order per
-// (station, type), on the corporation's account.
-func (m *Mod) ceoListTradeStock(ctx context.Context, c *corpCEO) error {
-	offices, err := m.db.QueryContext(ctx,
-		`SELECT stationID, itemID FROM crpoffices WHERE corporationID = ?`, c.CorpID)
-	if err != nil {
-		return fmt.Errorf("trade offices: %w", err)
-	}
-	type office struct{ stationID, itemID int64 }
-	var offs []office
-	for offices.Next() {
-		var o office
-		if offices.Scan(&o.stationID, &o.itemID) == nil {
-			offs = append(offs, o)
-		}
-	}
-	offices.Close()
-	minMargin := defaultTuning().TradeFloorMarginFrac
-	askMargin := defaultTuning().TradeMinMarginFrac
-	if b, err := m.loadRun(ctx, c.CharID); err == nil {
-		minMargin, askMargin = b.Tune.TradeFloorMarginFrac, b.Tune.TradeMinMarginFrac
-	}
-	askMargin = math.Max(askMargin, minMargin)
-	listed := 0
-	for _, o := range offs {
-		if _, err := evedb.StackAllItems(ctx, m.db, c.CorpID, o.itemID, corpDivTrade); err != nil {
-			rlogf("rolebots: stacking corp %d trade shelf %d: %v", c.CorpID, o.itemID, err)
-		}
-		rows, err := m.db.QueryContext(ctx, `
-			SELECT e.itemID, e.typeID, e.quantity FROM entity e
-			 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.quantity > 0 AND e.singleton = 0
-			 ORDER BY e.typeID, e.quantity DESC, e.itemID`, c.CorpID, o.itemID, corpDivTrade)
-		if err != nil {
-			return err
-		}
-		type lot struct{ itemID, typeID, qty int64 }
-		var lots []lot
-		seen := map[int64]bool{}
-		for rows.Next() {
-			var l lot
-			if rows.Scan(&l.itemID, &l.typeID, &l.qty) == nil && !seen[l.typeID] {
-				seen[l.typeID] = true
-				lots = append(lots, l)
-			}
-		}
-		rows.Close()
-		for _, l := range lots {
-			if listed >= corpListPerThink {
-				return nil
-			}
-			var open int
-			_ = m.db.QueryRowContext(ctx, `
-				SELECT COUNT(*) FROM rolebot_corp_orders
-				 WHERE corporationID = ? AND stationID = ? AND typeID = ? AND bid = 0`,
-				c.CorpID, o.stationID, l.typeID).Scan(&open)
-			if open > 0 {
-				continue
-			}
-			placer := m.corpOrderPlacer(ctx, c.CorpID, c.CharID)
-			if placer == 0 {
-				addCorpOrderPressure(c.CorpID, len(lots)-listed)
-				return nil
-			}
-			var bid, ask sql.NullFloat64
-			_ = m.db.QueryRowContext(ctx, `
-				SELECT MAX(price) FROM market_orders
-				 WHERE stationID = ? AND typeID = ? AND bid = 1 AND orderState = 1 AND volRemaining > 0`,
-				o.stationID, l.typeID).Scan(&bid)
-			_ = m.db.QueryRowContext(ctx, `
-				SELECT MIN(price) FROM market_orders
-				 WHERE stationID = ? AND typeID = ? AND bid = 0 AND orderState = 1 AND volRemaining > 0 AND isCorp = 0`,
-				o.stationID, l.typeID).Scan(&ask)
-			landed := m.tradeLandedCost(ctx, c.CorpID, o.stationID, l.typeID)
-			if landed <= 0 {
-				landed = evedb.TypeValueOf(ctx, m.db, l.typeID).Value
-			}
-			price := tradeListPrice(bid.Float64, ask.Float64, landed, minMargin)
-			// At a factory that wants it (a supply run's shelf), priced off
-			// what its industrials would pay otherwise (factorydemand.go).
-			if alt := m.factoryAltAt(ctx, o.stationID, l.typeID); alt > 0 {
-				price = factoryListPrice(bid.Float64, ask.Float64, landed, alt, askMargin, minMargin)
-			}
-			if price <= 0 {
-				continue
-			}
-			out, err := evedb.PlaceSellOrder(ctx, m.db, placer, o.stationID, l.typeID, l.itemID, price, l.qty,
-				-1 /*station*/, 1, tradeDeskListDays, true)
-			if err != nil {
-				return fmt.Errorf("list trade %s: %w", m.typeNameOr(ctx, l.typeID), err)
-			}
-			if out.ErrorMsg != "" {
-				m.logBot(c.CharID, logInfo, "ceo", "the market refused the trade desk's %s listing: %s",
-					m.typeNameOr(ctx, l.typeID), out.ErrorMsg)
-				continue
-			}
-			listed++
-			if out.FilledQty > 0 {
-				v := 0.0
-				for _, f := range out.Fills {
-					v += f.Price * float64(f.Quantity)
-				}
-				m.corpBook(ctx, c.CorpID, lineSales, v, l.typeID,
-					fmt.Sprintf("%d× %s (trade desk)", out.FilledQty, m.typeNameOr(ctx, l.typeID)))
-				m.creditSalesSeat(ctx, c.CorpID, placer, v)
-			}
-			if out.RestingOrderID != 0 {
-				if _, err := m.db.ExecContext(ctx, `
-					INSERT INTO rolebot_corp_orders
-						(orderID, corporationID, stationID, typeID, bid, price, volSeen, placedAt, kind, placedBy)
-					VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
-					out.RestingOrderID, c.CorpID, o.stationID, l.typeID, price, l.qty-out.FilledQty,
-					clock.Unix(), corpOrderTrade, placer); err != nil {
-					return err
-				}
-			}
-			m.ceoLog(ctx, c, powerBusiness, "tradelist", l.typeID, price*float64(l.qty),
-				"listed the trade desk's %d× %s at %s for %s each (landed %s)%s",
-				l.qty, m.typeNameOr(ctx, l.typeID), m.stationLabel(ctx, o.stationID), iskString(price), iskString(landed),
-				map[bool]string{true: fmt.Sprintf(" (%d sold on the spot)", out.FilledQty)}[out.FilledQty > 0])
-		}
-	}
-	return nil
 }

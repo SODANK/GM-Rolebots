@@ -14,7 +14,7 @@ import (
 // The Industry department: the lower management under the Director of Industry (corpdirector.go). Its two
 // kinds of seat are dealt by the roles power on the starbase seats' rule (dealSeat: an incumbent keeps its seat
 // for seatKeepSec and loses it only to a free member who outscores it by seatOutscore).
-// Factory Administrator, one per corpBuilderPer members: Factory Manager plus QUERY on Materials, the Library
+// Factory Administrator, one per corpBuilderPer members: Factory Manager plus QUERY on Industry, the blueprint hangars
 // and Production, enough to install the corporation's prints against its materials (db.ResolveStationCorpJob).
 // Sales Agent, one in every desk corporation, two from salesSecondAt members: the corporation's output is
 // listed under its name, so the agent is first in line for listings (corpOrderPlacerFor). It takes Trader plus
@@ -39,13 +39,13 @@ const (
 
 var indSeatTitles = map[string]string{seatAdmin: "Factory Administrator", seatSales: "Sales Agent"}
 
-// salesRoles is what a Sales Agent holds.
+// salesRoles is what a Sales Agent holds: Sales, and the copies it lists on escrow.
 const salesRoles = corp.RoleTrader |
-	corp.RoleHangarCanQuery3 | corp.RoleHangarCanQuery4 |
-	corp.RoleHangarCanTake3 | corp.RoleHangarCanTake4
+	corp.RoleHangarCanQuery1 | corp.RoleHangarCanQuery3 |
+	corp.RoleHangarCanTake1 | corp.RoleHangarCanTake3
 
 // salesTakeRoles are the take bits a new human Sales Agent waits for.
-const salesTakeRoles = corp.RoleHangarCanTake3 | corp.RoleHangarCanTake4
+const salesTakeRoles = corp.RoleHangarCanTake1 | corp.RoleHangarCanTake3
 
 // adminScore ranks Factory Administrators. Pure.
 func adminScore(c industryCand) float64 {
@@ -232,7 +232,7 @@ func (m *Mod) salesAgentPlacer(ctx context.Context, corpID, ceoID int64) int64 {
 			continue
 		}
 		info, err := evedb.GetCorporationMemberInfo(ctx, m.db, id)
-		if err != nil || info == nil || info.Corprole&(corp.RoleTrader|corp.RoleDirector) == 0 {
+		if err != nil || info == nil || info.Corprole&(corp.RoleTrader|corp.RoleDirector) == 0 || !takesSales(info.Corprole) {
 			continue
 		}
 		if m.freeOrderSlots(ctx, id) > corpOrderSlotKeep {
@@ -240,6 +240,11 @@ func (m *Mod) salesAgentPlacer(ctx context.Context, corpID, ceoID int64) int64 {
 		}
 	}
 	return 0
+}
+
+// takesSales reports whether a pilot may take goods out of Sales, which selling them needs. Pure.
+func takesSales(roles uint64) bool {
+	return roles&(corp.RoleDirector|divTakeBit(flagDiv(corpDivSales))) != 0
 }
 
 // isOutputOrderKind reports whether an order kind is the Sales Agent's

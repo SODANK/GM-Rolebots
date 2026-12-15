@@ -11,7 +11,7 @@ import (
 
 // Departments as customers. Every piece of corporation work is somebody's request: a
 // request names who asked (requesterArm) and where the result goes, a hangar division the
-// asking arm owns (corpdeptdivs.go), at a station. A work order (corpwork.go) is something
+// asking arm works (corphangarlayout.go), at a station. A work order (corpwork.go) is something
 // to make: destFlag and destStationID say where the output is delivered; a bot installs
 // into that division (installCorpJob), a human picks it in the S&I window's Output dropdown
 // (armIndustryRoles). A requisition (posreq.go) is something to have: when the library
@@ -73,13 +73,21 @@ func workFulfillerArm(w corpWork) corpArm {
 	return armIndustry
 }
 
-// workDestFlag is the hangar division a work order's output goes into: its own when it
-// names one, else Production, where the library reconcile picks up copies for the shelf. Pure.
+// workDestFlag is the hangar division a work order's output goes into: its own when it names one,
+// else the one its kind of work belongs in. Goods nobody asked for are for sale. Pure.
 func workDestFlag(w corpWork) int64 {
 	if w.DestFlag != 0 && flagDiv(w.DestFlag) != 0 {
 		return w.DestFlag
 	}
-	return corpDivProduct
+	switch {
+	case w.Kind == workKindCopy:
+		return corpDivCopies
+	case w.Kind == workKindME || w.Kind == workKindPE:
+		return corpDivOriginals
+	case w.Purpose == programPurpose:
+		return corpDivIndustry // the next stage is built from it
+	}
+	return corpDivSales
 }
 
 // workDestStation is the station a work order's output belongs at: its own
@@ -93,12 +101,12 @@ func workDestStation(w corpWork) int64 {
 
 // workInstallFlag is the output division a bot installs a job into at
 // stationID: the order's destination when the order is delivered here, else
-// Production (the output is hauled on from there). Pure.
+// Industry (the output is hauled on from there), and a copy always with the copies. Pure.
 func workInstallFlag(w corpWork, stationID int64) int64 {
-	if d := workDestStation(w); d == 0 || d == stationID {
+	if d := workDestStation(w); d == 0 || d == stationID || w.Kind == workKindCopy {
 		return workDestFlag(w)
 	}
-	return corpDivProduct
+	return corpDivIndustry
 }
 
 // reqRequesterArm is the arm a requisition is for: its own column, or read
@@ -284,7 +292,7 @@ func (m *Mod) fileWorkOutput(ctx context.Context, c *corpCEO, j deliveredCorpJob
 		SELECT COALESCE(outputFlag, 0), COALESCE(outputLocationID, 0) FROM ramJobs WHERE jobID = ?`,
 		j.JobID).Scan(&outFlag, &office)
 	if outFlag == 0 {
-		outFlag = corpDivMaterials
+		outFlag = corpDivSales // the core's default, division 1
 	}
 	if office == 0 || office == j.StationID {
 		return // not delivered into an office: nothing of the corporation's to file
@@ -405,12 +413,48 @@ func (m *Mod) moveCopiesByID(ctx context.Context, corpID, office, typeID, fromFl
 }
 
 // divLabelAt is how a corporation's division reads in a log line or on a
-// page: its stored name, else its owner's tag and number.
+// page: its stored name, else the module's name for it.
 func (m *Mod) divLabelAt(ctx context.Context, corpID, flag int64) string {
 	div := flagDiv(flag)
 	if div == 0 {
 		return "the hangar"
 	}
 	names, _ := m.divisionNames(ctx, corpID)
-	return divDisplayName(m.corpDivs(ctx, corpID), div, names[div])
+	return divDisplayName(div, names[div])
+}
+
+// splitCorpStack splits qty off a stack into a new stack in the same place
+// (same owner, location, flag) and returns the new itemID. 0 when the stack
+// is too small or gone.
+func (m *Mod) splitCorpStack(ctx context.Context, itemID, qty int64) (int64, error) {
+	if qty <= 0 {
+		return 0, nil
+	}
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE entity SET quantity = quantity - ? WHERE itemID = ? AND singleton = 0 AND quantity > ?`,
+		qty, itemID, qty)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, nil
+	}
+	res, err = tx.ExecContext(ctx, `
+		INSERT INTO entity (itemName, typeID, ownerID, locationID, flag, contraband, singleton,
+		                    quantity, x, y, z, customInfo)
+		SELECT itemName, typeID, ownerID, locationID, flag, 0, 0, ?, 0, 0, 0, NULL
+		  FROM entity WHERE itemID = ?`, qty, itemID)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }

@@ -9,7 +9,7 @@ import (
 	"gurimoon/rates"
 )
 
-// Siege kits: the corporation's hulls lent to a siege. A ready kit on any member's Armory shelf
+// Siege kits: the corporation's hulls lent to a siege. A ready kit on any member's Fleet Yard
 // counts toward a side's siege capacity for a pilot with no combat hull of its own
 // (siegeKitCapacity), and the siege fleet lends it across the alliance (withKitPools). When the
 // side falls short of a target's quota and buying hulls for its hull-less pilots would close the
@@ -152,7 +152,7 @@ func (m *Mod) provisionSiegeKits(ctx context.Context, lead *corpCEO, ps []siegeP
 			if ceo == nil {
 				continue
 			}
-			if _, ok := m.corpDivFlag(ctx, c, purArmory); !ok {
+			if !fleetArmoryOn.Load() {
 				continue
 			}
 			if st, _ := m.kitStation(ctx, c, kitArmory); st != 0 {

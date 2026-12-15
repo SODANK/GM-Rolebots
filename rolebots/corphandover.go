@@ -8,7 +8,7 @@ import (
 
 // Hull handover and where a corporation works. The Ship Replacement Program that once lived here
 // is gone: the corporation's own industry stocks its doctrines (corparmory_build.go) and lends
-// kits from the Armory instead of replacing losses in kind.
+// kits from the Fleet Yard instead of replacing losses in kind.
 
 // corpWorkRegions is where a corporation works: its offices' regions and its
 // headquarters'.
@@ -27,16 +27,16 @@ func (m *Mod) corpWorkRegions(ctx context.Context, corpID int64) map[int64]bool 
 	return out
 }
 
-// handOverHull moves one hull of a type from the factory's Production division to a member's
+// handOverHull moves one hull of a type from the factory's Sales or Industry hangar to a member's
 // own hangar at the station: a capital program's hull to its pilot (corpprogram.go), a hauler
 // to a supply pilot (gangsupply.go).
 func (m *Mod) handOverHull(ctx context.Context, corpID, officeID, stationID, charID, typeID int64) (int64, error) {
 	var itemID, qty int64
 	err := m.db.QueryRowContext(ctx, `
 		SELECT itemID, quantity FROM entity
-		 WHERE ownerID = ? AND locationID = ? AND typeID = ? AND flag = ? AND quantity > 0
+		 WHERE ownerID = ? AND locationID = ? AND typeID = ? AND flag IN (?, ?) AND quantity > 0
 		 ORDER BY quantity
-		 LIMIT 1`, corpID, officeID, typeID, corpDivProduct).Scan(&itemID, &qty)
+		 LIMIT 1`, corpID, officeID, typeID, corpDivSales, corpDivIndustry).Scan(&itemID, &qty)
 	if err != nil {
 		return 0, nil // none on hand
 	}

@@ -122,10 +122,9 @@ func settingForms() []mgForm {
 			Note: "What the corporation pays for each kind of work, and the wages it owes. Work is written down as due when it is done " +
 				"and paid when the payroll is processed: by the bot heading Finance if there is one, otherwise only when you press the button.",
 			Write: writeBudgetForm, Parse: parseBudgetForm},
-		{Form: "hangars", Icon: uiTile("17_01"), Title: "Hangars", Short: "where the war chest stands",
-			Note: "Which hangar the Armory, the Fleet Yard and Spoils stand in. Left automatic, the corporation places them where its fleets " +
-				"need them; choose one to put it somewhere yourself, or none to go without. Each division's members get the hangar roles " +
-				"for the hangars it owns.",
+		{Form: "hangars", Icon: uiTile("17_01"), Title: "Hangars", Short: "what bots do there by themselves",
+			Note: "Whether the bots keep goods in the hangar they belong in, and whether loot too cheap to sell is reprocessed. " +
+				"The layout, and the button that puts everything in order, are above.",
 			Write: writeHangarsForm, Parse: parseHangarsForm},
 	}
 }

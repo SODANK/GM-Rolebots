@@ -220,7 +220,7 @@ func (m *Mod) charterToCorp(ctx context.Context, b *botRun, typeID, units int64)
 	if err != nil || officeID == 0 || officeID == b.StationID {
 		return false
 	}
-	moved, err := m.moveUnits(ctx, b.CharID, b.StationID, flagHangar, typeID, units, officeID, int64(corpDivMaterials), b.CorpID)
+	moved, err := m.moveUnits(ctx, b.CharID, b.StationID, flagHangar, typeID, units, officeID, corpDivFuel, b.CorpID)
 	if err != nil || moved <= 0 {
 		return false
 	}

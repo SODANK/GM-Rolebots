@@ -89,7 +89,7 @@ func (m *Mod) tradeDeskSupplyRun(ctx context.Context, c *corpCEO, scan *botRun, 
 	for _, w := range wants {
 		// Stock already on the shelf there, or a run already in flight to
 		// it, is the want being served.
-		if m.reqPending(ctx, c.CorpID, w.TypeID, w.StationID, corpDivTrade) > 0 ||
+		if m.reqPending(ctx, c.CorpID, w.TypeID, w.StationID, corpDivSales) > 0 ||
 			m.corpListingAt(ctx, c.CorpID, w.StationID, w.TypeID) {
 			continue
 		}
@@ -280,7 +280,7 @@ func (m *Mod) corpListingAt(ctx context.Context, corpID, stationID, typeID int64
 }
 
 // postSupplyRun writes a supply run as a desk requisition line (the shape postTradeReq
-// writes, ending at the factory office's Trade division) and hands it to a hauler.
+// writes, ending at the factory office's Sales hangar) and hands it to a hauler.
 func (m *Mod) postSupplyRun(ctx context.Context, c *corpCEO, d *tradeDeal) error {
 	outlay := d.Ask * float64(d.Units)
 	budget := math.Ceil(outlay*(1+tradeDeskBudgetSlack)) + d.HaulWage
@@ -292,7 +292,7 @@ func (m *Mod) postSupplyRun(ctx context.Context, c *corpCEO, d *tradeDeal) error
 			(corporationID, typeID, qty, destStationID, destFlag, requester, refKind, refID, deadline, budget,
 			 openedAt, note, srcStationID, maxPrice, wage)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.CorpID, d.TypeID, d.Units, d.SellStationID, corpDivTrade, reqTrade, refFactorySupply, d.BuyStationID,
+		c.CorpID, d.TypeID, d.Units, d.SellStationID, corpDivSales, reqTrade, refFactorySupply, d.BuyStationID,
 		clock.Unix()+tradeDeskDeadlineSec, budget, clock.Unix(), note, d.BuyStationID, maxPrice, d.HaulWage)
 	if err != nil {
 		return fmt.Errorf("postSupplyRun: %w", err)

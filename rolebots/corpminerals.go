@@ -8,7 +8,7 @@ import (
 )
 
 // Corporation minerals on the market. A corporation refinery (posrefinery.go) brings the
-// corporation's minerals home to division 1 (Materials) of an office, and the business pass
+// corporation's minerals home to the Industry hangar of an office, and the business pass
 // (ceoListCorpStock) decides what of them to sell:
 //   - a mining house with an industry wing and no desk lists them all at its station: its wing
 //     buys there like anyone else, through ordinary market search;
@@ -117,7 +117,7 @@ func (l *corpMineralLister) listQty(ctx context.Context, stationID, typeID, qty 
 // the corporation's account, as ceoListCorpStock does an ore lot. ok is whether an order
 // went up (or filled on the spot).
 func (m *Mod) listCorpMineral(ctx context.Context, c *corpCEO, ceo *botRun, placer int64, l *corpMineralLister,
-	stationID, typeID, itemID, qty int64) (bool, error) {
+	stationID, officeID, typeID, qty int64) (bool, error) {
 	name := m.typeNameOr(ctx, typeID)
 	price, why, err := m.mineralAsk(ctx, ceo, stationID, typeID, qty)
 	if err != nil || price <= 0 {
@@ -132,11 +132,17 @@ func (m *Mod) listCorpMineral(ctx context.Context, c *corpCEO, ceo *botRun, plac
 			qty, name, iskString(price*float64(qty)), price, iskString(oreListMinValue))
 		return false, nil
 	}
+	itemID, err := m.stageForSale(ctx, c.CorpID, officeID, typeID, qty)
+	if err != nil || itemID == 0 {
+		return false, err
+	}
 	out, err := evedb.PlaceSellOrder(ctx, m.db, placer, stationID, typeID, itemID, price, qty, -1 /*station*/, 1, oreSellDays, true)
 	if err != nil {
+		m.unstage(ctx, c.CorpID, officeID, typeID, qty)
 		return false, fmt.Errorf("list corp %s: %w", name, err)
 	}
 	if out.ErrorMsg != "" {
+		m.unstage(ctx, c.CorpID, officeID, typeID, qty)
 		m.logBot(c.CharID, logInfo, "ceo", "the market refused the corporation's %s listing: %s", name, out.ErrorMsg)
 		return false, nil
 	}

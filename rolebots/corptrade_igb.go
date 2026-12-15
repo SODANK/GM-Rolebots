@@ -131,7 +131,7 @@ func (m *Mod) tradeRunsPanel(ctx context.Context, pg igbPage, desk *tradeDeskSna
 	return p
 }
 
-// tradeShelfPanel lists what sits in the Trade divisions waiting to be listed.
+// tradeShelfPanel lists what sits in the Sales hangars waiting to be listed.
 func (m *Mod) tradeShelfPanel(ctx context.Context, pg igbPage, desk *tradeDeskSnap) esp.Panel {
 	p := esp.Panel{Title: "On the shelf", Note: "landed, not yet listed",
 		Align: []string{"", ""}, Width: []string{"36", ""}, Empty: "The shelf is bare."}

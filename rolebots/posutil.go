@@ -26,7 +26,7 @@ func corpHasPosWork(corpID int64) bool { _, ok := posWorkMarks.Load(corpID); ret
 
 // settleCorpBuyRemainder deals with what a corporation supply buy left in the buyer's own hangar
 // (bought with the corporation's advance, but more than the hold took). It goes to the
-// corporation's office at this station (Materials division), or, with no office here, onto the
+// corporation's office at this station (the hangar it belongs in), or, with no office here, onto the
 // buyer's stock ledger so a sweep can find it.
 func (m *Mod) settleCorpBuyRemainder(ctx context.Context, b *botRun, stationID, typeID, qty int64) {
 	if qty <= 0 || stationID == 0 {
@@ -36,7 +36,7 @@ func (m *Mod) settleCorpBuyRemainder(ctx context.Context, b *botRun, stationID, 
 		if officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, b.CorpID, stationID); err == nil &&
 			officeID != 0 && officeID != stationID {
 			if moved, err := m.moveUnits(ctx, b.CharID, stationID, flagHangar, typeID, qty,
-				officeID, int64(corpDivMaterials), b.CorpID); err == nil && moved > 0 {
+				officeID, m.hangarForType(ctx, b.CorpID, stationID, officeID, typeID), b.CorpID); err == nil && moved > 0 {
 				qty -= moved
 			}
 		}

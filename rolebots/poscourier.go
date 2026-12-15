@@ -46,9 +46,9 @@ func (m *Mod) postStagingMoves(ctx context.Context, c *corpCEO, plans []*towerPl
 			continue
 		}
 		var items []haulItem
-		for t, q := range m.divisionHeld(ctx, c.CorpID, office, corpDivProduct) {
+		for t, q := range m.divisionHeld(ctx, c.CorpID, office, corpDivSales) {
 			if q > 0 && m.factoryWants(ctx, c.CorpID, t) {
-				items = append(items, haulItem{TypeID: t, Qty: q, Flag: corpDivProduct})
+				items = append(items, haulItem{TypeID: t, Qty: q, Flag: corpDivSales})
 			}
 		}
 		if len(items) == 0 {
@@ -62,8 +62,8 @@ func (m *Mod) postStagingMoves(ctx context.Context, c *corpCEO, plans []*towerPl
 			continue
 		}
 		_, _ = m.postHaul(ctx, c, haulLeg{Kind: haulKindMove, FromKind: haulFromOffice, FromID: office,
-			FromStationID: st, FromFlag: corpDivProduct, ToKind: haulToOffice, ToStationID: factoryStation,
-			ToFlag: corpDivMaterials, Items: items, PostedBy: "trader", Deadline: clock.Unix() + 4*86400,
+			FromStationID: st, FromFlag: corpDivSales, ToKind: haulToOffice, ToStationID: factoryStation,
+			ToFlag: corpDivIndustry, Items: items, PostedBy: "trader", Deadline: clock.Unix() + 4*86400,
 			Note: "tower output for the factory"})
 	}
 }

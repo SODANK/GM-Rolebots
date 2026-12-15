@@ -12,7 +12,7 @@ import (
 )
 
 // The blueprint library: the corporation's own prints, and how it gets them. It is kept in the Blueprint
-// Library division of the factory office, where builders run prints as corporation jobs (db/ramcorp.go)
+// Originals and Blueprint Copies hangars of the factory office, where builders run prints as corporation jobs (db/ramcorp.go)
 // and cannot carry them away. rolebot_corp_library is a reconciled view of the entity table: every think,
 // each original print in any of the corporation's offices is upserted and anything gone is dropped. The
 // table adds only what entity cannot say: where a print came from, what it cost, and who gave it.
@@ -23,28 +23,31 @@ import (
 // defaulted and it is written off). Prints a human director drops in are found by the reconcile, no equity.
 
 const (
-	// corpLibraryDivisions is where a library print may sit: Materials, the
-	// Library, Production, or a job.
-	corpLibraryDivisions = "4, 116, 117, 111"
-	poAdvanceMarkup      = 1.25 // advance over the print's value
-	poMaxOpen            = 1
-	poStaleSec           = 5 * 86400
-	donatePrintIdleSec   = 30 * 86400
-	donatePrintMinValue  = 50000
+	// corpLibraryDivisions is where a library print may sit: Sales, Originals, Copies, Industry,
+	// or a job.
+	corpLibraryDivisions = "4, 116, 117, 118, 111"
+	// corpShelfFlagSQL is the hangar a print belongs in, over a row of entity named e: a copy
+	// with the copies, anything else with the originals (printDivision).
+	corpShelfFlagSQL    = `IF(COALESCE((SELECT sb.copy FROM invBlueprints sb WHERE sb.blueprintID = e.itemID), 0) <> 0, 117, 116)`
+	poAdvanceMarkup     = 1.25 // advance over the print's value
+	poMaxOpen           = 1
+	poStaleSec          = 5 * 86400
+	donatePrintIdleSec  = 30 * 86400
+	donatePrintMinValue = 50000
 )
 
 // reconcileLibrary brings rolebot_corp_library in line with the offices, and
 // files any loose print into the library division.
 func (m *Mod) reconcileLibrary(ctx context.Context, corpID int64) (int, error) {
-	// Prints left in Materials or Production go on the shelf where builders
-	// look for them. Never one in a job (flag 111): its flag is the job's.
+	// Prints left in any other hangar of the module's go on the shelf where builders look for
+	// them. Never one in a job (flag 111): its flag is the job's.
 	if _, err := m.db.ExecContext(ctx, `
 		UPDATE entity e
 		  JOIN crpoffices o ON o.itemID = e.locationID AND o.corporationID = e.ownerID
 		  JOIN invBlueprintTypes bt ON bt.blueprintTypeID = e.typeID
-		 SET e.flag = ?
-		 WHERE o.corporationID = ? AND e.flag IN (?, ?)`,
-		corpDivLibrary, corpID, corpDivMaterials, corpDivProduct); err != nil {
+		 SET e.flag = `+corpShelfFlagSQL+`
+		 WHERE o.corporationID = ? AND e.flag IN (4, 116, 117, 118, 119) AND e.flag <> `+corpShelfFlagSQL,
+		corpID); err != nil {
 		return 0, fmt.Errorf("library shelve: %w", err)
 	}
 	return m.indexLibrary(ctx, corpID)
@@ -242,8 +245,8 @@ func (m *Mod) libraryHas(ctx context.Context, corpID, bpTypeID int64) bool {
 func (m *Mod) fileIntoLibrary(ctx context.Context, corpID, officeID, stationID, fromCharID, itemID int64,
 	source string, cost float64) error {
 	res, err := m.db.ExecContext(ctx, `
-		UPDATE entity SET ownerID = ?, locationID = ?, flag = ?
-		 WHERE itemID = ? AND ownerID = ?`, corpID, officeID, corpDivLibrary, itemID, fromCharID)
+		UPDATE entity e SET e.flag = `+corpShelfFlagSQL+`, e.ownerID = ?, e.locationID = ?
+		 WHERE e.itemID = ? AND e.ownerID = ?`, corpID, officeID, itemID, fromCharID)
 	if err != nil {
 		return fmt.Errorf("file print %d: %w", itemID, err)
 	}

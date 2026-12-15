@@ -2,34 +2,19 @@ package rolebots
 
 import (
 	"context"
-	"fmt"
 	"math"
-	"sort"
 
 	evedb "gurimoon/db"
 )
 
-// Where the factory's output goes: doctrines first, then the market.
+// What the corporation's goods cost it and what it asks for them.
 //
-// Finished goods land in the Production division and the production power routes them
-// each think. The doctrines come first, but not from here: a planned Armory or Fleet Yard kit
-// requisitions its parts, a part the library can build becomes a work order (routeReqToBuild,
-// corprequest.go), and its output is filed straight onto the kit's shelf (fileWorkOutput).
-// What lands here is everything else, for the market: listed at
-// the factory at market value (corptraderef.go) and never below cost. Output unsold past
-// corpStockAgedSec is walked to just under its region's trades (corpstock.go). The
-// market's earnings fund the capital program (corpprogram.go).
-
-const (
-	corpOrderStock   = "stock"
-	corpOrderProduct = "product"
-	// corpOrderStore is the company store's order kind from earlier builds: only read, for
-	// the store orders still on the books (they are left to fill or expire).
-	corpOrderStore = "store"
-
-	productListDays    = 30
-	productListPerPass = 6
-)
+// The doctrines come first: a planned kit requisitions its parts, a part the library can build
+// becomes a work order (routeReqToBuild, corprequest.go), and its output is filed straight onto the
+// kit's shelf (fileWorkOutput). Everything else the factory makes goes into Sales and is listed
+// from there (corpsales.go) at market value (corptraderef.go) and never below cost. Output unsold
+// past corpStockAgedSec is walked to just under its region's trades (corpstock.go). The market's
+// earnings fund the capital program (corpprogram.go).
 
 // corpUnitCost is what one unit of a product cost the corporation to make,
 // 0 when it has never built one.
@@ -60,227 +45,6 @@ func (m *Mod) corpStockOf(ctx context.Context, corpID, officeID, typeID int64, k
 		 WHERE r.corporationID = ? AND r.typeID = ? AND r.bid = 0 AND r.kind = ? AND o.orderState = 1`,
 		corpID, typeID, kind).Scan(&listed)
 	return n + listed
-}
-
-// ceoOutput routes the Production division down the ladder.
-func (m *Mod) ceoOutput(ctx context.Context, c *corpCEO, ch Charter) error {
-	stationID, officeID := m.corpFactoryOffice(ctx, c.CorpID)
-	if stationID == 0 {
-		return nil
-	}
-	ceo, err := m.loadRun(ctx, c.CharID)
-	if err != nil || ceo == nil {
-		return nil
-	}
-	listed := 0
-	// A capital program's components are never for sale: they sit in
-	// Production until the yard moves them to Materials (corpprogram.go).
-	programParts := m.programPartTypes(ctx, c.CorpID)
-	// Durables a counter elsewhere pulls harder for go there on the haul
-	// board (corpoutlet.go); the factory leaves those lots for the carrier.
-	factoryStation := stationID
-	outbound := m.ceoOutletHauls(ctx, c, stationID, officeID)
-	listWhere := func(stationID, officeID, flag int64, kind, cats string) error {
-		// No market at the station (a conquerable): nothing is listed there; the export legs carry
-		// it home (corpoutlet.go exportFromNoMarket). Moon goo and reaction output never list in
-		// 0.0: they are exported too (listTowerGoods).
-		if !evedb.StationHasService(ctx, m.db, stationID, evedb.ServiceMarket) {
-			return nil
-		}
-		if m.systemSecurity(ctx, m.stationSystemID(ctx, stationID)) < 0 {
-			cats += fmt.Sprintf(" AND t.groupID NOT IN (%d, %d, %d)", moonMaterialGroup, intermediateGroup, compositeGroup)
-		}
-		rows, err := m.db.QueryContext(ctx, `
-			SELECT e.itemID, e.typeID, e.quantity
-			  FROM entity e
-			  JOIN invTypes t ON t.typeID = e.typeID
-			  JOIN invGroups g ON g.groupID = t.groupID
-			 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.quantity > 0
-			   AND `+cats+`
-			 ORDER BY e.typeID, e.quantity DESC`, c.CorpID, officeID, flag)
-		if err != nil {
-			return err
-		}
-		type lot struct{ itemID, typeID, qty int64 }
-		var lots []lot
-		seen := map[int64]bool{}
-		leaving := stationID == factoryStation && flag == corpDivProduct
-		for rows.Next() {
-			var l lot
-			if rows.Scan(&l.itemID, &l.typeID, &l.qty) == nil && !seen[l.typeID] && !programParts[l.typeID] &&
-				!(leaving && outbound[l.typeID]) {
-				seen[l.typeID] = true
-				lots = append(lots, l)
-			}
-		}
-		rows.Close()
-		sort.Slice(lots, func(i, j int) bool { return lots[i].typeID < lots[j].typeID })
-		for _, l := range lots {
-			if listed >= productListPerPass {
-				return nil
-			}
-			placer := m.corpOrderPlacerFor(ctx, c.CorpID, c.CharID, kind)
-			if placer == 0 {
-				addCorpOrderPressure(c.CorpID, len(lots)-listed)
-				return nil
-			}
-			var open int
-			_ = m.db.QueryRowContext(ctx, `
-				SELECT COUNT(*) FROM rolebot_corp_orders
-				 WHERE corporationID = ? AND stationID = ? AND typeID = ? AND bid = 0 AND kind = ?`,
-				c.CorpID, stationID, l.typeID, kind).Scan(&open)
-			if open > 0 {
-				continue
-			}
-			cost := m.corpUnitCost(ctx, c.CorpID, l.typeID)
-			// What the type has really traded for where it is listed, not the
-			// book's stale asks (corptraderef.go).
-			value := m.productTradeValue(ctx, l.typeID, m.stationRegionID(ctx, stationID))
-			price := corpListPrice(kind, cost, value, ch.StoreMarkup)
-			// Priced for the market and never under the regional NPC band (npcanchor.go), since
-			// TypeValueOf reads bot-dust asks.
-			price, _ = liftToAnchor(price, m.askAnchor(ctx, stationID, l.typeID),
-				npcAnchorFrac(defaultTuning()))
-			if price <= 0 {
-				continue
-			}
-			out, err := evedb.PlaceSellOrder(ctx, m.db, placer, stationID, l.typeID, l.itemID, price, l.qty,
-				-1, 1, productListDays, true)
-			if err != nil {
-				return fmt.Errorf("list corp %s: %w", m.typeNameOr(ctx, l.typeID), err)
-			}
-			if out.ErrorMsg != "" {
-				continue
-			}
-			listed++
-			line := lineSales
-			if filled := out.FilledQty; filled > 0 {
-				v := 0.0
-				for _, f := range out.Fills {
-					v += f.Price * float64(f.Quantity)
-				}
-				m.corpBook(ctx, c.CorpID, line, v, l.typeID, fmt.Sprintf("%d× %s", filled, m.typeNameOr(ctx, l.typeID)))
-				m.creditSalesSeat(ctx, c.CorpID, placer, v)
-			}
-			if out.RestingOrderID != 0 {
-				if _, err := m.db.ExecContext(ctx, `
-					INSERT INTO rolebot_corp_orders
-						(orderID, corporationID, stationID, typeID, bid, price, volSeen, placedAt, kind, placedBy)
-					VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
-					out.RestingOrderID, c.CorpID, stationID, l.typeID, price, l.qty-out.FilledQty,
-					clock.Unix(), kind, placer); err != nil {
-					return err
-				}
-			}
-			m.ceoLog(ctx, c, powerProduction, "list", l.typeID, price*float64(l.qty),
-				"put %d× %s up on the market for %s each", l.qty, m.typeNameOr(ctx, l.typeID), iskString(price))
-		}
-		return nil
-	}
-	list := func(stationID, officeID, flag int64, kind string) error {
-		return listWhere(stationID, officeID, flag, kind, "g.categoryID NOT IN (9, 25)")
-	}
-	if err := list(stationID, officeID, corpDivProduct, corpOrderProduct); err != nil {
-		return err
-	}
-	// Market builds are Sales' orders and land on Sales' Trade shelf (corprequest.go). A
-	// trade house's desk lists that shelf itself (ceoListTradeStock); elsewhere this pass does.
-	salesShelf := true
-	if facts, err := getAnyCorpFacts(ctx, m.db, c.CorpID); err == nil && facts != nil &&
-		tradeDeskTagged(facts.Policy.Tags) {
-		salesShelf = false
-	}
-	if salesShelf {
-		if err := list(stationID, officeID, corpDivTrade, corpOrderProduct); err != nil {
-			return err
-		}
-	}
-	// What another Industry base built sits in its own Production division and is listed
-	// from there (corpbuildbases.go). Doctrine parts are built at the factory.
-	bases := map[int64]bool{stationID: true}
-	for _, st := range m.industryBaseStations(ctx, c.CorpID) {
-		if st == stationID {
-			continue
-		}
-		bases[st] = true
-		office, _, _ := evedb.GetCorpOfficeAt(ctx, m.db, c.CorpID, st)
-		if office == 0 || office == st {
-			continue
-		}
-		if err := list(st, office, corpDivProduct, corpOrderProduct); err != nil {
-			return err
-		}
-		if salesShelf {
-			if err := list(st, office, corpDivTrade, corpOrderProduct); err != nil {
-				return err
-			}
-		}
-	}
-	// Durables the haul board carried to an outlet office (corpoutlet.go) go on the market
-	// there. Durables only: another office's Production division can hold staged tower output.
-	for _, o := range m.corpOfficeSites(ctx, c.CorpID) {
-		if bases[o.StationID] {
-			continue
-		}
-		if err := listWhere(o.StationID, o.OfficeID, corpDivProduct, corpOrderProduct,
-			fmt.Sprintf("g.categoryID IN (%d, %d, %d)", catModule, catCharge, catDrone)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// moveCorpStock moves up to qty of a type between two divisions of one
-// office, whole stacks first, splitting the last.
-func (m *Mod) moveCorpStock(ctx context.Context, corpID, officeID, typeID, from, to, qty int64) {
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT itemID, quantity, singleton FROM entity
-		 WHERE ownerID = ? AND locationID = ? AND flag = ? AND typeID = ?
-		 ORDER BY quantity`, corpID, officeID, from, typeID)
-	if err != nil {
-		return
-	}
-	type st struct {
-		id, qty   int64
-		singleton bool
-	}
-	var stacks []st
-	for rows.Next() {
-		var s st
-		if rows.Scan(&s.id, &s.qty, &s.singleton) == nil {
-			stacks = append(stacks, s)
-		}
-	}
-	rows.Close()
-	for _, s := range stacks {
-		if qty <= 0 {
-			return
-		}
-		if s.qty <= qty || s.singleton {
-			if _, err := m.db.ExecContext(ctx, `UPDATE entity SET flag = ? WHERE itemID = ?`, to, s.id); err == nil {
-				qty -= s.qty
-			}
-			continue
-		}
-		tx, err := m.db.BeginTx(ctx, nil)
-		if err != nil {
-			return
-		}
-		if err := evedb.ReduceEntityQuantity(ctx, tx, s.id, qty); err != nil {
-			tx.Rollback()
-			return
-		}
-		id, err := evedb.CreateItem(ctx, tx, typeID, corpID, officeID, int(qty))
-		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE entity SET flag = ?, quantity = ? WHERE itemID = ?`, to, qty, id)
-		}
-		if err != nil {
-			tx.Rollback()
-			return
-		}
-		_ = tx.Commit()
-		return
-	}
 }
 
 // lastCEOActionOn is when the CEO last took a decision of this verb about

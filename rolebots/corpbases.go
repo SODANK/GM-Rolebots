@@ -18,7 +18,7 @@ import (
 // research whose station has research lines; an Industry base is one claimed for manufacturing
 // whose station has manufacturing lines. The pinned factory (corpFactoryStation) keeps the
 // store, replacements and ore refinery. Build orders are posted at every Industry base, each
-// base's Materials division feeding its own orders (corpbuildbases.go).
+// base's Industry hangar feeding its own orders (corpbuildbases.go).
 
 // renderOfficeBits, set only by the live portal render (corpportal_live_test.go), adds purpose
 // bits to an office's stored ones, so a page can be drawn on a read-only connection as it would

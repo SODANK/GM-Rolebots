@@ -59,7 +59,7 @@ func (m *Mod) corpOrderPlacer(ctx context.Context, corpID, ceoID int64) int64 {
 	if head := m.commerceHead(ctx, corpID); head != 0 && head != ceoID &&
 		m.freeOrderSlots(ctx, head) > corpOrderSlotKeep {
 		if info, err := evedb.GetCorporationMemberInfo(ctx, m.db, head); err == nil && info != nil &&
-			info.Corprole&(corp.RoleTrader|corp.RoleDirector) != 0 {
+			info.Corprole&(corp.RoleTrader|corp.RoleDirector) != 0 && takesSales(info.Corprole) {
 			return head
 		}
 	}
@@ -75,7 +75,10 @@ func (m *Mod) corpOrderPlacer(ctx context.Context, corpID, ceoID int64) int64 {
 			continue
 		}
 		info, err := evedb.GetCorporationMemberInfo(ctx, m.db, id)
-		if err != nil || info == nil || info.Corprole&(corp.RoleTrader|corp.RoleDirector) == 0 {
+		// Just moved between departments, it may lack take on Sales until the next roles pass
+		// (hangarUpkeep): the market would refuse everything it listed.
+		if err != nil || info == nil || info.Corprole&(corp.RoleTrader|corp.RoleDirector) == 0 ||
+			!takesSales(info.Corprole) {
 			continue
 		}
 		if m.freeOrderSlots(ctx, id) > corpOrderSlotKeep {

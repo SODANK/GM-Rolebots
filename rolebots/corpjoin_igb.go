@@ -113,7 +113,7 @@ func (m *Mod) mailArmConfirm(ctx context.Context, corpID, charID int64, arm corp
 	line(&b, "%s,", cm.Name)
 	b.WriteString("<br>")
 	line(&b, "You asked to join %s. Its people %s.", armLabel(arm), armPitch(arm))
-	if roles := armGrantShort(m.corpDivs(ctx, corpID), arm, armTierMember, m.baseRolesActive(ctx)); roles != "" {
+	if roles := armGrantShort(arm, armTierMember, m.baseRolesActive(ctx)); roles != "" {
 		line(&b, "Joining gives you these roles while you stay in it: %s.", roles)
 	}
 	b.WriteString("<br>")
@@ -167,7 +167,7 @@ func (m *Mod) mailCarryConfirm(ctx context.Context, corpID, charID, moveID int64
 		mv.Kind, esp.IGBText(name), esp.IGBText(stationNameOf(ctx, m, mv.From)),
 		esp.IGBText(stationNameOf(ctx, m, mv.To)), mv.Jumps)
 	if mv.Kind == moveOriginal && c.Origin != ceoOriginHuman {
-		line(&b, "It is locked down in the Blueprint Library. Clicking the link below lifts the lock for you to take it.")
+		line(&b, "It is locked down in Blueprint Originals. Clicking the link below lifts the lock for you to take it.")
 	}
 	line(&b, "Put it into the corporation hangar at %s, any division. You are paid %s the moment it lands.",
 		esp.IGBText(stationNameOf(ctx, m, mv.To)), iskString(mv.Wage))

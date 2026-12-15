@@ -14,8 +14,8 @@ import (
 // and the business pass lists it on the corporation's own account. A corporation
 // order needs no pilot at the counter: the core's ResolveMarketAccount asks for a
 // player corporation, a trading role and an office at the station, so the CEO places
-// it remotely under its own charID with useCorp set. Scope: ore in division 1 of an
-// office, one stack at a time (see ceoListCorpStock). Every order is tracked in
+// it remotely under its own charID with useCorp set. Ore and minerals stand in Industry; what the
+// ore desk decides to sell is moved to Sales and listed from there (ceoListCorpStock, stageForSale). Every order is tracked in
 // rolebot_corp_orders so the next pass can book fills as sales and reprice stale orders.
 
 const (
@@ -36,12 +36,17 @@ const (
 )
 
 // ceoBusiness runs the business power: book what the corporation's orders
-// sold, reprice the ones nobody is taking, list the stock it holds.
+// sold, put the hangars in order, reprice what nobody is taking, list the stock it holds.
 func (m *Mod) ceoBusiness(ctx context.Context, c *corpCEO, ch Charter) error {
 	// Order pressure is counted afresh every think: this power and the
 	// production power after it add what they could not place (corporders.go).
 	noteCorpOrderPressure(c.CorpID, 0)
 	if err := m.ceoSweepCorpOrders(ctx, c); err != nil {
+		return err
+	}
+	// Purchases and returned orders land in Sales: file them before anything there is priced
+	// (corphangarsort.go).
+	if _, err := m.sortHangars(ctx, c, hangarSortMax); err != nil {
 		return err
 	}
 	// The ore desk first: it decides how much stock is kept for production rather than
@@ -60,9 +65,9 @@ func (m *Mod) ceoBusiness(ctx context.Context, c *corpCEO, ch Charter) error {
 	if err := m.ceoListCorpStock(ctx, c); err != nil {
 		return err
 	}
-	// Loot members handed in (corpspoils.go).
-	if err := m.ceoListCorpSpoils(ctx, c); err != nil {
-		m.logBot(c.CharID, logError, "ceo", "spoils: %v", err)
+	// Everything else on the Sales shelf (corpsales.go).
+	if err := m.ceoListSales(ctx, c, ch, corpOrderTrade, corpOrderProduct, corpOrderSpoils); err != nil {
+		m.logBot(c.CharID, logError, "ceo", "sales: %v", err)
 	}
 	// The Trade desk (corptrade.go): a commerce outfit's own runs, on the
 	// corporation's capital. A no-op for every other corporation.
@@ -107,7 +112,7 @@ func (m *Mod) ceoSweepCorpOrders(ctx context.Context, c *corpCEO) error {
 	now := clock.Unix()
 	for _, t := range list {
 		// A row the book no longer has was cancelled or expired: the goods
-		// went back to the office and the next listing pass will find them.
+		// went back to Sales and the next sorting pass will find them.
 		if t.remaining < 0 {
 			m.forgetCorpOrder(ctx, t.orderID)
 			continue
@@ -253,37 +258,36 @@ func (m *Mod) forgetCorpOrder(ctx context.Context, orderID int64) {
 
 // ceoListCorpStock lists the ore sitting in the corporation's office hangars.
 func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
-	// One division-1 stack per listing, never a sum: the core's sale walks every division
-	// the CEO may take from, so a sum would be made up from a human director's divisions 2-7.
+	// One stack per listing, never a sum.
 	if offices, err := int64Column(ctx, m,
 		`SELECT itemID FROM crpoffices WHERE corporationID = ?`, c.CorpID); err == nil {
 		for _, office := range offices {
-			if _, err := evedb.StackAllItems(ctx, m.db, c.CorpID, office, flagHangar); err != nil {
+			if _, err := evedb.StackAllItems(ctx, m.db, c.CorpID, office, corpDivIndustry); err != nil {
 				rlogf("rolebots: stacking corp %d office %d: %v", c.CorpID, office, err)
 			}
 		}
 	}
 	// Ore, and minerals (a corporation refinery's output, corpminerals.go decides how much).
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT o.stationID, e.typeID, e.quantity, e.itemID, t.groupID
+		SELECT o.stationID, o.itemID, e.typeID, e.quantity, t.groupID
 		  FROM crpoffices o
 		  JOIN entity e     ON e.locationID = o.itemID AND e.ownerID = o.corporationID
 		                   AND e.flag = ? AND e.singleton = 0
 		  JOIN invTypes t   ON t.typeID = e.typeID
 		  JOIN invGroups g  ON g.groupID = t.groupID
 		 WHERE o.corporationID = ? AND (g.categoryID = 25 OR t.groupID = ?) AND e.quantity > 0
-		 ORDER BY o.stationID, e.typeID, e.quantity DESC, e.itemID`, flagHangar, c.CorpID, groupMineral)
+		 ORDER BY o.stationID, e.typeID, e.quantity DESC, e.itemID`, corpDivIndustry, c.CorpID, groupMineral)
 	if err != nil {
 		return fmt.Errorf("corp stock: %w", err)
 	}
 	type lot struct {
-		stationID, typeID, qty, itemID, groupID int64
+		stationID, officeID, typeID, qty, groupID int64
 	}
 	var lots []lot
 	seen := map[[2]int64]bool{}
 	for rows.Next() {
 		var l lot
-		if err := rows.Scan(&l.stationID, &l.typeID, &l.qty, &l.itemID, &l.groupID); err != nil {
+		if err := rows.Scan(&l.stationID, &l.officeID, &l.typeID, &l.qty, &l.groupID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -316,7 +320,7 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 	share := m.corpOreShare(ctx, c.CorpID)
 	holds := m.loadOreHolds(ctx, c.CorpID)
 	// Ore the corporation is buying at a station is kept whole there: its own bid fills
-	// into division 1, and listing a share would resell what the buyback just paid for.
+	// its Industry hangar, and listing a share would resell what the buyback just paid for.
 	bidding := m.corpBiddingOn(ctx, c.CorpID)
 	for key := range holds {
 		if !seen[key] {
@@ -324,7 +328,7 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 		}
 	}
 	// Mineral lots come down to what may be sold now before anything is counted: an industry
-	// house's Materials are its builders' stock, never listed whole (corpminerals.go).
+	// house's Industry hangar is its builders' stock, never listed whole (corpminerals.go).
 	minerals := m.newCorpMineralLister(ctx, c.CorpID)
 	kept := lots[:0]
 	for _, l := range lots {
@@ -372,7 +376,7 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			continue
 		}
 		if l.groupID == groupMineral {
-			ok, err := m.listCorpMineral(ctx, c, ceo, placer, minerals, l.stationID, l.typeID, l.itemID, l.qty)
+			ok, err := m.listCorpMineral(ctx, c, ceo, placer, minerals, l.stationID, l.officeID, l.typeID, l.qty)
 			if err != nil {
 				return err
 			}
@@ -422,12 +426,21 @@ func (m *Mod) ceoListCorpStock(ctx context.Context, c *corpCEO) error {
 			}
 			continue
 		}
-		out, err := evedb.PlaceSellOrder(ctx, m.db, placer, l.stationID,
-			l.typeID, l.itemID, price, l.qty, -1 /*station*/, 1, oreSellDays, true)
+		itemID, err := m.stageForSale(ctx, c.CorpID, l.officeID, l.typeID, l.qty)
 		if err != nil {
+			return fmt.Errorf("stage corp %s: %w", m.typeNameOr(ctx, l.typeID), err)
+		}
+		if itemID == 0 {
+			continue
+		}
+		out, err := evedb.PlaceSellOrder(ctx, m.db, placer, l.stationID,
+			l.typeID, itemID, price, l.qty, -1 /*station*/, 1, oreSellDays, true)
+		if err != nil {
+			m.unstage(ctx, c.CorpID, l.officeID, l.typeID, l.qty)
 			return fmt.Errorf("list corp %s: %w", m.typeNameOr(ctx, l.typeID), err)
 		}
 		if out.ErrorMsg != "" {
+			m.unstage(ctx, c.CorpID, l.officeID, l.typeID, l.qty)
 			m.logBot(c.CharID, logInfo, "ceo", "the market refused the corporation's %s listing: %s",
 				m.typeNameOr(ctx, l.typeID), out.ErrorMsg)
 			continue

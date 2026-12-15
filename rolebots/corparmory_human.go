@@ -19,7 +19,7 @@ import (
 // member aboard one of the corporation's fleets (per the fleet registry, which a header cannot
 // forge) at merit rank Specialist or above is offered the seat's kit, handed over outright
 // with a letter naming the seat, station and due time. A human outside Security holds no take on
-// the Armory, so the kit is returned by parking it, empty, at the station it was drawn from. A kit sold,
+// the Fleet Yard, so the kit is returned by parking it, empty, at the station it was drawn from. A kit sold,
 // contracted away, left behind, or not back by the due date plus grace is stolen: the
 // corporation sets the thief hostile, puts the kit's value on their head and bars them. A
 // stripped return costs a month off the shelf and the merit.
@@ -116,7 +116,7 @@ func (m *Mod) humanKitOffer(ctx context.Context, g *Gang, humanID int64) (*corpK
 	}
 	need := int(armoryHumanRankV.Load())
 	if rank := m.meritRankOf(ctx, g.CorpID, humanID); rank < need {
-		return nil, fmt.Sprintf("The Armory issues kits from rank %s up.", meritRankName(need))
+		return nil, fmt.Sprintf("The Fleet Yard issues kits from rank %s up.", meritRankName(need))
 	}
 	role := m.riderRoleOf(humanID, g)
 	spec := seatSpec{}
@@ -180,18 +180,18 @@ func (m *Mod) drawHumanKit(ctx context.Context, g *Gang, humanID int64) string {
 	if c, _ := getCEO(ctx, m.db, g.CorpID); c != nil {
 		from, _ = m.letterFrom(ctx, c, mailFromSecurity)
 	}
-	m.mailPilot(ctx, humanID, from, "Armory issue: "+hull,
-		fmt.Sprintf("<b>%s</b> has been issued to you from the %s for <b>%s</b>.<br><br>"+
+	m.mailPilot(ctx, humanID, from, "Fleet Yard issue: "+hull,
+		fmt.Sprintf("<b>%s</b> has been issued to you from the Fleet Yard for <b>%s</b>.<br><br>"+
 			"Seat: %s<br>Collect it from your hangar at %s.<br>Due back: %s<br><br>"+
 			"<b>To return it:</b> after the operation, dock at %s, board another ship or your capsule, "+
 			"and leave the %s in your hangar there with its fittings aboard. The quartermaster collects it.<br><br>"+
 			"A kit that is sold, traded, taken out of the corporation or not returned is theft, "+
 			"and the corporation will treat it as such.",
-			hull, kitLabel(k.Kind), g.Name, seatRoleLabel(m.riderRoleOf(humanID, g)), st,
+			hull, g.Name, seatRoleLabel(m.riderRoleOf(humanID, g)), st,
 			ycDate(time.Unix(due, 0))+" "+time.Unix(due, 0).UTC().Format("15:04"), st, hull))
 	if ceoID != 0 {
 		m.ceoLog(ctx, &corpCEO{CorpID: g.CorpID, CharID: ceoID}, powerProduction, "kit.issue", humanID, k.Value,
-			"issued a %s from the %s to %s for %q", hull, kitLabel(k.Kind), m.charNameOr(ctx, humanID), g.Name)
+			"issued a %s from the Fleet Yard to %s for %q", hull, m.charNameOr(ctx, humanID), g.Name)
 	}
 	return ""
 }
@@ -270,7 +270,7 @@ func (m *Mod) armoryWatchHumans(ctx context.Context, c *corpCEO) {
 		case watchLost:
 			m.closeIssue(ctx, is, issueLost, "destroyed in the field")
 			m.ceoLog(ctx, c, powerProduction, "kit.lost", is.HullTypeID, is.Value,
-				"lost an %s %s flown by %s", kitLabel(is.Kind), m.typeNameOr(ctx, is.HullTypeID), m.charNameOr(ctx, is.CharID))
+				"lost a Fleet Yard %s flown by %s", m.typeNameOr(ctx, is.HullTypeID), m.charNameOr(ctx, is.CharID))
 		case watchStolen:
 			m.armoryTheft(ctx, c, is)
 		case watchReturn:
@@ -278,7 +278,7 @@ func (m *Mod) armoryWatchHumans(ctx context.Context, c *corpCEO) {
 		case watchWarn:
 			_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_corp_issue SET warnedAt = ? WHERE issueID = ?`, now, is.IssueID)
 			from, _ := m.letterFrom(ctx, c, mailFromSecurity)
-			m.mailPilot(ctx, is.CharID, from, "Armory: your kit is overdue",
+			m.mailPilot(ctx, is.CharID, from, "Fleet Yard: your kit is overdue",
 				fmt.Sprintf("The %s issued to you is overdue.<br><br>Park it in your hangar at %s, "+
 					"with its fittings aboard, within %d hours. After that it is counted stolen.",
 					m.typeNameOr(ctx, is.HullTypeID), m.stationLabel(ctx, is.StationID), grace/3600))
@@ -314,9 +314,8 @@ func (m *Mod) watchKit(ctx context.Context, is *corpIssue) kitWatch {
 // pilot's cargo to the pilot's hangar. A return short of what it went out with costs a month
 // off the shelf and merit.
 func (m *Mod) collectHumanKit(ctx context.Context, c *corpCEO, is *corpIssue) {
-	flag, ok := m.corpDivFlag(ctx, is.CorpID, kitPurpose(is.Kind))
 	officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, is.CorpID, is.StationID)
-	if !ok || err != nil || officeID == 0 || officeID == is.StationID {
+	if err != nil || officeID == 0 || officeID == is.StationID {
 		return // no shelf to put it on; it waits, still the pilot's, still due
 	}
 	// What the pilot keeps: anything in the hold.
@@ -334,7 +333,7 @@ func (m *Mod) collectHumanKit(ctx context.Context, c *corpCEO, is *corpIssue) {
 		return
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE entity SET ownerID = ?, locationID = ?, flag = ? WHERE itemID = ?`,
-		is.CorpID, officeID, flag, is.ShipItemID); err != nil {
+		is.CorpID, officeID, corpDivYard, is.ShipItemID); err != nil {
 		return
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM rolebot_corp_issue WHERE issueID = ?`, is.IssueID); err != nil {
@@ -369,10 +368,10 @@ func (m *Mod) collectHumanKit(ctx context.Context, c *corpCEO, is *corpIssue) {
 			is.CorpID, is.CharID, short, is.IssueID, clock.Unix(), clock.Unix()+kitShortBarSec)
 		if meritOn() {
 			m.addMerit(ctx, is.CorpID, is.CharID, -short/1e6*kitShortMeritMul,
-				fmt.Sprintf("brought the Armory's %s back %s short", hull, iskShort(short)))
+				fmt.Sprintf("brought the Fleet Yard's %s back %s short", hull, iskShort(short)))
 		}
 		from, _ := m.letterFrom(ctx, c, mailFromSecurity)
-		m.mailPilot(ctx, is.CharID, from, "Armory: kit returned short",
+		m.mailPilot(ctx, is.CharID, from, "Fleet Yard: kit returned short",
 			fmt.Sprintf("The %s came back missing about %s of its fittings.<br><br>"+
 				"The quartermaster will not issue to you for thirty days.", hull, iskShort(short)))
 		m.ceoLog(ctx, c, powerProduction, "kit.short", is.CharID, short,
@@ -389,8 +388,8 @@ func (m *Mod) armoryTheft(ctx context.Context, c *corpCEO, is *corpIssue) {
 	hull := m.typeNameOr(ctx, is.HullTypeID)
 	m.punishTheft(ctx, c, theftCase{
 		CharID: is.CharID, Value: is.Value, IssueID: is.IssueID,
-		Deed:    "stole a " + hull + " from the Armory",
-		Subject: "Armory: theft",
+		Deed:    "stole a " + hull + " from the Fleet Yard",
+		Subject: "Fleet Yard: theft",
 		Letter:  fmt.Sprintf("The %s issued to you was not returned. The corporation counts it stolen.", hull),
 		Log:     fmt.Sprintf("counts the %s lent to %s stolen", hull, m.charNameOr(ctx, is.CharID)),
 	})
@@ -401,14 +400,14 @@ type theftCase struct {
 	CharID  int64
 	Value   float64
 	IssueID int64  // the kit issue or sign-out it was, 0 for none
-	Deed    string // the standing's reason: "stole a Rifter from the Armory"
+	Deed    string // the standing's reason: "stole a Rifter from the Fleet Yard"
 	Subject string // the letter's subject
 	Letter  string // the letter's first paragraph
 	Log     string // the CEO log line, before what was done about it
 }
 
-// punishTheft is the corporation's answer to theft: the thief is barred from the Armory (and so
-// loses its take on the war chest, humanGuardedTake) and from rejoining, set hostile, and has the
+// punishTheft is the corporation's answer to theft: the thief is barred from the Fleet Yard (and so
+// loses its take on the guarded hangars, humanGuardedTake) and from rejoining, set hostile, and has the
 // value put on its head.
 func (m *Mod) punishTheft(ctx context.Context, c *corpCEO, t theftCase) {
 	name := m.charNameOr(ctx, t.CharID)
@@ -434,7 +433,7 @@ func (m *Mod) punishTheft(ctx context.Context, c *corpCEO, t theftCase) {
 	}
 	from, _ := m.letterFrom(ctx, c, mailFromSecurity)
 	m.mailPilot(ctx, t.CharID, from, t.Subject,
-		fmt.Sprintf("%s<br><br>You are barred from its Armory and from rejoining it%s.",
+		fmt.Sprintf("%s<br><br>You are barred from its Fleet Yard and from rejoining it%s.",
 			t.Letter, map[bool]string{true: fmt.Sprintf(", and %s has been placed on your head", iskShort(bounty))}[bounty > 0]))
 	m.ceoLog(ctx, c, powerProduction, "kit.theft", t.CharID, t.Value,
 		"%s — set them hostile%s and barred them",
@@ -474,15 +473,13 @@ func (m *Mod) reconcileBotIssues(ctx context.Context, c *corpCEO) {
 		}
 		w := m.watchKit(ctx, is)
 		if w.ShipExists && !w.Occupied && w.Location == is.StationID {
-			if flag, ok := m.corpDivFlag(ctx, is.CorpID, kitPurpose(is.Kind)); ok {
-				if officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, is.CorpID, is.StationID); err == nil && officeID != 0 && officeID != is.StationID {
-					_, _ = m.db.ExecContext(ctx, `UPDATE entity SET locationID = ?, flag = ?, ownerID = ? WHERE itemID = ?`,
-						officeID, flag, is.CorpID, is.ShipItemID)
-					unloanKit(is.ShipItemID)
-					_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_issue WHERE issueID = ?`, is.IssueID)
-					_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_corp_kit SET status = ? WHERE kitID = ?`, kitPlanned, is.KitID)
-					continue
-				}
+			if officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, is.CorpID, is.StationID); err == nil && officeID != 0 && officeID != is.StationID {
+				_, _ = m.db.ExecContext(ctx, `UPDATE entity SET locationID = ?, flag = ?, ownerID = ? WHERE itemID = ?`,
+					officeID, corpDivYard, is.CorpID, is.ShipItemID)
+				unloanKit(is.ShipItemID)
+				_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_issue WHERE issueID = ?`, is.IssueID)
+				_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_corp_kit SET status = ? WHERE kitID = ?`, kitPlanned, is.KitID)
+				continue
 			}
 		}
 		m.closeIssue(ctx, is, issueWritten, "its pilot never brought it back")

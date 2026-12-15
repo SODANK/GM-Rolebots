@@ -473,65 +473,6 @@ func TestDirectorPlace(t *testing.T) {
 	}
 }
 
-func TestAssignDivisionsPins(t *testing.T) {
-	need := map[divPurpose]bool{purArmory: true, purSpoils: true}
-	t.Run("a pin holds the purpose where the chair put it", func(t *testing.T) {
-		out, moves := assignDivisions(divNeeds{Need: need, Pin: map[divPurpose]int{purArmory: 4}})
-		if out[purArmory] != 4 || len(moves) != 0 {
-			t.Errorf("got %v %v", out, moves)
-		}
-		if out[purSpoils] == 4 || out[purSpoils] == 0 {
-			t.Errorf("the other purpose should take another hangar, got %v", out)
-		}
-	})
-	t.Run("a pin carries the stock out of the old hangar", func(t *testing.T) {
-		out, moves := assignDivisions(divNeeds{Need: need, Have: map[divPurpose]int{purArmory: 2}, Pin: map[divPurpose]int{purArmory: 5}})
-		if out[purArmory] != 5 || len(moves) != 1 || moves[0].From != 2 || moves[0].To != 5 {
-			t.Errorf("got %v %v", out, moves)
-		}
-	})
-	t.Run("stock stays where another purpose still stands", func(t *testing.T) {
-		_, moves := assignDivisions(divNeeds{Need: need, Have: map[divPurpose]int{purArmory: 2, purSpoils: 2}, Pin: map[divPurpose]int{purArmory: 5}})
-		if len(moves) != 0 {
-			t.Errorf("the spoils still stand in 2, got %v", moves)
-		}
-	})
-	t.Run("none keeps a needed purpose out", func(t *testing.T) {
-		out, moves := assignDivisions(divNeeds{Need: need, Have: map[divPurpose]int{purArmory: 3}, Occupied: map[int]bool{3: true},
-			Pin: map[divPurpose]int{purArmory: pinNone}})
-		if _, ok := out[purArmory]; ok || len(moves) != 0 {
-			t.Errorf("got %v %v", out, moves)
-		}
-	})
-	t.Run("a pin on a claimed hangar is no pin", func(t *testing.T) {
-		out, _ := assignDivisions(divNeeds{Need: need, DeskClaimed: map[int]bool{3: true}, Pin: map[divPurpose]int{purArmory: 3}})
-		if out[purArmory] == 3 || out[purArmory] == 0 {
-			t.Errorf("got %v", out)
-		}
-	})
-}
-
-func TestHangarChoiceRefusal(t *testing.T) {
-	desk, named := map[int]bool{1: true, 3: true}, map[int]bool{5: true}
-	for _, c := range []struct {
-		v    int
-		deny bool
-	}{{0, false}, {pinNone, false}, {2, false}, {4, false}, {3, true}, {5, true}, {6, true}, {7, false}, {1, true}} {
-		if got := hangarChoiceRefusal(purArmory, c.v, desk, named) != ""; got != c.deny {
-			t.Errorf("hangar %d: refused %v, want %v", c.v, got, c.deny)
-		}
-	}
-	if v, ok := parseHangarChoice("none"); !ok || v != pinNone {
-		t.Error("none")
-	}
-	if v, ok := parseHangarChoice(""); !ok || v != 0 {
-		t.Error("automatic")
-	}
-	if _, ok := parseHangarChoice("x"); ok {
-		t.Error("nonsense parsed")
-	}
-}
-
 func TestGroupOwed(t *testing.T) {
 	rows := []owedRow{{ID: 1, CharID: 20, Amount: 100, Why: "trade run"}, {ID: 2, CharID: 10, Amount: 50, Why: "haul"},
 		{ID: 3, CharID: 20, Amount: 25, Why: "haul"}}

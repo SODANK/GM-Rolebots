@@ -1714,7 +1714,7 @@ func (m *Mod) moveCargoToLeaderHangar(ctx context.Context, b *botRun, leaderID, 
 }
 
 // moveCargoToCorpHangar is moveCargoToHangar's corp-delivery twin: every cargo stack of
-// typeID lands in the corporation's office hangar (division 1) and becomes corp property,
+// typeID lands in the corporation's Industry hangar and becomes corp property,
 // which is what makes it a delivery rather than storage (as the client's own deposit path
 // does, officewrites.go). Stacks fold into what the corp already holds there.
 func (m *Mod) moveCargoToCorpHangar(ctx context.Context, b *botRun, corpID, officeID, typeID int64) error {
@@ -1730,11 +1730,11 @@ func (m *Mod) moveCargoToCorpHangar(ctx context.Context, b *botRun, corpID, offi
 	if _, err := m.db.ExecContext(ctx, `
 		UPDATE entity SET locationID = ?, flag = ?, ownerID = ?
 		WHERE locationID = ? AND ownerID = ? AND typeID = ? AND flag = ?`,
-		officeID, flagHangar, corpID,
+		officeID, corpDivIndustry, corpID,
 		b.ShipID, b.CharID, typeID, flagCargo); err != nil {
 		return err
 	}
-	m.stackContainer(ctx, corpID, officeID, flagHangar)
+	m.stackContainer(ctx, corpID, officeID, corpDivIndustry)
 	// A corp hangar deposit is booked as stockpiled, not as a fleet disposal: the ore has not
 	// been sold, refined or listed, it has been put somewhere (oreflow.go).
 	if moved > 0 {

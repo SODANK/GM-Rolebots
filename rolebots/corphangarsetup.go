@@ -10,14 +10,17 @@ import (
 	"gurimoon/esp"
 )
 
-// The Corporation page's hangar setup: which of the seven hangar divisions the corporation's
-// departments need, what each should be called so the bots find it, and one button that makes it
-// so. Applying names every division the departments need, the chair's own names included (the
-// chair asked for it), then lets the war chest settle (ensureCorpDivisions) and brings the members'
-// hangar roles in line. Stock is never moved by the names: a renamed division keeps what it holds.
+// The Corporation page's hangars: what each of the seven is for and who uses it, how far the
+// corporation is from that, and one button that puts it right. Pressing it names every hangar (a name
+// the CEO chose included: the CEO asked for it), moves what stands in the wrong one, and brings the
+// members' roles in line. Below it, the CEO's two switches (corphangars.go).
 
-// cmdKindHangarSetup is the chair's "create these divisions" order.
-const cmdKindHangarSetup = "hangarsetup"
+const (
+	// cmdKindHangarSetup is the chair's "set up the hangars" order.
+	cmdKindHangarSetup = "hangarsetup"
+	// hangarSetupMax is the most stacks one press moves; the page says when some are left.
+	hangarSetupMax = 5000
+)
 
 // chairArms is the departments a human chair has made real by hand: one with a head appointed or
 // any member placed in it. A chair's corporation has those departments whatever the dealing pass
@@ -54,193 +57,180 @@ func unionArms(a, b []corpArm) []corpArm {
 	return out
 }
 
-// hangarPlan is what each division should be: the name it should carry ("" for none the
-// departments need) and the department owning it, and where the war chest stands. The chair's own
-// names give way (HumanNamed is not consulted); a division holding stock that is no war chest's is
-// still never borrowed for one. Logistics always has its division. Pure.
-func hangarPlan(arms []corpArm, tradeDesk, miningFleet bool, base divNeeds) (want map[int]string, owner map[int]corpArm, chest map[divPurpose]int) {
-	want, owner = map[int]string{}, map[int]corpArm{}
-	all := unionArms(arms, []corpArm{armInfrastructure})
-	desk := deskNeedsForArms(all, tradeDesk)
-	for d, n := range deskDivisionNames(all, tradeDesk) {
-		want[d], owner[d] = taggedDivName(deskDivArm[d], n), deskDivArm[d]
-	}
-	if n, ok := starbaseDivisionNames[corpDivLogisticsNo]; ok {
-		want[corpDivLogisticsNo], owner[corpDivLogisticsNo] = taggedDivName(armInfrastructure, n), armInfrastructure
-	}
-	claimed := map[int]bool{}
-	for d := range desk {
-		claimed[d] = true
-	}
-	for d := range base.DeskClaimed {
-		claimed[d] = true
-	}
-	chest, _ = assignDivisions(divNeeds{
-		Need:        warChestNeedsForArms(arms, miningFleet),
-		Have:        base.Have,
-		DeskClaimed: claimed,
-		HumanNamed:  map[int]bool{},
-		Occupied:    base.Occupied,
-		Pin:         base.Pin,
-	})
-	prof := &divProfile{div: chest}
-	for _, d := range borrowableDivs {
-		if l := prof.Label(d); l != "" {
-			want[d], owner[d] = taggedDivName(divisionArm(prof, d), l), divisionArm(prof, d)
-		}
-	}
-	return want, owner, chest
-}
-
-// hangarPlanRow is one division as the Corporation page shows it.
+// hangarPlanRow is one hangar as the Corporation page shows it.
 type hangarPlanRow struct {
 	Div       int
 	Cur, Want string
-	Arm       corpArm
-	Status    string
-	Change    bool
+	Change    bool // its name is not the module's
+	Misplaced int  // stacks in it that belong elsewhere
 }
 
-// hangarRowStatus words one division's state against the plan. Pure.
-func hangarRowStatus(cur, want string) (status string, change bool) {
-	switch {
-	case want == "" && cur == "":
-		return "free", false
-	case want == "":
-		return "not needed", false
-	case cur == want:
-		return "ready", false
-	case cur == "":
-		return "will be created", true
-	case moduleDivisionName(cur):
-		return "will be renamed", true
-	}
-	return "your name, will be replaced", true
+// hangarPlan is what the button would do.
+type hangarPlan struct {
+	Rows             []hangarPlanRow
+	Moves            []hangarMove
+	Ready, Off, None int // members (hangarRoleState)
 }
 
-// hangarPlanFor reads the corporation and lays its plan out, division by division.
-func (m *Mod) hangarPlanFor(ctx context.Context, corpID int64) ([]hangarPlanRow, error) {
-	facts, err := getAnyCorpFacts(ctx, m.db, corpID)
-	if err != nil || facts == nil {
-		return nil, fmt.Errorf("the corporation could not be read")
+// pending reports whether there is anything for the button to do.
+func (p hangarPlan) pending() bool {
+	if len(p.Moves) > 0 || p.Off > 0 {
+		return true
 	}
-	base, err := m.divBaseNeeds(ctx, corpID)
-	if err != nil {
-		return nil, err
+	for _, r := range p.Rows {
+		if r.Change {
+			return true
+		}
 	}
+	return false
+}
+
+// hangarPlanFor works out what stands between a corporation and the layout. Nothing is written.
+func (m *Mod) hangarPlanFor(ctx context.Context, corpID int64) (hangarPlan, error) {
+	var p hangarPlan
 	names, err := m.divisionNames(ctx, corpID)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	want, owner, _ := hangarPlan(m.corpArmsNow(ctx, corpID, facts), tradeDeskTagged(facts.Policy.Tags),
-		slices.Contains(corpFleetActivities(facts.Policy), ActMining), base)
-	var out []hangarPlanRow
+	book, err := m.loadHangarBook(ctx, corpID)
+	if err != nil {
+		return p, err
+	}
+	stacks, err := m.hangarStacks(ctx, corpID)
+	if err != nil {
+		return p, err
+	}
+	p.Moves = planHangarSort(book, stacks, m.hauledStock(ctx, corpID), hangarSetupMax)
+	p.Rows = hangarPlanRows(names, p.Moves)
+	p.Ready, p.Off, p.None = m.hangarRoleState(ctx, corpID)
+	return p, nil
+}
+
+// hangarPlanRows is the seven rows of the plan. Pure.
+func hangarPlanRows(names map[int]string, moves []hangarMove) []hangarPlanRow {
+	changes := hangarNameChanges(names, true)
+	out := make([]hangarPlanRow, 0, 7)
 	for d := 1; d <= 7; d++ {
-		r := hangarPlanRow{Div: d, Cur: names[d], Want: want[d], Arm: owner[d]}
-		r.Status, r.Change = hangarRowStatus(r.Cur, r.Want)
+		_, change := changes[d]
+		r := hangarPlanRow{Div: d, Cur: names[d], Want: hangarNames[d], Change: change}
+		for _, mv := range moves {
+			if flagDiv(mv.Flag) == d {
+				r.Misplaced++
+			}
+		}
 		out = append(out, r)
 	}
-	return out, nil
+	return out
 }
 
-// writeHangarPlan is the Corporation page's panel: the divisions the departments need and the
-// button that creates them.
+// countOf is "1 stack" or "3 stacks". Pure.
+func countOf(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
+}
+
+// writeHangarPlan is the Corporation page's panel, the button and the switches.
 func (p *mgPage) writeHangarPlan(b *strings.Builder) {
-	rows, err := p.m.hangarPlanFor(p.ctx, p.corpID)
+	plan, err := p.m.hangarPlanFor(p.ctx, p.corpID)
 	if err != nil {
+		rlogf("rolebots: hangar plan of corp %d: %v", p.corpID, err)
 		return
 	}
-	esp.Section(b, p.pg.pal, "Hangar divisions")
-	b.WriteString(p.pg.dim3("What your departments need so their members and bots can work out of the corporation hangars. "+
-		"Creating them names each division for its department; what a division holds stays where it is.") + "<br>\n")
-	t := esp.Panel{Align: []string{"right", "", "", "", ""}, Width: []string{"24", "", "", "100", "150"}}
-	changes := 0
-	for _, r := range rows {
-		cur := p.pg.dim("unnamed")
-		if r.Cur != "" {
-			cur = igbF3(esp.IGBText(r.Cur))
-		}
-		want, for_ := p.pg.dim("—"), p.pg.dim("—")
-		if r.Want != "" {
-			want = igbF3("<b>" + esp.IGBText(r.Want) + "</b>")
-			for_ = armName(r.Arm)
-		}
-		status := p.pg.soft(r.Status)
+	esp.Section(b, p.pg.pal, "Hangars")
+	b.WriteString(p.pg.dim3("Every corporation uses its hangars the same way, so your members and the bots always know where a thing goes. "+
+		"What the corporation buys arrives in hangar 1, and it sells only from there.") + "<br>\n")
+	t := esp.Panel{Align: []string{"right", "", "", "", ""}, Width: []string{"24", "170", "", "150", "110"}}
+	t.Title = "The seven hangars"
+	for _, r := range plan.Rows {
+		name := igbF3(esp.IGBText(divDisplayName(r.Div, r.Cur)))
 		if r.Change {
-			changes++
-			status = colored(p.pg.pal.Amber, esp.IGBText(r.Status))
+			if r.Cur == "" {
+				name = p.pg.dim("unnamed")
+			}
+			name += "<br>" + colored(p.pg.pal.Amber, "becomes "+esp.IGBText(divDisplayName(r.Div, r.Want)))
 		}
-		t.Rows = append(t.Rows, []string{igbF3(strconv.Itoa(r.Div)), cur, want, for_, status})
+		state := p.pg.soft("in order")
+		if r.Misplaced > 0 {
+			state = colored(p.pg.pal.Amber, countOf(r.Misplaced, "stack")+" to move")
+		}
+		if r.Div == corpDivFreeNo {
+			state = p.pg.dim("&mdash;")
+		}
+		t.Rows = append(t.Rows, []string{igbF3(strconv.Itoa(r.Div)), name, p.pg.soft(esp.IGBText(hangarHolds[r.Div])),
+			p.pg.soft(esp.IGBText(hangarOwnerWords(r.Div))), state})
 	}
-	t.Title = "Now / needed"
 	esp.PanelGrid(b, p.pg.pal, [][]esp.Panel{{t}})
-	if changes == 0 {
-		b.WriteString(p.pg.soft("Every division your departments need is in place.") + "<br><br>\n")
-		return
+	b.WriteString(p.pg.soft(hangarRoleWords(plan.Ready, plan.Off, plan.None)) + "<br>\n")
+	if !plan.pending() {
+		b.WriteString(p.pg.soft("Names, goods and roles are all in order.") + "<br>\n")
 	}
-	b.WriteString(p.open("hangarsetup") + p.submit(fmt.Sprintf("Create these divisions (%d)", changes)))
+	b.WriteString(p.open("hangarsetup") + p.submit("Set up hangars"))
 }
 
-// parseHangarSetupForm is the button: nothing to fill in, only whether there is anything to do.
+// hangarRoleWords says how the members' roles stand. Pure.
+func hangarRoleWords(ready, off, none int) string {
+	s := "Hangar roles come with a member's department, and the bots bring them up to date every half hour. " +
+		countOf(ready, "member") + " up to date"
+	if off > 0 {
+		s += ", " + strconv.Itoa(off) + " waiting for theirs"
+	}
+	s += "."
+	if none > 0 {
+		s += " " + countOf(none, "member") + " in no department, so with no hangar access: place them on the Characters page."
+	}
+	return s
+}
+
+// parseHangarSetupForm is the button: nothing to fill in, only what it would do.
 func parseHangarSetupForm(p *mgPage, _ corpArm, _ map[string]string) ([]corpCommand, string, string) {
-	rows, err := p.m.hangarPlanFor(p.ctx, p.corpID)
+	plan, err := p.m.hangarPlanFor(p.ctx, p.corpID)
 	if err != nil {
 		return nil, "", "The hangars could not be read. Try again shortly."
 	}
+	if !plan.pending() {
+		return nil, "", "Names, goods and roles are all in order already."
+	}
 	var lines []string
-	for _, r := range rows {
-		if r.Change {
-			lines = append(lines, fmt.Sprintf("Division %d is now <b>%s</b>.", r.Div, esp.IGBText(r.Want)))
+	for _, r := range plan.Rows {
+		switch {
+		case r.Change && r.Cur != "" && !moduleDivisionName(r.Cur):
+			lines = append(lines, fmt.Sprintf("Hangar %d is renamed from <b>%s</b>, your own name for it, to <b>%s</b>.",
+				r.Div, esp.IGBText(r.Cur), esp.IGBText(r.Want)))
+		case r.Change:
+			lines = append(lines, fmt.Sprintf("Hangar %d is named <b>%s</b>.", r.Div, esp.IGBText(divDisplayName(r.Div, r.Want))))
 		}
 	}
-	if len(lines) == 0 {
-		return nil, "", "Every division your departments need is in place."
+	if n := len(plan.Moves); n > 0 {
+		lines = append(lines, fmt.Sprintf("%s moved: %s.", countOf(n, "stack"), esp.IGBText(hangarMoveWords(plan.Moves))))
 	}
-	return []corpCommand{{Kind: cmdKindHangarSetup, Payload: "{}"}}, igbF3(strings.Join(lines, "<br>")) + "<br>", ""
+	if plan.Off > 0 {
+		lines = append(lines, countOf(plan.Off, "member")+" given the roles for their department's hangars.")
+	}
+	return []corpCommand{{Kind: cmdKindHangarSetup, Payload: "{}"}}, igbF3(strings.Join(lines, "<br>")) + "<br>" +
+		p.pg.dim3("Nothing is sold or destroyed, and only blueprints are taken out of the Fleet Yard. Logistics and hangar 7 are left alone.") + "<br>", ""
 }
 
-// applyHangarSetup carries the order out: every needed division named (the chair's own names
-// included), the war chest settled against them, and the members' hangar roles brought in line.
-// It answers the order's result.
+// applyHangarSetup carries the order out and answers its result.
 func (m *Mod) applyHangarSetup(ctx context.Context, corpID int64) (string, error) {
-	facts, err := getAnyCorpFacts(ctx, m.db, corpID)
-	if err != nil || facts == nil {
-		return "", fmt.Errorf("the corporation could not be read")
-	}
-	rows, err := m.hangarPlanFor(ctx, corpID)
+	named, err := m.nameHangars(ctx, corpID, m.corpNameOf(ctx, corpID), true)
 	if err != nil {
-		return "", fmt.Errorf("the hangars could not be read")
+		return "", fmt.Errorf("the hangars could not be named")
 	}
-	named := 0
-	for _, r := range rows {
-		if !r.Change {
-			continue
-		}
-		col := fmt.Sprintf("division%d", r.Div)
-		if _, err := m.db.ExecContext(ctx, `UPDATE corporation SET `+col+` = ? WHERE corporationID = ?`, r.Want, corpID); err != nil {
-			return "", fmt.Errorf("division %d could not be named", r.Div)
-		}
-		var old any
-		if r.Cur != "" {
-			old = r.Cur
-		}
-		pushCorpChanged(corpID, facts.Name, esp.CorpFieldChange{Column: col, Old: old, New: r.Want})
-		named++
+	ceo := m.deskCEO(ctx, corpID)
+	if ceo == nil {
+		return "", fmt.Errorf("no bot is free to sort the hangars")
 	}
-	forgetDivProfile(corpID)
-	// The names are the module's now, so the allocator may use them: let it settle the war chest the
-	// way the chair's turn would, at once.
-	if ceo := m.deskCEO(ctx, corpID); ceo != nil {
-		if err := m.ensureCorpDivisions(ctx, ceo, facts); err != nil {
-			rlogf("rolebots: hangar setup corp %d: %v", corpID, err)
-		}
-		forgetDivProfile(corpID)
+	moved, err := m.sortHangars(ctx, ceo, hangarSetupMax)
+	if err != nil {
+		rlogf("rolebots: hangar setup corp %d: %v", corpID, err)
+		return "", fmt.Errorf("the hangars could not be sorted")
 	}
-	armMemoMu.Lock()
-	delete(armMemo, corpID)
-	armMemoMu.Unlock()
-	if _, err := m.refreshArmRoles(ctx, corpID); err != nil {
+	members, err := m.refreshArmRoles(ctx, corpID)
+	if err != nil {
 		rlogf("rolebots: hangar setup roles corp %d: %v", corpID, err)
 	}
-	return fmt.Sprintf("%d division(s) named; %s", named, m.hangarsNow(ctx, corpID)), nil
+	return fmt.Sprintf("%s named, %s moved, %s given roles", countOf(named, "hangar"), countOf(moved, "stack"),
+		countOf(members, "member")), nil
 }

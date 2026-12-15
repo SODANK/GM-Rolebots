@@ -607,7 +607,7 @@ func (p *mgPage) writeShortage(b *strings.Builder, a corpArm) {
 func (p *mgPage) writeBuildShelf(b *strings.Builder) {
 	prints := p.m.buildPrints(p.ctx, p.corpID)
 	t := esp.Panel{Title: "On the shelves", Note: "what the factory bases can build", Align: []string{"", "", "", "right"},
-		Width: []string{"36", "", "150", "80"}, Empty: "No prints in the Blueprint Library division at a factory base."}
+		Width: []string{"36", "", "150", "80"}, Empty: "No prints in the blueprint hangars at a factory base."}
 	for i, x := range prints {
 		if i >= mgShelfRows {
 			break
@@ -654,7 +654,7 @@ func (p *mgPage) writeResearchShelf(b *strings.Builder) {
 		return lines[st][kind]
 	}
 	t := esp.Panel{Title: "Originals", Align: []string{"", "", "", "right"}, Width: []string{"36", "", "110", "190"},
-		Empty: "No originals in the Blueprint Library division of any office."}
+		Empty: "No originals in the Blueprint Originals hangar of any office."}
 	for i, x := range prints {
 		if i >= mgShelfRows {
 			break

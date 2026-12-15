@@ -101,7 +101,7 @@ type kitPoolKey struct{}
 // withKitPool puts the corporation's ready kits on the formation's context. Only a bot-run
 // corporation lends (managedCEO): a human chair has no quartermaster.
 func (m *Mod) withKitPool(ctx context.Context, corpID int64) context.Context {
-	if corpID == 0 || !divisionProfilesOn.Load() {
+	if corpID == 0 {
 		return ctx
 	}
 	if _, managed := managedCEO(corpID); !managed {
@@ -119,7 +119,7 @@ func (m *Mod) withKitPool(ctx context.Context, corpID int64) context.Context {
 // any member's shelf to any member's pilot (siegefleet.go). Bot-run corporations only, as
 // withKitPool. The pool's corpID is the first corporation's.
 func (m *Mod) withKitPools(ctx context.Context, corps []int64) context.Context {
-	if len(corps) == 0 || !divisionProfilesOn.Load() {
+	if len(corps) == 0 {
 		return ctx
 	}
 	pool := &kitPool{corpID: corps[0], corps: map[int64]bool{}, taken: map[int64]int64{}, roles: map[int64]string{}}
@@ -260,10 +260,6 @@ var errKitGone = errors.New("kit is no longer on the shelf")
 // (kitHandedOver) is handed over even to a bot, because maybeInsureHull (botinsure.go) insures
 // only a hull the pilot owns. The loan is still recorded, so noteKitLost books the loss.
 func (m *Mod) issueKit(ctx context.Context, k corpKit, charID, gangID int64, role string, human bool, dueAt int64) error {
-	flag, ok := m.corpDivFlag(ctx, k.CorpID, kitPurpose(k.Kind))
-	if !ok {
-		return errKitGone
-	}
 	handOver := human || m.kitHandedOver(ctx, gangID, role)
 	officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, k.CorpID, k.StationID)
 	if err != nil || officeID == 0 || officeID == k.StationID {
@@ -289,7 +285,7 @@ func (m *Mod) issueKit(ctx context.Context, k corpKit, charID, gangID int64, rol
 	res, err = tx.ExecContext(ctx, `
 		UPDATE entity SET locationID = ?, flag = 4, ownerID = ?
 		 WHERE itemID = ? AND ownerID = ? AND locationID = ? AND flag = ?`,
-		k.StationID, owner, k.ShipItemID, k.CorpID, officeID, flag)
+		k.StationID, owner, k.ShipItemID, k.CorpID, officeID, corpDivYard)
 	if err != nil {
 		return err
 	}
@@ -321,8 +317,8 @@ func (m *Mod) issueKit(ctx context.Context, k corpKit, charID, gangID int64, rol
 	if !human {
 		loanKit(k.ShipItemID, charID)
 	}
-	m.logBot(charID, logInfo, "gang", "drew a %s from the corporation's %s at %s for the op",
-		m.typeNameOr(ctx, k.HullTypeID), kitLabel(k.Kind), m.stationLabel(ctx, k.StationID))
+	m.logBot(charID, logInfo, "gang", "drew a %s from the corporation's Fleet Yard at %s for the op",
+		m.typeNameOr(ctx, k.HullTypeID), m.stationLabel(ctx, k.StationID))
 	return nil
 }
 
@@ -461,15 +457,12 @@ func (m *Mod) kitReturnStep0(ctx context.Context, b *botRun, is *corpIssue) erro
 
 // returnKit puts the kit back on the shelf at this station: the pilot steps out (into its own
 // ship if here, else its capsule), its own cargo goes with it, and the hull with its fittings
-// and the corporation's rounds goes back into the Armory division.
+// and the corporation's rounds goes back into the Fleet Yard.
 func (m *Mod) returnKit(ctx context.Context, b *botRun, is *corpIssue) error {
-	flag, ok := m.corpDivFlag(ctx, is.CorpID, kitPurpose(is.Kind))
 	officeID, _, err := evedb.GetCorpOfficeAt(ctx, m.db, is.CorpID, is.StationID)
-	if !ok || err != nil || officeID == 0 || officeID == is.StationID {
-		// No shelf to return to (the corporation lost the office or division): the hull stays parked
-		// as the corporation's, the pilot steps out and the loan is written off.
-		ok = false
-	}
+	// No shelf to return to (the corporation lost the office): the hull stays parked as the
+	// corporation's, the pilot steps out and the loan is written off.
+	ok := err == nil && officeID != 0 && officeID != is.StationID
 	if b.ShipID == is.ShipItemID {
 		var ownHere int64
 		if is.OwnShipID != 0 {
@@ -502,7 +495,7 @@ func (m *Mod) returnKit(ctx context.Context, b *botRun, is *corpIssue) error {
 	}
 	if _, err := m.db.ExecContext(ctx, `
 		UPDATE entity SET locationID = ?, flag = ?, ownerID = ? WHERE itemID = ?`,
-		officeID, flag, is.CorpID, is.ShipItemID); err != nil {
+		officeID, corpDivYard, is.CorpID, is.ShipItemID); err != nil {
 		return err
 	}
 	// Fittings handed to a human, or to a disposable seat's bot (issueKit), come back with the
@@ -519,8 +512,8 @@ func (m *Mod) returnKit(ctx context.Context, b *botRun, is *corpIssue) error {
 	if _, err := m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_issue WHERE issueID = ?`, is.IssueID); err != nil {
 		return err
 	}
-	m.logBot(b.CharID, logInfo, "gang", "returned the corporation's %s to its %s at %s",
-		m.typeNameOr(ctx, is.HullTypeID), kitLabel(is.Kind), m.stationLabel(ctx, is.StationID))
+	m.logBot(b.CharID, logInfo, "gang", "returned the corporation's %s to its Fleet Yard at %s",
+		m.typeNameOr(ctx, is.HullTypeID), m.stationLabel(ctx, is.StationID))
 	return nil
 }
 
@@ -562,7 +555,7 @@ func (m *Mod) noteKitLost(ctx context.Context, shipID int64) {
 	m.closeIssue(ctx, &is, issueLost, "destroyed in the field")
 	if ceoID, ok := managedCEO(is.CorpID); ok {
 		m.ceoLog(ctx, &corpCEO{CorpID: is.CorpID, CharID: ceoID}, powerProduction, "kit.lost", is.HullTypeID, is.Value,
-			"lost an %s %s flown by %s", kitLabel(is.Kind), m.typeNameOr(ctx, is.HullTypeID), m.charNameOr(ctx, is.CharID))
+			"lost a Fleet Yard %s flown by %s", m.typeNameOr(ctx, is.HullTypeID), m.charNameOr(ctx, is.CharID))
 	}
 }
 

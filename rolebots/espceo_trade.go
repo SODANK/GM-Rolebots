@@ -14,7 +14,7 @@ type ceoTradeRunRow struct {
 	What, From, To, Status, Buyer, Budget, Wage, Due string
 }
 
-// ceoTradeShelfRow is one lot in a Trade division.
+// ceoTradeShelfRow is one lot in a Sales hangar.
 type ceoTradeShelfRow struct {
 	Where, What, Landed string
 }
@@ -115,7 +115,7 @@ type tradeOrderSnap struct {
 }
 
 // tradeDeskData reads the desk: its head and offices, the runs in flight,
-// the shelf in the Trade divisions, and the listings resting. withHold also
+// the shelf in the Sales hangars, and the listings resting. withHold also
 // sizes the haulers' holds (tradeDeskHold), which picks every member a ship
 // and is far too heavy for a page any capsuleer can reload.
 func (m *Mod) tradeDeskData(ctx context.Context, corpID int64, withHold bool) *tradeDeskSnap {
@@ -140,7 +140,7 @@ func (m *Mod) tradeDeskData(ctx context.Context, corpID int64, withHold bool) *t
 		  JOIN entity e ON e.locationID = o.itemID AND e.ownerID = o.corporationID AND e.flag = ?
 		 WHERE o.corporationID = ? AND e.quantity > 0
 		 GROUP BY o.stationID, e.typeID ORDER BY o.stationID, e.typeID LIMIT 40`,
-		corpDivTrade, corpID); err == nil {
+		corpDivSales, corpID); err == nil {
 		for rows.Next() {
 			var sh tradeShelfSnap
 			if rows.Scan(&sh.StationID, &sh.TypeID, &sh.Qty) == nil {

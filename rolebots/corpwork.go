@@ -619,7 +619,7 @@ func corpBoardText(corpName, factory string, work []corpWork, names map[int64]st
 	}
 	b.WriteString("<br>Work on this board is credited to your labour record at the rate shown, and the corporation ")
 	b.WriteString("pays its members once a week out of the week's profit, split by the merit they earned. ")
-	b.WriteString("Blueprints are in the <b>Blueprint Library</b> division and materials in <b>Materials</b>; ")
+	b.WriteString("Blueprints are in <b>Blueprint Originals</b> and <b>Blueprint Copies</b>, and materials in <b>Industry</b>; ")
 	b.WriteString("install as a corporation job and deliver to <b>Production</b>.<br><br>")
 	if len(work) == 0 {
 		b.WriteString("Nothing is posted right now.<br>")

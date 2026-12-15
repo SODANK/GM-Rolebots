@@ -91,8 +91,7 @@ func rungOf(f corpFocus, a corpArm) int {
 func salesInOrder(f corpFocus) bool { return rungOf(f, armSales) >= 0 }
 
 // formedArms is the line departments of the order that have formed: each needs the members its
-// rung unlocks at and room in the hangars beside those formed before it. A rung without room is
-// passed over, and the walk goes on. Pure.
+// rung unlocks at. Pure.
 func formedArms(s armSignals) []corpArm {
 	if s.Members < ceoHierarchyFrom {
 		return nil
@@ -103,93 +102,7 @@ func formedArms(s armSignals) []corpArm {
 		if i >= len(rungUnlock) || s.Members < rungUnlock[i] {
 			break
 		}
-		next := append(append([]corpArm(nil), out...), a)
-		if !armFitsHangars(next, f, s) {
-			continue
-		}
-		out = next
-	}
-	return out
-}
-
-// armFitsHangars reports whether these departments, with the support desks beside them, find a
-// division for everything they keep: the desks their slots, the war chest a borrowed division
-// each. Spoils may share the Armory; nothing else shares. Pure: a dry run of assignDivisions over
-// the corporation's division snapshot (armSignals.Divs).
-func armFitsHangars(arms []corpArm, f corpFocus, s armSignals) bool {
-	all := append(append([]corpArm(nil), arms...), armInfrastructure)
-	if !salesInOrder(f) {
-		all = append(all, armSales)
-	}
-	in := s.Divs
-	claimed := deskNeedsForArms(all, tradeDeskTagged(s.Tags))
-	for d := range in.DeskClaimed {
-		claimed[d] = true
-	}
-	need := warChestNeedsForArms(arms, s.MiningFleet)
-	out, _ := assignDivisions(divNeeds{
-		Need: need, Have: in.Have, DeskClaimed: claimed,
-		HumanNamed: in.HumanNamed, Occupied: in.Occupied, Pin: in.Pin,
-	})
-	for pur := range need {
-		if in.Pin[pur] == pinNone {
-			continue // the chair keeps it out of every division: no room asked for
-		}
-		d := out[pur]
-		if d <= 0 {
-			return false
-		}
-		for other, od := range out {
-			if other == pur || od != d {
-				continue
-			}
-			pair := (pur == purSpoils && other == purArmory) || (pur == purArmory && other == purSpoils)
-			if !pair {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// deskNeedsForArms is the desk divisions a corporation's departments claim. Materials (1) is
-// always claimed: every buy order delivers there. Industry builds from the Blueprint Library (2)
-// into Production (3), R&D works the Library, a trade house shelves its runs on Trade (5) and
-// Logistics keeps the starbase kit and fuel on its own division (6). tradeDesk is whether the
-// corporation runs a Trade desk (tradeDeskTagged). Pure.
-func deskNeedsForArms(arms []corpArm, tradeDesk bool) map[int]bool {
-	out := map[int]bool{1: true}
-	for _, a := range arms {
-		switch a {
-		case armIndustry:
-			out[2], out[3] = true, true
-		case armResearch:
-			out[2] = true
-		case armInfrastructure:
-			out[corpDivLogisticsNo] = true
-		}
-	}
-	if tradeDesk && slices.Contains(arms, armSales) {
-		out[5] = true
-	}
-	return out
-}
-
-// warChestNeedsForArms is which war-chest purposes the departments keep: Security its Armory
-// (and the Spoils it brings home), Mining the Fleet Yard. A corporation already running a mining
-// fleet keeps its Yard whatever its departments. Pure; the feature switches are read here.
-func warChestNeedsForArms(arms []corpArm, miningFleet bool) map[divPurpose]bool {
-	out := map[divPurpose]bool{}
-	if slices.Contains(arms, armSecurity) {
-		if fleetArmoryOn.Load() {
-			out[purArmory] = true
-		}
-		if lootSpoilsOn.Load() {
-			out[purSpoils] = true
-		}
-	}
-	if fleetYardOn.Load() && (miningFleet || slices.Contains(arms, armMining)) {
-		out[purYard] = true
+		out = append(out, a)
 	}
 	return out
 }

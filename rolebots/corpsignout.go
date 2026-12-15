@@ -9,11 +9,11 @@ import (
 	evedb "gurimoon/db"
 )
 
-// War-chest sign-outs.
+// Sign-outs.
 //
-// A capsuleer in the department that owns a war-chest division (Security the Armory, Mining the
-// Fleet Yard, Sales the Spoils: humanGuardedTake, corpdivisions.go) takes from it directly. The
-// war chest is there to be used, so nothing is locked; what a capsuleer takes is signed out to it
+// A capsuleer in a department that works a guarded hangar (Sales its own, Security and Mining the
+// Fleet Yard: humanGuardedTake, corphangarlayout.go) takes from it directly. The goods are there to
+// be used, so nothing is locked; what a capsuleer takes is signed out to it
 // instead, by type and quantity, so a stack merged or a module repackaged still counts. Only
 // ships and modules worth signoutMinValue or more are signed out: ammunition, drones and the
 // like are spent in use.
@@ -43,14 +43,19 @@ func (m *Mod) onOfficeTake(corpID, charID, stationID, typeID, qty, flag int64) {
 	if qty <= 0 || charID == 0 || m.isSynthetic(charID) {
 		return
 	}
-	if _, ok := managedCEO(corpID); !ok {
+	_, managed := managedCEO(corpID)
+	if !managed && !corpDeskRun(corpID) {
 		return
 	}
 	goSafe("office take", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		m.noteTaken(ctx, corpID, charID, typeID, qty)
+		if !managed {
+			return // a person's corporation signs nothing out
+		}
 		div := flagDiv(flag)
-		if div == 0 || !isGuardedDiv(m.corpDivs(ctx, corpID), div) {
+		if !isGuardedDiv(div) {
 			return
 		}
 		if !signoutCategory(m.typeCategoryOf(ctx, typeID)) {
@@ -68,16 +73,6 @@ func (m *Mod) onOfficeTake(corpID, charID, stationID, typeID, qty, flag int64) {
 			rlogf("rolebots: sign-out corp=%d char=%d type=%d: %v", corpID, charID, typeID, err)
 		}
 	})
-}
-
-// isGuardedDiv reports whether a division holds a war-chest purpose. Pure.
-func isGuardedDiv(p *divProfile, div int) bool {
-	for _, d := range p.guardedDivs() {
-		if d == div {
-			return true
-		}
-	}
-	return false
 }
 
 // signoutCategory reports whether a type's category is signed out: ships (6) and modules (7).
@@ -248,7 +243,7 @@ func (m *Mod) workSignoutGroup(ctx context.Context, c *corpCEO, g signoutGroup, 
 			now, c.CorpID, g.CharID, g.TypeID, signoutOpen)
 		from, _ := m.letterFrom(ctx, c, mailFromSecurity)
 		m.mailPilot(ctx, g.CharID, from, "Quartermaster: signed-out gear missing",
-			fmt.Sprintf("You signed out %d %s from the corporation's war chest and no longer hold it.<br><br>"+
+			fmt.Sprintf("You signed out %d %s from the corporation's hangars and no longer hold it.<br><br>"+
 				"Put it back in any of the corporation's hangars, or fly it, within %d hours. "+
 				"After that it is counted stolen.", missing, typeName, grace/3600))
 	case watchStolen:
@@ -258,15 +253,15 @@ func (m *Mod) workSignoutGroup(ctx context.Context, c *corpCEO, g signoutGroup, 
 		}
 		value := g.Unit * float64(n)
 		what := fmt.Sprintf("%d %s", n, typeName)
-		letter := fmt.Sprintf("The %s you signed out of the corporation's war chest is gone: "+
+		letter := fmt.Sprintf("The %s you signed out of the corporation's guarded hangars is gone: "+
 			"not held, not returned and not lost in battle. The corporation counts it stolen.", what)
 		if left {
-			letter = fmt.Sprintf("You left the corporation holding the %s you signed out of its war chest. "+
+			letter = fmt.Sprintf("You left the corporation holding the %s you signed out of its hangars. "+
 				"The corporation counts it stolen.", what)
 		}
 		m.punishTheft(ctx, c, theftCase{
 			CharID: g.CharID, Value: value,
-			Deed:    "stole " + what + " from the war chest",
+			Deed:    "stole " + what + " from the corporation hangars",
 			Subject: "Quartermaster: theft",
 			Letter:  letter,
 			Log:     fmt.Sprintf("counts %s signed out to %s stolen", what, m.charNameOr(ctx, g.CharID)),

@@ -28,7 +28,7 @@ import (
 // CEO ticks them, because each touches people or goods in a way an order does not. A head kept from a
 // bot CEO's day was already doing it and goes on (inheritHeads).
 const (
-	headFlagListStock = 1 << iota // Sales: list what is in the Trade and Production hangars
+	headFlagListStock = 1 << iota // Sales: list what is in Sales
 	headFlagApplicant             // any division: recruit for the CEO (applications and headhunting)
 	headFlagStipend               // Finance: pay the Budget order's stipends
 )

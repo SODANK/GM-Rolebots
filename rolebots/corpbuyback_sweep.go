@@ -12,7 +12,7 @@ import (
 // into would never be acquired, so a bid left unfilled past workboardBidStaleSec
 // is taken off the book and the unfilled remainder becomes a requisition: a Sales
 // hauler sweeps the market for it (cheapest sellers first, up to the cap) and
-// delivers it to the Materials division. The shortfall counts pending
+// delivers it to Industry. The shortfall counts pending
 // requisitions (corpShortfallWithin), so the bidder does not bid again while the
 // trip is out. Deep metals stay on their bids, which are raised so miners go deep
 // for them (corpdeep.go).
@@ -52,7 +52,7 @@ func (m *Mod) workboardSweep(ctx context.Context, c *corpCEO) {
 		if isDeepMineral(s.typeID) || !m.workboardWants(ctx, c.CorpID, s.stationID, s.typeID) {
 			continue
 		}
-		if m.reqPending(ctx, c.CorpID, s.typeID, s.stationID, corpDivMaterials) > 0 {
+		if m.reqPending(ctx, c.CorpID, s.typeID, s.stationID, corpDivIndustry) > 0 {
 			continue
 		}
 		if _, err := evedb.CancelMarketOrder(ctx, m.db, s.placer, s.orderID); err != nil {
@@ -61,7 +61,7 @@ func (m *Mod) workboardSweep(ctx context.Context, c *corpCEO) {
 		}
 		m.forgetCorpOrder(ctx, s.orderID)
 		id, err := m.postRequisition(ctx, c, requisition{
-			TypeID: s.typeID, Qty: s.rem, DestStationID: s.stationID, DestFlag: corpDivMaterials,
+			TypeID: s.typeID, Qty: s.rem, DestStationID: s.stationID, DestFlag: corpDivIndustry,
 			Requester: "industry", RefKind: reqWorkboard, RefID: s.stationID,
 			// Inside the patient window, so the desk sends a buyer rather than
 			// placing another bid like the one that just went stale.

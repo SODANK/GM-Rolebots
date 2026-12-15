@@ -12,7 +12,7 @@ import (
 // pickTradeValue). No battleship has traded on this shard and hull basePrices
 // are the old catalogue while minerals trade at two to three times theirs, so
 // such a row fails Margin() > 0 and is never posted. For a hull the corporation
-// builds for itself (a replacement owed, the store shelf, an Armory kit, a
+// builds for itself (a replacement owed, the store shelf, a fleet kit, a
 // department requisition) that is the wrong question: it will own the ship, so
 // the row is valued at cost plus the charter's store markup, what the store
 // lists it at (corpstore.go never undercuts cost).

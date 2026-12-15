@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 
 	evedb "gurimoon/db"
 )
@@ -86,6 +87,63 @@ func researchCopyWage(copyPrice float64) float64 {
 	return math.Max(corpCopyWageMin, math.Floor(corpCopyWageFrac*copyPrice))
 }
 
+// copyKeeps is each corporation's last library plan's Keep, corpID to map[int64]int.
+var copyKeeps sync.Map
+
+func init() { registerCorpForget("copykeeps", func(id int64) { copyKeeps.Delete(id) }) }
+
+func noteCopyKeep(corpID int64, keep map[int64]int) {
+	// A corporation plans one base at a time: each adds the types on its own shelf.
+	all := map[int64]int{}
+	if v, ok := copyKeeps.Load(corpID); ok {
+		for t, n := range v.(map[int64]int) {
+			all[t] = n
+		}
+	}
+	for t, n := range keep {
+		all[t] = n
+	}
+	copyKeeps.Store(corpID, all)
+}
+
+// copyKeep is how many copies of a type a corporation has a use for. Pure.
+func copyKeep(shelf int, saleISK, buysWeek float64) int {
+	return max(shelf, corpCopyShelfFloor) + copySaleTarget(saleISK, buysWeek)
+}
+
+// copyKeepOf is copyKeep as the corporation last planned it; a type it has no plan for is kept for
+// the shelf floor and one batch to sell.
+func copyKeepOf(corpID, bpTypeID int64) int {
+	if v, ok := copyKeeps.Load(corpID); ok {
+		if n, ok := v.(map[int64]int)[bpTypeID]; ok {
+			return n
+		}
+	}
+	return copyKeep(0, 0, 0)
+}
+
+// copiesHeld is how many copies of each type lie in a corporation's offices.
+func (m *Mod) copiesHeld(ctx context.Context, corpID int64) map[int64]int {
+	out := map[int64]int{}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT e.typeID, COUNT(*) FROM crpoffices o
+		  JOIN entity e ON e.locationID = o.itemID AND e.ownerID = o.corporationID
+		  JOIN invBlueprints b ON b.blueprintID = e.itemID AND b.copy = 1
+		 WHERE o.corporationID = ? GROUP BY e.typeID`, corpID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t int64
+		var n int
+		if rows.Scan(&t, &n) == nil {
+			out[t] = n
+		}
+	}
+	return out
+}
+
 // depositResearchProducts runs the hand-over for a member docked somewhere. It reports whether the
 // pilot's copies are the corporation's business (deposited now or held for an office), in which case the
 // caller must not list them on the pilot's own account.
@@ -124,16 +182,19 @@ func (m *Mod) depositResearchProducts(ctx context.Context, b *botRun) bool {
 	// Only copies of the pilot's own originals are research products. A copy bought on escrow to build
 	// from stays with the builder.
 	own := m.ownOriginalTypes(ctx, b.CharID)
+	// No more of a type than the corporation has a use for: the rest stays with the member, whose
+	// own stock then reads full and who makes no more of it.
+	have := m.copiesHeld(ctx, b.CorpID)
 	var copies int
 	var wage float64
 	for _, c := range held {
-		if inUse[c.ItemID] || c.Runs <= 0 || !own[c.TypeID] {
+		if inUse[c.ItemID] || c.Runs <= 0 || !own[c.TypeID] || have[c.TypeID] >= copyKeepOf(b.CorpID, c.TypeID) {
 			continue
 		}
 		res, err := m.db.ExecContext(ctx, `
 			UPDATE entity SET ownerID = ?, locationID = ?, flag = ?
 			 WHERE itemID = ? AND ownerID = ? AND locationID = ? AND flag = 4`,
-			b.CorpID, officeID, corpDivLibrary, c.ItemID, b.CharID, b.StationID)
+			b.CorpID, officeID, corpDivCopies, c.ItemID, b.CharID, b.StationID)
 		if err != nil {
 			m.logBot(b.CharID, logError, "lab", "could not hand a copy to its corporation: %v", err)
 			break
@@ -142,6 +203,7 @@ func (m *Mod) depositResearchProducts(ctx context.Context, b *botRun) bool {
 			continue
 		}
 		copies++
+		have[c.TypeID]++
 		wage += researchCopyWage(m.corpCopyPrice(ctx, b, c.TypeID, c.Runs, c.ME))
 	}
 	if copies == 0 {

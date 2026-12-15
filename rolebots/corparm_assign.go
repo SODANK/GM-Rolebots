@@ -64,13 +64,6 @@ type armSignals struct {
 	Wallet      float64
 	// Towers is the corporation's active tower plans, planned to running.
 	Towers int
-	// Divs is the corporation's hangar snapshot (divBaseNeeds): the stored war chest, the chair's
-	// pins, the divisions a human named and the ones holding stock. A department forms only with
-	// room in it (armFitsHangars).
-	Divs divNeeds
-	// MiningFleet is whether the corporation seats a mining fleet (corpFleetActivities), which
-	// keeps a Fleet Yard whatever its departments.
-	MiningFleet bool
 }
 
 func (s armSignals) directiveShare(a corpArm) float64 {
@@ -543,10 +536,6 @@ func (m *Mod) gatherArmSignals(ctx context.Context, c *corpCEO, facts *CorpFacts
 			s.Towers = len(plans)
 		}
 	}
-	if base, err := m.divBaseNeeds(ctx, c.CorpID); err == nil {
-		s.Divs = base
-	}
-	s.MiningFleet = slices.Contains(corpFleetActivities(facts.Policy), ActMining)
 	return s
 }
 
@@ -785,13 +774,9 @@ func (m *Mod) applyArmRoles(ctx context.Context, cm corpMember, prevGrant uint64
 	if next.Arm != "" {
 		want = armRoles(next.Arm, next.Tier, benched)
 		if corpID != 0 {
-			// Every member works its arm's own hangars (corpdeptdivs.go). A bot only looks: its
-			// take is earned (merit rank, the quartermaster's issue).
-			own := armOwnRoles(m.corpDivs(ctx, corpID), next.Arm)
-			if !cm.Human() {
-				own &= armQueryAll
-			}
-			want |= own
+			// Every member, bot or not, works its arm's own hangars (corphangarlayout.go): query
+			// and take, since the core lets nobody put goods into a hangar they may not take from.
+			want |= armOwnRoles(next.Arm)
 		}
 	}
 	var base uint64

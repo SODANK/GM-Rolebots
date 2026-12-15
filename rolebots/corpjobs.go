@@ -12,7 +12,7 @@ import (
 
 // Corporation jobs, bot side: a contract builder working the board. A builder the module flies takes
 // corporation work the way a human does in the client: it docks at the factory office, picks an open
-// order the library holds a print for and the Materials division can feed, and installs a corporation
+// order the library holds a print for and the Industry hangar can feed, and installs a corporation
 // job (the corporation's print, materials and fee, output delivered to the office). It spends no ISK
 // of its own, and the wage sweep (corpwork.go) pays it on delivery.
 // The install runs the core's own rule (evedb.ResolveStationCorpJob), so a bot is refused for the
@@ -34,7 +34,7 @@ type corpJobSpec struct {
 	ActivityID                  int64
 	Runs                        int
 	// OutFlag is the hangar division the output is delivered into (0 =
-	// Production): the work order's destination (workInstallFlag).
+	// by the kind of job): the work order's destination (workInstallFlag).
 	OutFlag int64
 }
 
@@ -47,9 +47,15 @@ func (m *Mod) installCorpJob(ctx context.Context, b *botRun, s corpJobSpec) (job
 		`SELECT ownerID, locationID, flag FROM entity WHERE itemID = ?`, s.BPItemID).Scan(&bpOwner, &bpLoc, &bpFlag); err != nil {
 		return 0, 0, fmt.Errorf("the library print is gone")
 	}
-	// A library print runs on Materials and delivers to Production, or to the division the order was
-	// asked for (corprequest.go).
-	matFlag, outFlag := int64(corpDivMaterials), int64(corpDivProduct)
+	// A library print runs on Industry's stock and delivers to the division the order was asked for
+	// (corprequest.go), else to Sales; a print comes back to the prints.
+	matFlag, outFlag := int64(corpDivIndustry), int64(corpDivSales)
+	switch s.ActivityID {
+	case 3, 4:
+		outFlag = corpDivOriginals
+	case 5:
+		outFlag = corpDivCopies
+	}
 	if s.OutFlag != 0 && flagDiv(s.OutFlag) != 0 {
 		outFlag = s.OutFlag
 	}
@@ -414,7 +420,7 @@ func (m *Mod) corpWorkFor(ctx context.Context, b *botRun, stationID, officeID, o
 		if chunk > 0 {
 			runs = min(runs, chunk)
 		}
-		matFlag := int64(corpDivMaterials)
+		matFlag := int64(corpDivIndustry)
 		for _, n := range needs {
 			if n.Needed <= 0 {
 				continue
@@ -428,7 +434,7 @@ func (m *Mod) corpWorkFor(ctx context.Context, b *botRun, stationID, officeID, o
 		if runs >= 1 {
 			return &corpWorkChoice{Work: w, Print: p, Runs: runs}, ""
 		}
-		why = "the Materials division cannot feed a single run"
+		why = "the Industry hangar cannot feed a single run"
 	}
 	return nil, why
 }
@@ -460,6 +466,7 @@ func (m *Mod) corpWorkArmFor(ctx context.Context, b *botRun, researchOnly bool) 
 	}
 	// The deputy's refinery chore costs no travel when it is already there.
 	m.corpRefineChore(ctx, b)
+	m.corpMeltChore(ctx, b)
 	// A purchase order first: that money is already in this pilot's wallet.
 	if po, _ := m.openPOFor(ctx, b.CharID); po != nil && po.CorpID == b.CorpID {
 		return m.corpPOArm(ctx, b, po)

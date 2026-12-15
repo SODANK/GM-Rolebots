@@ -402,7 +402,7 @@ func (m *Mod) stripBayEmpty(ctx context.Context, c *corpCEO, p *towerPlan, itemI
 		sort.Slice(items, func(i, j int) bool { return items[i].TypeID < items[j].TypeID })
 		_, _ = m.postHaul(ctx, c, haulLeg{Kind: haulKindBackhaul, PlanID: p.PlanID, FromKind: haulFromStructure,
 			FromID: itemID, FromSystemID: p.SystemID, ToKind: haulToOffice, ToStationID: p.StagingStationID,
-			ToFlag: corpDivProduct, Items: items, PostedBy: "ceo", Note: "emptying a structure before the refit takes it out"})
+			ToFlag: corpDivSales, Items: items, PostedBy: "ceo", Note: "emptying a structure before the refit takes it out"})
 	}
 	return false
 }

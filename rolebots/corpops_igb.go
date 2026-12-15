@@ -57,7 +57,7 @@ func (m *Mod) handleIGBCorpOps(w http.ResponseWriter, r *http.Request) {
 			if refusal := m.drawHumanKit(ctx, g, charID); refusal != "" {
 				banner = refusal
 			} else {
-				banner = "The kit is in your hangar at the Armory's station — the quartermaster has mailed you the details."
+				banner = "The kit is in your hangar at the Fleet Yard's station — the quartermaster has mailed you the details."
 			}
 		}
 	}
@@ -237,7 +237,7 @@ func (m *Mod) writeFleetsPanel(ctx context.Context, b *strings.Builder, pg igbPa
 		switch {
 		case fm != nil && viewerGang != 0 && viewerGang == fm.RealGangID:
 			seat = pg.tint(pg.pal.Green, "aboard")
-			// The seat's kit, when the Armory has one for this capsuleer
+			// The seat's kit, when the Fleet Yard has one for this capsuleer
 			// (corparmory_human.go).
 			if k, why := m.humanKitOffer(ctx, g, viewer); k != nil {
 				seat += "<br>" + igbF3(`<a href="`+esp.IGBHost()+`/corp/ops?kit=`+strconv.FormatInt(g.GangID, 10)+

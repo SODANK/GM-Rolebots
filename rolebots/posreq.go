@@ -544,14 +544,19 @@ func (m *Mod) sweepReqBid(ctx context.Context, c *corpCEO, r *requisition) {
 	}
 }
 
-// fileReqFill moves a bid's fill from division 1 into the line's division and
-// books it.
+// fileReqFill moves a bid's fill from Sales, where the core delivers it, into the line's
+// division and books it. Units the move failed on stay uncredited: the money is booked now and
+// the sorter hands the goods over from Sales on its next pass (serveRequisitions).
 func (m *Mod) fileReqFill(ctx context.Context, c *corpCEO, r *requisition, qty int64, cost float64) {
 	office := m.officeAt(ctx, c.CorpID, r.DestStationID)
-	if office != 0 && r.DestFlag != corpDivMaterials {
-		_, _ = m.moveUnits(ctx, c.CorpID, office, corpDivMaterials, r.TypeID, qty, office, r.DestFlag, c.CorpID)
+	got := qty
+	if office != 0 && r.DestFlag != corpDivSales {
+		if n, err := m.moveUnits(ctx, c.CorpID, office, corpDivSales, r.TypeID, qty, office, r.DestFlag, c.CorpID); err != nil {
+			rlogf("rolebots: corp %d: filing %d of type %d for requisition %d: %v", c.CorpID, qty, r.TypeID, r.ReqID, err)
+			got = n
+		}
 	}
-	r.QtyDone += qty
+	r.QtyDone += got
 	r.Spent += cost
 	now := clock.Unix()
 	if qty > 0 {
@@ -559,7 +564,7 @@ func (m *Mod) fileReqFill(ctx context.Context, c *corpCEO, r *requisition, qty i
 	}
 	_, _ = m.db.ExecContext(ctx, `
 		UPDATE rolebot_corp_requisition SET qtyDone = qtyDone + ?, spent = spent + ?,
-		       progressAt = IF(? > 0, ?, progressAt) WHERE reqID = ?`, qty, cost, qty, now, r.ReqID)
+		       progressAt = IF(? > 0, ?, progressAt) WHERE reqID = ?`, got, cost, qty, now, r.ReqID)
 	m.spendCommit(ctx, "req", r.ReqID, cost)
 	m.corpBook(ctx, c.CorpID, reqLedgerLine(r), -cost, r.TypeID, fmt.Sprintf("%d× %s (%s)", qty, m.typeNameOr(ctx, r.TypeID), r.Requester))
 	m.towerBookReq(ctx, r, cost, qty)

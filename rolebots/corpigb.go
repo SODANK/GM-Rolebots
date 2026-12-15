@@ -159,7 +159,7 @@ func (m *Mod) industryBody(ctx context.Context, r *http.Request, c *corpCEO, cor
 	}
 	if ch.SRPCap > 0 {
 		desk.Rows = append(desk.Rows, []string{"",
-			igbF3("hulls up to " + esp.ISKShort(ch.SRPCap) + " ISK, built for the Armory"), pg.soft("doctrines")})
+			igbF3("hulls up to " + esp.ISKShort(ch.SRPCap) + " ISK, built for the Fleet Yard"), pg.soft("doctrines")})
 	}
 	desk.Rows = append(desk.Rows, []string{"", igbF3(fmt.Sprintf("%d print(s)", library)), pg.soft("library")})
 	if p, err := m.loadCorpPolicy(ctx, corpID); err == nil && p.DirectorID != 0 {
@@ -253,7 +253,7 @@ func (m *Mod) onOfficeDeposit(corpID, charID, itemID, typeID, flag int64) {
 		// free to circulate.
 		m.lockArrivedPrint(ctx, corpID, itemID)
 		m.noteAssignmentDeposit(ctx, corpID, charID, itemID, typeID, flag)
-		// War-chest gear put back signs its sign-out in (corpsignout.go).
+		// Gear put back signs its sign-out in (corpsignout.go).
 		m.signoutReturned(ctx, corpID, charID, itemID)
 	})
 }

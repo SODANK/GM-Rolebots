@@ -178,7 +178,7 @@ func (m *Mod) moveCargoUnitsInto(ctx context.Context, b *botRun, typeID, want, o
 }
 
 // moveCargoUnitsIntoFlag is moveCargoUnitsInto into one flag, such as a corporation
-// office's division (lootdonate.go: Spoils).
+// office's division (lootdonate.go).
 func (m *Mod) moveCargoUnitsIntoFlag(ctx context.Context, b *botRun, typeID, want, ownerID, locationID, flag int64) (int64, error) {
 	if b.StationID == 0 || locationID == 0 {
 		return 0, fmt.Errorf("not docked")

@@ -48,8 +48,8 @@ const (
 	assignMeritPerMISK   = 15.0 // merit per million ISK of reward, on top of the ledger's
 	assignMeritMin       = 10.0
 
-	// The office's division 1: where the buy orders deliver and a deliver assignment counts.
-	assignDeliverFlag = corpDivMaterials
+	// The Industry hangar: where a deliver assignment counts.
+	assignDeliverFlag = corpDivIndustry
 
 	journalBountyRef = 17
 )
@@ -115,7 +115,7 @@ func (m *Mod) getAssignment(ctx context.Context, id int64) (*assignment, error) 
 func (m *Mod) assignmentText(ctx context.Context, a assignment) string {
 	switch a.Kind {
 	case assignDeliver:
-		return fmt.Sprintf("Deliver %d %s to division 1 of our office at %s",
+		return fmt.Sprintf("Deliver %d %s to the Industry hangar of our office at %s",
 			a.Qty, m.typeNameOr(ctx, a.TypeID), m.stationLabel(ctx, a.StationID))
 	case assignBuild:
 		return fmt.Sprintf("Build %d run(s) of %s at %s, as a corporation job from our library",
@@ -532,7 +532,7 @@ func (m *Mod) mailAssignmentOffer(ctx context.Context, c *corpCEO, cm corpMember
 		line(&b, "Accept and those runs are held for you — nobody else may build them.")
 	case assignDeliver:
 		line(&b, "Pays %s on delivery — more than our own buy order.", iskString(math.Floor(a.Reward*pay)))
-		line(&b, "Put the goods into the corporation hangar there, division 1. Every unit you deposit counts.")
+		line(&b, "Put the goods into the corporation hangar there, hangar 4 (Industry). Every unit you deposit counts, less anything you took out of our hangars before.")
 	case assignPatrol:
 		line(&b, "Pays %s when the last bounty lands; every bounty counts toward it.",
 			iskString(math.Floor(a.Reward*pay)))
@@ -724,12 +724,16 @@ func (m *Mod) answerAssignment(ctx context.Context, id int64, accept bool) (*ass
 // corporation office. It counts toward an accepted deliver assignment of that type, station
 // and division.
 func (m *Mod) noteAssignmentDeposit(ctx context.Context, corpID, charID, itemID, typeID, flag int64) {
-	if !assignmentsOn() || flag != assignDeliverFlag {
+	if !assignmentsOn() {
 		return
 	}
 	var qty, officeID int64
 	if err := m.db.QueryRowContext(ctx,
 		`SELECT quantity, locationID FROM entity WHERE itemID = ?`, itemID).Scan(&qty, &officeID); err != nil || qty <= 0 {
+		return
+	}
+	// What the member took out of the corporation's hangars before, it is only bringing back.
+	if qty = m.offsetTaken(ctx, corpID, charID, typeID, qty); qty <= 0 || flag != assignDeliverFlag {
 		return
 	}
 	var stationID int64
@@ -747,6 +751,42 @@ func (m *Mod) noteAssignmentDeposit(ctx context.Context, corpID, charID, itemID,
 		return
 	}
 	m.advanceAssignment(ctx, as[0], qty)
+}
+
+// takenKeepSec is how long goods taken out of an office are held against later deliveries.
+const takenKeepSec = 30 * 86400
+
+// noteTaken records goods a capsuleer took out of one of its corporation's hangars: members of a
+// department may take from its hangars, and the same ore must not be paid for twice.
+func (m *Mod) noteTaken(ctx context.Context, corpID, charID, typeID, qty int64) {
+	if !assignmentsOn() || qty <= 0 {
+		return
+	}
+	now := clock.Unix()
+	_, _ = m.db.ExecContext(ctx, `DELETE FROM rolebot_corp_taken WHERE takenAt < ?`, now-takenKeepSec)
+	if _, err := m.db.ExecContext(ctx, `
+		INSERT INTO rolebot_corp_taken (corporationID, characterID, typeID, qty, takenAt) VALUES (?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty), takenAt = VALUES(takenAt)`,
+		corpID, charID, typeID, qty, now); err != nil {
+		rlogf("rolebots: goods taken corp=%d char=%d type=%d: %v", corpID, charID, typeID, err)
+	}
+}
+
+// offsetTaken sets a deposit against what the member took out and answers what is left of it.
+func (m *Mod) offsetTaken(ctx context.Context, corpID, charID, typeID, qty int64) int64 {
+	var taken int64
+	if m.db.QueryRowContext(ctx, `
+		SELECT qty FROM rolebot_corp_taken WHERE corporationID = ? AND characterID = ? AND typeID = ? AND takenAt >= ?`,
+		corpID, charID, typeID, clock.Unix()-takenKeepSec).Scan(&taken) != nil || taken <= 0 {
+		return qty
+	}
+	off := min(taken, qty)
+	if _, err := m.db.ExecContext(ctx, `
+		UPDATE rolebot_corp_taken SET qty = GREATEST(qty - ?, 0) WHERE corporationID = ? AND characterID = ? AND typeID = ?`,
+		off, corpID, charID, typeID); err != nil {
+		return qty - off
+	}
+	return qty - off
 }
 
 // noteAssignmentBuild is the wage sweep's half: runs of a work order the member delivered.

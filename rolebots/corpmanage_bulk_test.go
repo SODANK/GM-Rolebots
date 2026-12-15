@@ -82,52 +82,6 @@ func TestOverlayPosition(t *testing.T) {
 	}
 }
 
-func TestHangarPlan(t *testing.T) {
-	saved := [3]bool{fleetArmoryOn.Load(), fleetYardOn.Load(), lootSpoilsOn.Load()}
-	fleetArmoryOn.Store(true)
-	fleetYardOn.Store(true)
-	lootSpoilsOn.Store(true)
-	defer func() {
-		fleetArmoryOn.Store(saved[0])
-		fleetYardOn.Store(saved[1])
-		lootSpoilsOn.Store(saved[2])
-	}()
-	base := divNeeds{Have: map[divPurpose]int{}, DeskClaimed: map[int]bool{}, HumanNamed: map[int]bool{4: true, 7: true},
-		Occupied: map[int]bool{}, Pin: map[divPurpose]int{}}
-	want, owner, chest := hangarPlan([]corpArm{armIndustry, armMining, armSecurity}, false, false, base)
-	if want[1] != "[IND] Materials" || want[3] != "[IND] Production" || owner[2] != armResearch {
-		t.Errorf("desk names: %v", want)
-	}
-	if want[corpDivLogisticsNo] != "[LOG] Logistics" {
-		t.Errorf("Logistics: %q", want[corpDivLogisticsNo])
-	}
-	// The chair's own names give way: 4 and 7 are borrowed for the war chest.
-	if chest[purArmory] != 4 || owner[4] != armSecurity || !strings.Contains(want[4], "Armory") {
-		t.Errorf("armory: chest %v, want %v", chest, want)
-	}
-	if chest[purYard] == 0 || owner[chest[purYard]] != armMining {
-		t.Errorf("yard: chest %v, owners %v", chest, owner)
-	}
-}
-
-func TestHangarRowStatus(t *testing.T) {
-	for _, c := range []struct {
-		cur, want, status string
-		change            bool
-	}{
-		{"", "", "free", false},
-		{"Junk", "", "not needed", false},
-		{"[IND] Production", "[IND] Production", "ready", false},
-		{"", "[IND] Production", "will be created", true},
-		{"Production", "[IND] Production", "will be renamed", true},
-		{"My Stuff", "[SEC] Armory", "your name, will be replaced", true},
-	} {
-		if s, ch := hangarRowStatus(c.cur, c.want); s != c.status || ch != c.change {
-			t.Errorf("%q→%q: %q %v", c.cur, c.want, s, ch)
-		}
-	}
-}
-
 func TestChairTitles(t *testing.T) {
 	if k := chairHeadKey(armResearch, nil); k != tkHeadResearch {
 		t.Errorf("research head: %q", k)

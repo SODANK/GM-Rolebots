@@ -8,7 +8,7 @@ package rolebots
 // there. The pair is a supply pact (rolebot_alliance_supply, one per supplier). The supplier's business
 // pass (allianceSupplyShip, before its stock is listed) posts a 'supply' haul leg carrying the ore and
 // minerals the buyer wants from its office hangar to the buyer's factory office; the stock on an open
-// leg is held back from the market (supplyReserved). The carrier unloads into the buyer's Materials
+// leg is held back from the market (supplyReserved). The carrier unloads into the buyer's Industry hangar
 // division and the buyer pays per unit at the pact's price, half way between its own buyback bid and
 // full value (supplyPriceFrac): better than the market's bid for the seller, cheaper than the market's
 // ask for the buyer, and no broker or tax for either. A buyer that cannot pay supplyMissLimit times
@@ -119,7 +119,7 @@ func supplyPick(stock, want map[int64]int64, vol, value map[int64]float64, maxM3
 			continue
 		}
 		room -= float64(qty) * math.Max(vol[t], 0.01)
-		out = append(out, haulItem{TypeID: t, Qty: qty, Flag: flagHangar})
+		out = append(out, haulItem{TypeID: t, Qty: qty, Flag: corpDivIndustry})
 	}
 	return out
 }
@@ -335,7 +335,7 @@ func (m *Mod) allianceSupplyShip(ctx context.Context, c *corpCEO) {
 		  FROM crpoffices o
 		  JOIN entity e ON e.locationID = o.itemID AND e.ownerID = o.corporationID AND e.flag = ? AND e.singleton = 0
 		 WHERE o.corporationID = ? AND e.typeID IN (`+int64CSV(types)+`)
-		 GROUP BY o.stationID, o.itemID, e.typeID`, flagHangar, c.CorpID)
+		 GROUP BY o.stationID, o.itemID, e.typeID`, corpDivIndustry, c.CorpID)
 	if err != nil {
 		return
 	}
@@ -381,8 +381,8 @@ func (m *Mod) allianceSupplyShip(ctx context.Context, c *corpCEO) {
 	}
 	buyer := corpNameOf(ctx, m.db, p.Buyer)
 	if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindSupply, PlanID: c.CorpID,
-		FromKind: haulFromOffice, FromID: best.office, FromStationID: best.station, FromFlag: flagHangar,
-		ToKind: haulToYard, ToID: p.Buyer, ToStationID: p.BuyerStation, ToFlag: corpDivMaterials,
+		FromKind: haulFromOffice, FromID: best.office, FromStationID: best.station, FromFlag: corpDivIndustry,
+		ToKind: haulToYard, ToID: p.Buyer, ToStationID: p.BuyerStation, ToFlag: corpDivIndustry,
 		Items: bestItems, PostedBy: "supply",
 		Note: fmt.Sprintf("materials for %s's factory (alliance supply)", buyer)}); err != nil {
 		m.logBot(c.CharID, logError, "ceo", "supply leg: %v", err)
@@ -425,7 +425,7 @@ func (m *Mod) supplyReserved(ctx context.Context, corpID int64) map[[2]int64]int
 // ── the delivery ────────────────────────────────────────────────────────────
 
 // allianceSupplyDeliver is a supply leg's unload at the builder's factory: the cargo changes hands into
-// the builder's Materials division and the builder pays the pact's price for what landed.
+// the builder's Industry hangar and the builder pays the pact's price for what landed.
 func (m *Mod) allianceSupplyDeliver(ctx context.Context, b *botRun, l *haulLeg) (int64, error) {
 	office := m.officeAt(ctx, l.ToID, l.ToStationID)
 	if office == 0 {

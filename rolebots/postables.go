@@ -52,7 +52,7 @@ func (m *Mod) saveStarbasePower(ctx context.Context, on bool) error {
 	return nil
 }
 
-// Logistics' division, beside the industry desk's 1-3 (corpfactory.go): division 6 is the
+// Logistics' division, one of the seven (corphangarlayout.go): division 6 is the
 // staging shelf for a tower's kit (the tower, its structures, its ammunition) and its fuel.
 // Fuel had division 7 of its own in earlier builds (corpDivFuelOld); migrateLogisticsDivision
 // moved it here.
@@ -61,15 +61,7 @@ const (
 	corpDivFuel     = corpDivStarbase
 	// corpDivFuelOld is where earlier builds kept fuel (division 7).
 	corpDivFuelOld = 121
-	// corpDivLogisticsNo is Logistics' division by number (corpDivStarbase).
-	corpDivLogisticsNo = 6
 )
-
-var starbaseDivisionNames = map[int]string{6: "Logistics"}
-
-// legacyStarbaseDivisionNames are the names earlier builds gave divisions 6 and 7: still the
-// module's to rename.
-var legacyStarbaseDivisionNames = []string{"Starbase Kit", "Fuel"}
 
 // towerFuelTypesV is every type a control tower burns or holds for reinforcement
 // (invControlTowerResources), loaded once at start: the kit and the fuel share one division, so
@@ -353,7 +345,10 @@ func ensureStarbaseTables(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("ensureStarbaseTables: %w", err)
 		}
 	}
-	return migrateLogisticsDivision(ctx, db)
+	if err := migrateLogisticsDivision(ctx, db); err != nil {
+		return err
+	}
+	return migrateHangarLayout(ctx, db) // after the Fuel hangar has folded away
 }
 
 const settingLogisticsDivisionDone = "rolebots.migrate.logisticsDivision"

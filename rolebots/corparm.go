@@ -462,9 +462,9 @@ func armHeadTitle(a corpArm) string {
 const armIndustryRoles = corp.RoleFactoryManager | armQueryAll
 
 // armCorpJobGate is the corporation-job gate itself (db.ResolveStationCorpJob): Factory
-// Manager with query on Materials, Library and Production.
+// Manager with query on the prints, Industry and Sales.
 const armCorpJobGate = corp.RoleFactoryManager |
-	corp.RoleHangarCanQuery1 | corp.RoleHangarCanQuery2 | corp.RoleHangarCanQuery3
+	corp.RoleHangarCanQuery1 | corp.RoleHangarCanQuery2 | corp.RoleHangarCanQuery3 | corp.RoleHangarCanQuery4
 
 // armRoleMask is every bit the arm pass ever grants; armRoleDelta never touches a bit outside
 // it. armHangarRoles covers armOwnRoles, which differ per corporation.

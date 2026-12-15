@@ -895,8 +895,9 @@ func (m *Mod) printMoveStep(ctx context.Context, b *botRun) error {
 		return finish("lost its corporation's print on the way")
 	}
 	if _, err := m.db.ExecContext(ctx, `
-		UPDATE entity SET locationID = ?, flag = ? WHERE itemID = ? AND ownerID = ? AND locationID = ?`,
-		toOffice, corpDivLibrary, mv.ItemID, mv.CorpID, loc); err != nil {
+		UPDATE entity e SET e.flag = `+corpShelfFlagSQL+`, e.locationID = ?
+		 WHERE e.itemID = ? AND e.ownerID = ? AND e.locationID = ?`,
+		toOffice, mv.ItemID, mv.CorpID, loc); err != nil {
 		return err
 	}
 	if target != mv.To {

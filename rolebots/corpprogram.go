@@ -178,7 +178,7 @@ func (m *Mod) programYardStation(ctx context.Context, corpID int64) int64 {
 }
 
 // programOffice is the yard's station and the corporation's office there: where parts
-// land, are moved to Materials, and the hull is built.
+// land, stand in Industry, and the hull is built.
 func (m *Mod) programOffice(ctx context.Context, p *corpProgram) (stationID, officeID int64) {
 	if p == nil || p.YardStationID == 0 {
 		return 0, 0
@@ -396,7 +396,7 @@ func (m *Mod) ceoProgram(ctx context.Context, c *corpCEO, ch Charter, facts *Cor
 		missing = own
 		if len(missing) > 0 && m.openFundFor(ctx, c.CorpID, fundKindProgram) == nil {
 			// Cheapest print first: the sooner one part line is building, the
-			// sooner the yard's Materials division starts filling.
+			// sooner the yard's Industry hangar starts filling.
 			best, bestValue := missing[0], math.Inf(1)
 			for _, pt := range missing {
 				if v := evedb.TypeValueOf(ctx, m.db, pt.BPTypeID).Value; v > 0 && v < bestValue {
@@ -410,15 +410,12 @@ func (m *Mod) ceoProgram(ctx context.Context, c *corpCEO, ch Charter, facts *Cor
 			}
 		}
 	case programStageComponents, programStageBuilding:
-		// Parts that landed in Production go to Materials, where the hull job
-		// consumes them; the lister never sells them (ceoOutput).
+		// Parts stand in Industry, where the hull job consumes them; the sorter files any that
+		// were bought there, and the lister never sells them (hangarBook.Parts).
 		onHand := map[int64]int64{}
 		done := true
 		for _, pt := range parts {
-			if inProd := m.corpStockOf(ctx, c.CorpID, officeID, pt.ComponentTypeID, corpOrderProduct, corpDivProduct); inProd > 0 {
-				m.moveCorpStock(ctx, c.CorpID, officeID, pt.ComponentTypeID, corpDivProduct, corpDivMaterials, inProd)
-			}
-			have := m.corpStockOf(ctx, c.CorpID, officeID, pt.ComponentTypeID, corpOrderProduct, corpDivMaterials)
+			have := m.corpStockOf(ctx, c.CorpID, officeID, pt.ComponentTypeID, corpOrderProduct, corpDivIndustry)
 			onHand[pt.ComponentTypeID] = have
 			if have != pt.Delivered {
 				_, _ = m.db.ExecContext(ctx, `UPDATE rolebot_program_parts SET delivered = ? WHERE programID = ? AND componentTypeID = ?`,
@@ -428,12 +425,12 @@ func (m *Mod) ceoProgram(ctx context.Context, c *corpCEO, ch Charter, facts *Cor
 				done = false
 			}
 		}
-		hullOnHand := m.corpStockOf(ctx, c.CorpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivMaterials) > 0
+		hullOnHand := m.corpStockOf(ctx, c.CorpID, officeID, p.HullTypeID, corpOrderProduct, corpDivSales, corpDivIndustry) > 0
 		next := programStageFrom(p.Stage, true, true, done, hullOnHand)
 		if next == programStageBuilding && p.Stage == programStageComponents {
-			m.setProgramStage(ctx, c, p, next, "every component is in the yard's Materials division")
+			m.setProgramStage(ctx, c, p, next, "every component is in the yard's Industry hangar")
 		} else if next == programStageDelivered {
-			m.setProgramStage(ctx, c, p, next, "the hull is in the yard's Production division")
+			m.setProgramStage(ctx, c, p, next, "the hull is in the yard's Industry hangar")
 		} else if clock.Unix()-m.lastCEOActionAt(ctx, c.CorpID, "programwait") >= programLogEverySec {
 			short := partsShort(parts, onHand)
 			m.ceoLog(ctx, c, powerProduction, "programwait", p.HullTypeID, float64(len(short)),
@@ -548,7 +545,7 @@ func (m *Mod) programDemand(ctx context.Context, corpID int64) []buildPlanRow {
 		if sp.BPTypeID == 0 || !m.libraryCanBuild(ctx, corpID, sp.BPTypeID) {
 			continue
 		}
-		onHand := m.corpStockOf(ctx, corpID, officeID, sp.ComponentTypeID, corpOrderProduct, corpDivMaterials, corpDivProduct)
+		onHand := m.corpStockOf(ctx, corpID, officeID, sp.ComponentTypeID, corpOrderProduct, corpDivIndustry, corpDivSales)
 		if short := sp.Needed - sp.Delivered - onHand; short > 0 {
 			out = append(out, buildPlanRow{BPTypeID: sp.BPTypeID, ProductTypeID: sp.ComponentTypeID,
 				Wanted: int(short), Priority: programPriority, Purpose: programPurpose})
@@ -566,7 +563,7 @@ func (m *Mod) programDemand(ctx context.Context, corpID int64) []buildPlanRow {
 	onHand := map[int64]int64{}
 	for _, pt := range parts {
 		onHand[pt.ComponentTypeID] = m.corpStockOf(ctx, corpID, officeID, pt.ComponentTypeID, corpOrderProduct,
-			corpDivMaterials, corpDivProduct)
+			corpDivIndustry, corpDivSales)
 	}
 	for _, pt := range parts {
 		if pt.SupplierCorpID != 0 && pt.SupplierCorpID != corpID {
@@ -578,7 +575,7 @@ func (m *Mod) programDemand(ctx context.Context, corpID int64) []buildPlanRow {
 		}
 	}
 	if p.Stage == programStageBuilding && len(partsShort(parts, onHand)) == 0 &&
-		m.corpStockOf(ctx, corpID, officeID, p.HullTypeID, corpOrderProduct, corpDivProduct, corpDivMaterials) == 0 {
+		m.corpStockOf(ctx, corpID, officeID, p.HullTypeID, corpOrderProduct, corpDivSales, corpDivIndustry) == 0 {
 		out = append(out, buildPlanRow{BPTypeID: p.HullBPTypeID, ProductTypeID: p.HullTypeID,
 			Wanted: 1, Priority: programPriority, Purpose: programPurpose})
 	}
@@ -586,7 +583,7 @@ func (m *Mod) programDemand(ctx context.Context, corpID int64) []buildPlanRow {
 }
 
 // programPartTypes is the component types of the corporation's open program:
-// the output lister leaves them alone, and the yard moves them to Materials.
+// the output lister leaves them alone, and the sorter keeps them in Industry.
 func (m *Mod) programPartTypes(ctx context.Context, corpID int64) map[int64]bool {
 	out := map[int64]bool{}
 	rows, err := m.db.QueryContext(ctx, `

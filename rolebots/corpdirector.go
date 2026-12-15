@@ -2,14 +2,12 @@ package rolebots
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"math"
 
 	"gurimoon/corp"
 	evedb "gurimoon/db"
-	"gurimoon/esp"
 )
 
 // The Director of Industry runs a corporation's factories and heads its
@@ -24,34 +22,34 @@ import (
 //   - a deputy for chores the module must fly (a human director keeps the title).
 
 const (
-	corpBuilderPer        = 6
-	directorKeepSec       = 14 * 86400
-	directorOutscore      = 1.3
-	directorSalaryEvery   = 7 * 86400
-	corpIndustryDirector  = "Director of Industry"
-	corpIndustryRolesBase = corp.RoleFactoryManager | corp.RoleHangarCanQuery1 |
-		corp.RoleHangarCanQuery2 | corp.RoleHangarCanQuery3
+	corpBuilderPer       = 6
+	directorKeepSec      = 14 * 86400
+	directorOutscore     = 1.3
+	directorSalaryEvery  = 7 * 86400
+	corpIndustryDirector = "Director of Industry"
+	// The factory's own hangars: Originals, Copies and Industry.
+	corpIndustryRolesBase = corp.RoleFactoryManager | corp.RoleHangarCanQuery2 |
+		corp.RoleHangarCanQuery3 | corp.RoleHangarCanQuery4
 )
 
 // directorRoles is what the Director of Industry holds: the factory, the
-// slot rentals, a trading role, and query+take on Materials, the Library and
-// Production.
+// slot rentals, a trading role, and query+take on the prints and Industry. Sales as
+// well: the core sells only from a hangar the placer may take from (corporders.go).
 const directorRoles = corpIndustryRolesBase | corp.RoleCanRentFactorySlot |
-	corp.RoleCanRentResearchSlot | corp.RoleTrader |
-	corp.RoleHangarCanTake1 | corp.RoleHangarCanTake2 | corp.RoleHangarCanTake3
+	corp.RoleCanRentResearchSlot | corp.RoleTrader | corp.RoleHangarCanQuery1 | directorTakeRoles
 
 // directorTakeRoles are the take bits a new human director waits for.
 const directorTakeRoles = corp.RoleHangarCanTake1 | corp.RoleHangarCanTake2 |
-	corp.RoleHangarCanTake3
+	corp.RoleHangarCanTake3 | corp.RoleHangarCanTake4
 
 // builderRoles is what a Factory Administrator holds (corpindseats.go).
 const builderRoles = corpIndustryRolesBase
 
-// deputyRoles is an administrator's plus a trading role and take on the
-// divisions output is listed from, so the deputy can place corporation orders
+// deputyRoles is an administrator's plus a trading role, take on Sales, which
+// output is listed from, and on Industry, so the deputy can place corporation orders
 // when other slots are full (corporders.go, db.ResolveMarketAccount).
 const deputyRoles = builderRoles | corp.RoleTrader |
-	corp.RoleHangarCanTake3 | corp.RoleHangarCanTake4 | corp.RoleHangarCanTake5
+	corp.RoleHangarCanQuery1 | corp.RoleHangarCanTake1 | corp.RoleHangarCanTake4
 
 // industryCand is one member as the industry pass scores it.
 type industryCand struct {
@@ -200,41 +198,8 @@ func (m *Mod) ceoIndustryStaff(ctx context.Context, c *corpCEO, ch Charter, fact
 	// Roles. Only bits this pass granted are ever taken back (grants).
 	grants := m.loadIndustryGrants(ctx, c.CorpID)
 	for _, cd := range cands {
-		want := uint64(0)
-		switch {
-		case cd.CharID == director && cd.Human && cd.Days < officerTenureDays:
-			// The take roles open the library to carrying prints out; a
-			// director that new runs the factory without them.
-			want = directorRoles &^ directorTakeRoles
-		case cd.CharID == director && cd.Human:
-			// The head of a division holds Director (headHoldsDirector): Management asks for it.
-			want = directorRoles | corp.RoleDirector
-		case cd.CharID == director:
-			want = directorRoles
-		case cd.CharID == deputy:
-			// The deputy flies the chores and places corporation orders when the CEO's
-			// slots are full (corporders.go); the core's market account needs a trading role.
-			want = deputyRoles
-		default:
-			want = indSeatRoles(seats[cd.CharID], cd.Human, cd.Days)
-			// A bot Sales Agent also sells the Spoils (corpspoils.go), which the core's sale
-			// draws only from a division it may take from. stripGuardedTake keeps a human off it.
-			if seats[cd.CharID] == seatSales {
-				if d := m.corpDivs(ctx, c.CorpID).Div(purSpoils); d > 0 {
-					want |= divTakeBit(d) | divQueryBit(d)
-				}
-			}
-		}
-		want = m.stripGuardedTake(ctx, c.CorpID, cd.CharID, want)
-		prev := grants[cd.CharID]
-		next, granted := industryRoleUpdate(cd.Roles, prev, want)
-		if next != cd.Roles {
-			if err := m.setMemberRoles(ctx, cd.CharID, next); err != nil {
-				return fmt.Errorf("industry roles %d: %w", cd.CharID, err)
-			}
-		}
-		if granted != prev {
-			m.saveIndustryGrant(ctx, c.CorpID, cd.CharID, granted)
+		if err := m.grantIndustryRoles(ctx, c.CorpID, cd, director, deputy, seats[cd.CharID], grants[cd.CharID]); err != nil {
+			return err
 		}
 	}
 
@@ -267,8 +232,78 @@ func (m *Mod) ceoIndustryStaff(ctx context.Context, c *corpCEO, ch Charter, fact
 	if err := m.saveCorpPolicyRow(ctx, p); err != nil {
 		return err
 	}
-	m.nameCorpDivisions(ctx, c.CorpID, facts.Name,
-		deskDivisionNames(m.corpArmsNow(ctx, c.CorpID, facts), tradeDeskTagged(facts.Policy.Tags)))
+	return nil
+}
+
+// industrySeatRoles is what one member's place at the industry desk lets it hold. Pure.
+func industrySeatRoles(cd industryCand, director, deputy int64, seat string) uint64 {
+	switch {
+	case cd.CharID == director && cd.Human && cd.Days < officerTenureDays:
+		// The take roles open the library to carrying prints out; a
+		// director that new runs the factory without them.
+		return directorRoles &^ directorTakeRoles
+	case cd.CharID == director && cd.Human:
+		// The head of a division holds Director (headHoldsDirector): Management asks for it.
+		return directorRoles | corp.RoleDirector
+	case cd.CharID == director:
+		return directorRoles
+	case cd.CharID == deputy:
+		// The deputy flies the chores and places corporation orders when the CEO's
+		// slots are full (corporders.go); the core's market account needs a trading role.
+		return deputyRoles
+	}
+	return indSeatRoles(seat, cd.Human, cd.Days)
+}
+
+// grantIndustryRoles writes one member's desk roles, taking back only what the desk gave.
+func (m *Mod) grantIndustryRoles(ctx context.Context, corpID int64, cd industryCand, director, deputy int64,
+	seat string, prev uint64) error {
+	want := m.stripGuardedTake(ctx, corpID, cd.CharID, industrySeatRoles(cd, director, deputy, seat))
+	next, granted := industryRoleUpdate(cd.Roles, prev, want)
+	if next != cd.Roles {
+		if err := m.setMemberRoles(ctx, cd.CharID, next); err != nil {
+			return fmt.Errorf("industry roles %d: %w", cd.CharID, err)
+		}
+	}
+	if granted != prev {
+		m.saveIndustryGrant(ctx, corpID, cd.CharID, granted)
+	}
+	return nil
+}
+
+// refreshIndustryRoles brings the sitting Director, deputy and seat holders' roles in line with what
+// their seats hold today, without dealing the seats again: the staffing pass is weekly, and a Sales
+// Agent without take on Sales can sell nothing until then (corphangars.go).
+func (m *Mod) refreshIndustryRoles(ctx context.Context, corpID int64) error {
+	if _, human := humanChaired(corpID); human {
+		return nil // a person deals these by hand
+	}
+	p, err := m.loadCorpPolicy(ctx, corpID)
+	if err != nil {
+		return err
+	}
+	seats := map[int64]string{}
+	for _, r := range m.indSeatsOf(ctx, corpID) {
+		seats[r.CharID] = r.Seat
+	}
+	grants := m.loadIndustryGrants(ctx, corpID)
+	if len(seats) == 0 && len(grants) == 0 && p.DirectorID == 0 && p.DeputyID == 0 {
+		return nil
+	}
+	members, err := m.corpMembers(ctx, corpID, m.corpCEOID(ctx, corpID))
+	if err != nil {
+		return err
+	}
+	now := win32Now()
+	for _, cm := range members {
+		if !cm.Eligible() || (seats[cm.CharID] == "" && grants[cm.CharID] == 0 && cm.CharID != p.DirectorID && cm.CharID != p.DeputyID) {
+			continue
+		}
+		cd := industryCand{CharID: cm.CharID, Human: cm.Human(), Roles: cm.Roles, Days: tenureDays(cm.Since, now)}
+		if err := m.grantIndustryRoles(ctx, corpID, cd, p.DirectorID, p.DeputyID, seats[cm.CharID], grants[cm.CharID]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -313,39 +348,6 @@ func (m *Mod) benchedBuilders(ctx context.Context, corpID int64) map[int64]bool 
 		}
 	}
 	return out
-}
-
-// nameCorpDivisions writes the desks' names (deskDivisionNames) on divisions
-// nobody else named. A division already carrying one of the desk names is the
-// module's to rename; anything else is a human's and is left alone.
-func (m *Mod) nameCorpDivisions(ctx context.Context, corpID int64, corpName string, names map[int]string) {
-	for div, want := range names {
-		// Named for the arm that owns the slot (corpdeptdivs.go).
-		want = taggedDivName(deskDivArm[div], want)
-		col := fmt.Sprintf("division%d", div)
-		var cur sql.NullString
-		if err := m.db.QueryRowContext(ctx,
-			`SELECT `+col+` FROM corporation WHERE corporationID = ?`, corpID).Scan(&cur); err != nil {
-			continue
-		}
-		if cur.Valid && cur.String == want {
-			continue
-		}
-		owned := !cur.Valid || cur.String == ""
-		owned = owned || moduleDivisionName(cur.String)
-		if !owned {
-			continue // a human named it; it is theirs
-		}
-		if _, err := m.db.ExecContext(ctx,
-			`UPDATE corporation SET `+col+` = ? WHERE corporationID = ?`, want, corpID); err != nil {
-			continue
-		}
-		var old any
-		if cur.Valid {
-			old = cur.String
-		}
-		pushCorpChanged(corpID, corpName, esp.CorpFieldChange{Column: col, Old: old, New: want})
-	}
 }
 
 // corpDirectorOf is a corporation's Industry Director (0 for none).

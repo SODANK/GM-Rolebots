@@ -37,10 +37,9 @@ const (
 		corp.RoleHangarCanQuery7 | corp.RoleHangarCanTake6 |
 		corp.RoleCanRentFactorySlot | corp.RoleCanRentResearchSlot
 	meritLeadRoles = meritSeniorRoles | corp.RoleTrader
-	// Never Take on division 1 (Materials): a deliver assignment
-	// (corpassign.go) is paid for what lands there, and a member who could
-	// take it back out could be paid for the same stack twice.
-	meritVeteranRoles = meritLeadRoles | corp.RoleHangarCanTake3
+	// No rank opens a hangar but Logistics: take comes with the department that works it
+	// (armOwnRoles).
+	meritVeteranRoles = meritLeadRoles
 
 	// meritBenchedStrip is what a benched member does not get while the bench
 	// runs: the bench (corpwork.go) is a ban from corporation work.

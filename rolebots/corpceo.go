@@ -1044,9 +1044,8 @@ func (m *Mod) ceoThink(ctx context.Context, c *corpCEO) error {
 			m.logBot(c.CharID, logError, "ceo", "%s: %v", ceoPowerLabel[power], err)
 		}
 	}
-	// The war chest first (corpdivisions.go): an Armory standing in a
-	// division a desk now needs moves out before any desk writes there.
-	run(powerRoles, func() error { return m.ensureCorpDivisions(ctx, c, facts) })
+	// The hangars' names and who may use them, before any desk works out of them (corphangars.go).
+	run(powerRoles, func() error { m.hangarUpkeep(ctx, c); return nil })
 	run(powerIdentity, func() error { return m.ceoIdentity(ctx, c, facts, ch) })
 	run(powerDirective, func() error { return m.ceoDirective(ctx, c, ch) })
 	// Diplomacy is the Director of Diplomacy's when there is one
@@ -1091,10 +1090,10 @@ func (m *Mod) ceoThink(ctx context.Context, c *corpCEO) error {
 	// After production (which reconciles the library the T2 desk reads) and
 	// before shares: towers are capital the dividend must not have spent.
 	run(powerStarbase, func() error { return m.ceoStarbase(ctx, c, ch) })
-	// The Armory and Fleet Yard (corparmory.go): kits for the doctrine's seats
+	// The Fleet Yard (corparmory.go): kits for the doctrine's seats
 	// and the mining op's hauler, bought through the requisition desk.
 	run(powerProduction, func() error { return m.quartermasterChore(ctx, c, ch, facts) })
-	// What capsuleers took from the war chest: back, lost, or stolen (corpsignout.go).
+	// What capsuleers took from the guarded hangars: back, lost, or stolen (corpsignout.go).
 	run(powerProduction, func() error { return m.signoutChore(ctx, c) })
 	// Last: what the owners are paid comes out of what every other power left.
 	run(powerShares, func() error { return m.ceoShares(ctx, c, ch, review) })

@@ -2,6 +2,7 @@ package rolebots
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -194,10 +195,12 @@ func (m *Mod) chairOrderPlacer(ctx context.Context, corpID, hand int64) int64 {
 	}
 	sales := m.corpHeads(ctx, corpID)[armSales].CharID
 	var first, second, rest []int64
+	takes := map[int64]bool{}
 	for _, cm := range members {
 		if cm.Human() || !cm.Enabled || !(holdsDirector(cm.Roles) || holdsTrader(cm.Roles)) {
 			continue
 		}
+		takes[cm.CharID] = takesSales(cm.Roles)
 		switch cm.CharID {
 		case sales:
 			first = append(first, cm.CharID)
@@ -207,7 +210,18 @@ func (m *Mod) chairOrderPlacer(ctx context.Context, corpID, hand int64) int64 {
 			rest = append(rest, cm.CharID)
 		}
 	}
-	for _, id := range append(append(first, second...), rest...) {
+	// Whoever may take from Sales first: selling needs it, buying does not.
+	cands := append(append(first, second...), rest...)
+	slices.SortStableFunc(cands, func(a, b int64) int {
+		switch {
+		case takes[a] == takes[b]:
+			return 0
+		case takes[a]:
+			return -1
+		}
+		return 1
+	})
+	for _, id := range cands {
 		if m.freeOrderSlots(ctx, id) > corpOrderSlotKeep {
 			return id
 		}

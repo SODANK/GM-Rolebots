@@ -258,7 +258,7 @@ func (m *Mod) supplyProgramParts(ctx context.Context, c *corpCEO, ch Charter) {
 		var items []haulItem
 		yard := ps[0]
 		for _, p := range ps {
-			onHand := m.corpStockOf(ctx, c.CorpID, officeID, p.ComponentTypeID, corpOrderProduct, corpDivProduct)
+			onHand := m.corpStockOf(ctx, c.CorpID, officeID, p.ComponentTypeID, corpOrderProduct, corpDivIndustry)
 			if onHand <= 0 {
 				continue
 			}
@@ -266,14 +266,14 @@ func (m *Mod) supplyProgramParts(ctx context.Context, c *corpCEO, ch Charter) {
 			if left <= 0 {
 				continue
 			}
-			items = append(items, haulItem{TypeID: p.ComponentTypeID, Qty: min(onHand, left), Flag: corpDivProduct})
+			items = append(items, haulItem{TypeID: p.ComponentTypeID, Qty: min(onHand, left), Flag: corpDivIndustry})
 		}
 		if len(items) == 0 {
 			continue
 		}
 		if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindProgram, PlanID: programID,
-			FromKind: haulFromOffice, FromID: officeID, FromStationID: stationID, FromFlag: corpDivProduct,
-			ToKind: haulToYard, ToID: yard.YardCorpID, ToStationID: yard.YardStationID, ToFlag: corpDivMaterials,
+			FromKind: haulFromOffice, FromID: officeID, FromStationID: stationID, FromFlag: corpDivIndustry,
+			ToKind: haulToYard, ToID: yard.YardCorpID, ToStationID: yard.YardStationID, ToFlag: corpDivIndustry,
 			Items: items, PostedBy: "program",
 			Note: fmt.Sprintf("components for %s's %s", ownerNameOf(ctx, m.db, yard.YardCorpID), m.typeNameOr(ctx, yard.HullTypeID))}); err != nil {
 			m.logBot(c.CharID, logError, "ceo", "program leg: %v", err)

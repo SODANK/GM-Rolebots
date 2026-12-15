@@ -153,6 +153,9 @@ type libraryPlanOut struct {
 	// Retire is open research orders whose print has reached the level
 	// research pays for: the board withdraws them.
 	Retire []corpWork
+	// Keep is how many copies of each type the corporation has a use for, its shelf's and its
+	// sale stock's: members hand in no more than that (corpresearchdeposit.go).
+	Keep map[int64]int
 }
 
 // researchMat is one material a run of a print consumes in full, priced.
@@ -359,6 +362,11 @@ func planLibraryWork(in libraryPlanIn) libraryPlanOut {
 		}
 		s.Score = float64(max(s.Demand, 1)) * math.Max(in.Value[t], 1)
 		stocked = append(stocked, s)
+	}
+
+	out.Keep = make(map[int64]int, len(order))
+	for _, t := range order {
+		out.Keep[t] = copyKeep(shelves[t].Target, in.SaleDemand[t], in.SaleBuysWeek[t])
 	}
 
 	// Copies: starved types first, then the shelf by demand × value.
@@ -885,6 +893,7 @@ func (m *Mod) postLibraryPlan(ctx context.Context, c *corpCEO, ch Charter, stati
 		in.ResearchCap = elsewhere + researchShare
 	}
 	plan := planLibraryWork(in)
+	noteCopyKeep(c.CorpID, plan.Keep)
 	for _, w := range plan.Retire {
 		if m.workHasClaims(ctx, w.WorkID) {
 			continue // a job is running on it: the level it is paying for lands first

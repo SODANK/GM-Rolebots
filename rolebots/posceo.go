@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	evedb "gurimoon/db"
-	"gurimoon/esp"
 )
 
 // The CEO's starbase power: deciding a tower goes up, what it is for, where, how big and
@@ -446,7 +445,6 @@ func (m *Mod) advancePlanned(ctx context.Context, c *corpCEO, ch Charter, facts 
 			return err
 		}
 	}
-	m.nameStarbaseDivisions(ctx, c.CorpID, facts.Name)
 	office := m.officeAt(ctx, c.CorpID, p.StagingStationID)
 	kit := m.divisionHeld(ctx, c.CorpID, office, corpDivStarbase)
 	fuel := m.divisionHeld(ctx, c.CorpID, office, corpDivFuel)
@@ -980,31 +978,6 @@ func (m *Mod) restageTower(ctx context.Context, c *corpCEO, p *towerPlan) {
 	m.ceoLog(ctx, c, powerStarbase, "restage", p.TowerID, 0,
 		"now supplies its tower at %s from %s (lost its office at %s)", moonNameOf(ctx, m, p.MoonID),
 		m.stationLabel(ctx, st), m.stationLabel(ctx, old))
-}
-
-// nameStarbaseDivisions names divisions 6 and 7 for the starbase desk when
-// nobody has named them.
-func (m *Mod) nameStarbaseDivisions(ctx context.Context, corpID int64, corpName string) {
-	for div, name := range starbaseDivisionNames {
-		want := taggedDivName(deskDivArm[div], name)
-		col := fmt.Sprintf("division%d", div)
-		var cur sql.NullString
-		if err := m.db.QueryRowContext(ctx, `SELECT `+col+` FROM corporation WHERE corporationID = ?`, corpID).Scan(&cur); err != nil {
-			continue
-		}
-		// Empty, or the desk's own name untagged: the module's to (re)name. Anything else is a
-		// human's.
-		if cur.Valid && cur.String != "" && (cur.String == want || untagDivName(cur.String) != name) {
-			continue
-		}
-		var old any
-		if cur.Valid && cur.String != "" {
-			old = cur.String
-		}
-		if _, err := m.db.ExecContext(ctx, `UPDATE corporation SET `+col+` = ? WHERE corporationID = ?`, want, corpID); err == nil {
-			pushCorpChanged(corpID, corpName, esp.CorpFieldChange{Column: col, Old: old, New: want})
-		}
-	}
 }
 
 // releaseTowerSavings closes, once, every unplanned towersave commitment (those keyed by the

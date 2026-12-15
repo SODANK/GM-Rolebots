@@ -61,22 +61,6 @@ func TestFormedArmsLadder(t *testing.T) {
 	}
 }
 
-func TestFormedArmsWaitsForRoom(t *testing.T) {
-	// A trade house whose people named hangars 4 and 7: the Yard takes Production while it is
-	// free, so Industry has no room and waits; R&D needs only the Library and forms.
-	s := armSignals{Members: 30, Tags: []string{"trade"},
-		Divs: divNeeds{HumanNamed: map[int]bool{4: true, 7: true}}}
-	want := []corpArm{armSales, armMining, armResearch}
-	if got := formedArms(s); !slices.Equal(got, want) {
-		t.Fatalf("formedArms = %v, want %v", got, want)
-	}
-	// The names cleared, it all fits.
-	s.Divs = divNeeds{}
-	if got := formedArms(s); len(got) != 5 {
-		t.Errorf("formedArms with room = %v, want all five", got)
-	}
-}
-
 func TestWarDoesNotOpenSecurity(t *testing.T) {
 	s := armSignals{Members: 12, Tags: []string{"industry"}, War: true,
 		Demand: map[string]float64{portSecurity: 1}}
@@ -113,44 +97,6 @@ func TestFocusTakesTheMost(t *testing.T) {
 		if a != armResearch && n > got[armResearch] {
 			t.Errorf("%s target %d over the focus R&D's %d (%v)", a, n, got[armResearch], got)
 		}
-	}
-}
-
-func TestFullHangarLayouts(t *testing.T) {
-	all := []corpArm{armIndustry, armMining, armResearch, armSecurity, armSales, armInfrastructure}
-	cases := []struct {
-		name      string
-		tradeDesk bool
-		want      map[divPurpose]int
-	}{
-		{"non-trade house", false, map[divPurpose]int{purArmory: 4, purYard: 7, purSpoils: 5}},
-		{"trade house", true, map[divPurpose]int{purArmory: 4, purYard: 7, purSpoils: 4}},
-	}
-	for _, c := range cases {
-		got, moves := assignDivisions(divNeeds{
-			Need:        warChestNeedsForArms(all, false),
-			DeskClaimed: deskNeedsForArms(all, c.tradeDesk),
-		})
-		if len(moves) != 0 {
-			t.Errorf("%s: unexpected moves %v", c.name, moves)
-		}
-		for pur, d := range c.want {
-			if got[pur] != d {
-				t.Errorf("%s: %s in %d, want %d (%v)", c.name, pur, got[pur], d, got)
-			}
-		}
-	}
-}
-
-func TestIndustryFormingEvictsABorrow(t *testing.T) {
-	// A security house's Armory borrowed Production before Industry formed.
-	got, moves := assignDivisions(divNeeds{
-		Need:        map[divPurpose]bool{purArmory: true},
-		Have:        map[divPurpose]int{purArmory: 3},
-		DeskClaimed: deskNeedsForArms([]corpArm{armSecurity, armIndustry, armInfrastructure}, false),
-	})
-	if got[purArmory] != 4 || len(moves) != 1 || moves[0].From != 3 || moves[0].To != 4 {
-		t.Errorf("armory %d, moves %v; want moved 3 → 4", got[purArmory], moves)
 	}
 }
 

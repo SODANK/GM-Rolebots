@@ -183,9 +183,9 @@ func (m *Mod) returnArrayOutput(ctx context.Context, c *corpCEO, p *towerPlan, a
 			FromID: arr.ArrayID, FromSystemID: p.SystemID, ToKind: haulToOffice, ToStationID: stationID,
 			ToFlag: flag, Items: items, PostedBy: "industry", Note: note})
 	}
-	post(goods, corpDivProduct, "tower job output home")
-	post(copies, corpDivLibrary, "blueprint copies home to the library")
-	post(originals, corpDivLibrary, "an original home from the tower lab: its urgent work is done")
+	post(goods, corpDivSales, "tower job output home")
+	post(copies, corpDivCopies, "blueprint copies home to the library")
+	post(originals, corpDivOriginals, "an original home from the tower lab: its urgent work is done")
 }
 
 // takeOriginalFromOffice moves one named original out of a corporation

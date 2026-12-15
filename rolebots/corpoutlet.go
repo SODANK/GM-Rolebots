@@ -36,7 +36,7 @@ func (m *Mod) exportOutlet(ctx context.Context, corpID int64) int64 {
 	return 0
 }
 
-// exportFromNoMarket posts move legs carrying a market-less factory's Production lots (ships,
+// exportFromNoMarket posts move legs carrying a market-less factory's Sales lots (ships,
 // modules, charges, drones; never what the corporation's own programs need) to its export outlet,
 // outletHaulsPerPass a pass, and answers every type on its way out.
 func (m *Mod) exportFromNoMarket(ctx context.Context, c *corpCEO, stationID, officeID int64, outbound map[int64]bool) map[int64]bool {
@@ -51,7 +51,7 @@ func (m *Mod) exportFromNoMarket(ctx context.Context, c *corpCEO, stationID, off
 		  JOIN invGroups g ON g.groupID = t.groupID
 		 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.quantity > 0
 		   AND g.categoryID IN (?, ?, ?, ?)
-		 GROUP BY e.typeID ORDER BY e.typeID`, c.CorpID, officeID, corpDivProduct, catShip, catModule, catCharge, catDrone)
+		 GROUP BY e.typeID ORDER BY e.typeID`, c.CorpID, officeID, corpDivSales, catShip, catModule, catCharge, catDrone)
 	if err != nil {
 		return outbound
 	}
@@ -65,18 +65,19 @@ func (m *Mod) exportFromNoMarket(ctx context.Context, c *corpCEO, stationID, off
 	}
 	rows.Close()
 	programParts := m.programPartTypes(ctx, c.CorpID)
+	spoken := m.salesSpokenFor(ctx, c.CorpID, stationID)
 	label := m.stationLabel(ctx, to)
 	posted := 0
 	for _, l := range lots {
 		if posted >= outletHaulsPerPass {
 			break
 		}
-		if outbound[l.typeID] || programParts[l.typeID] {
+		if outbound[l.typeID] || programParts[l.typeID] || spoken[l.typeID] {
 			continue
 		}
 		if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindMove, FromKind: haulFromOffice, FromID: officeID,
-			FromStationID: stationID, FromFlag: corpDivProduct, ToKind: haulToOffice, ToStationID: to,
-			ToFlag: corpDivProduct, Items: []haulItem{{TypeID: l.typeID, Qty: l.qty, Flag: corpDivProduct}},
+			FromStationID: stationID, FromFlag: corpDivSales, ToKind: haulToOffice, ToStationID: to,
+			ToFlag: corpDivSales, Items: []haulItem{{TypeID: l.typeID, Qty: l.qty, Flag: corpDivSales}},
 			PostedBy: "sales", Deadline: clock.Unix() + outletLegDeadlineSec,
 			Note: fmt.Sprintf("%s %s %s", m.typeNameOr(ctx, l.typeID), outletNote, label)}); err != nil {
 			rlogf("rolebots: corp export haul %d: %v", c.CorpID, err)
@@ -90,12 +91,12 @@ func (m *Mod) exportFromNoMarket(ctx context.Context, c *corpCEO, stationID, off
 	return outbound
 }
 
-// Corporation outlets: a corporation's goods go to where its buyers are. ceoOutput lists the Production
+// Corporation outlets: a corporation's goods go to where its buyers are. ceoListSales lists the Sales
 // division at the factory office, but a shopper comes to a counter that fills its list (reach.go), and the
 // shopper-demand ledger (stationdemand.go) says which counters those are. So before the factory list pass the
 // CEO looks at each durable lot in Production (modules, charges, drones) and, where one of the corporation's
 // own offices in reach pulls clearly harder than the factory, posts a move leg on the haul board (poshaul.go)
-// carrying the units that counter would take into that office's Production division. The tail of ceoOutput
+// carrying the units that counter would take into that office's Sales hangar. ceoListSales
 // lists durables there. The leg is the same move the department filing posts (corprequest.go), so the board,
 // the wage and courier outsourcing apply unchanged.
 
@@ -210,7 +211,7 @@ func (m *Mod) ceoOutletHauls(ctx context.Context, c *corpCEO, stationID, officeI
 		  JOIN invGroups g ON g.groupID = t.groupID
 		 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.quantity > 0
 		   AND g.categoryID IN (?, ?, ?)
-		 GROUP BY e.typeID`, c.CorpID, officeID, corpDivProduct, catModule, catCharge, catDrone)
+		 GROUP BY e.typeID`, c.CorpID, officeID, corpDivSales, catModule, catCharge, catDrone)
 	if err != nil {
 		rlogf("rolebots: corp outlet lots %d: %v", c.CorpID, err)
 		return outbound
@@ -228,13 +229,14 @@ func (m *Mod) ceoOutletHauls(ctx context.Context, c *corpCEO, stationID, officeI
 
 	demand := m.stationDemand(ctx)
 	programParts := m.programPartTypes(ctx, c.CorpID)
+	spoken := m.salesSpokenFor(ctx, c.CorpID, stationID)
 	region := m.stationRegionID(ctx, stationID)
 	posted := 0
 	for _, l := range lots {
 		if posted >= outletHaulsPerPass {
 			break
 		}
-		if outbound[l.typeID] || programParts[l.typeID] {
+		if outbound[l.typeID] || programParts[l.typeID] || spoken[l.typeID] {
 			continue
 		}
 		value := m.productTradeValue(ctx, l.typeID, region)
@@ -264,8 +266,8 @@ func (m *Mod) ceoOutletHauls(ctx context.Context, c *corpCEO, stationID, officeI
 		}
 		label := m.stationLabel(ctx, best.StationID)
 		if _, err := m.postHaul(ctx, c, haulLeg{Kind: haulKindMove, FromKind: haulFromOffice, FromID: officeID,
-			FromStationID: stationID, FromFlag: corpDivProduct, ToKind: haulToOffice, ToStationID: best.StationID,
-			ToFlag: corpDivProduct, Items: []haulItem{{TypeID: l.typeID, Qty: units, Flag: corpDivProduct}},
+			FromStationID: stationID, FromFlag: corpDivSales, ToKind: haulToOffice, ToStationID: best.StationID,
+			ToFlag: corpDivSales, Items: []haulItem{{TypeID: l.typeID, Qty: units, Flag: corpDivSales}},
 			PostedBy: "sales", Deadline: clock.Unix() + outletLegDeadlineSec,
 			Note: fmt.Sprintf("%s %s %s", m.typeNameOr(ctx, l.typeID), outletNote, label)}); err != nil {
 			rlogf("rolebots: corp outlet haul %d: %v", c.CorpID, err)

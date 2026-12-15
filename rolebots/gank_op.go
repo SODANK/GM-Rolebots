@@ -327,7 +327,7 @@ func (m *Mod) gankStrikeStep(ctx context.Context, b *botRun, g *Gang) error {
 }
 
 // gankLootStep is the scout stripping the wrecks within reach and carrying
-// the take to the corporation's Armory office. One container per pass.
+// the take to the corporation's fleet base office. One container per pass.
 func (m *Mod) gankLootStep(ctx context.Context, b *botRun, g *Gang) error {
 	st, gs := b.State, &g.State
 	if b.SystemID != gs.PirSystemID {
@@ -404,8 +404,8 @@ func (m *Mod) gankBookLoot(ctx context.Context, b *botRun, g *Gang, perType map[
 	return value
 }
 
-// gankDeliver sends the scout to the corporation's Armory office with the take,
-// through the hunter's donation step (lootdonate.go). With no Armory it keeps the
+// gankDeliver sends the scout to the corporation's fleet base office with the take,
+// through the hunter's donation step (lootdonate.go). With no fleet base it keeps the
 // take and goes back to scanning; the take sells with the rest when the op ends.
 func (m *Mod) gankDeliver(ctx context.Context, b *botRun, g *Gang) error {
 	st := b.State
@@ -425,8 +425,8 @@ func (m *Mod) gankDeliver(ctx context.Context, b *botRun, g *Gang) error {
 		return fmt.Errorf("armory station %d: %w", station, err)
 	}
 	st.Data.LootDonateOffice, st.Data.LootDonateStation = office, station
-	m.logBot(b.CharID, logInfo, "gank", "taking the wrecks' take to the corporation's %s at %s",
-		kitLabel(kitArmory), m.stationLabel(ctx, station))
+	m.logBot(b.CharID, logInfo, "gank", "taking the wrecks' take to the corporation's office at %s",
+		m.stationLabel(ctx, station))
 	return m.beginTravel(ctx, b, loc.SolarSystemID, station, string(TaskCombatDonate))
 }
 

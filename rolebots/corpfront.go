@@ -655,15 +655,15 @@ func (m *Mod) frontStock(ctx context.Context, c *corpCEO, station int64, residen
 		}
 	}
 	rows.Close()
-	shelf := m.divisionHeld(ctx, c.CorpID, office, corpDivProduct)
+	shelf := m.divisionHeld(ctx, c.CorpID, office, corpDivSales)
 	posted := 0
 	for _, l := range lines {
-		want := l.qty/2 - shelf[l.typeID] - m.reqPending(ctx, c.CorpID, l.typeID, station, corpDivProduct)
+		want := l.qty/2 - shelf[l.typeID] - m.reqPending(ctx, c.CorpID, l.typeID, station, corpDivSales)
 		if want <= 0 {
 			continue
 		}
 		if _, err := m.postRequisition(ctx, c, requisition{TypeID: l.typeID, Qty: want, DestStationID: station,
-			DestFlag: corpDivProduct, Requester: "ceo", RefKind: "front", Deadline: clock.Unix() + 3*86400,
+			DestFlag: corpDivSales, Requester: "ceo", RefKind: "front", Deadline: clock.Unix() + 3*86400,
 			Note: "charges for the front"}); err == nil {
 			posted++
 		}
@@ -713,7 +713,7 @@ func (m *Mod) issueFrontShelf(ctx context.Context, c *corpCEO, station, office i
 			 WHERE r.corporationID = ? AND r.baseID = ? AND e.typeID = ?`, c.CorpID, station, typeID).Scan(&total)
 		avg := total / int64(max(residents, 1))
 		for _, charID := range pilots {
-			shelf := m.divisionHeld(ctx, c.CorpID, office, corpDivProduct)[typeID]
+			shelf := m.divisionHeld(ctx, c.CorpID, office, corpDivSales)[typeID]
 			var have int64
 			_ = m.db.QueryRowContext(ctx, `
 				SELECT COALESCE(SUM(quantity), 0) FROM entity WHERE ownerID = ? AND locationID = ? AND typeID = ?`,
@@ -734,13 +734,13 @@ func (m *Mod) issueFrontShelf(ctx context.Context, c *corpCEO, station, office i
 	}
 }
 
-// moveShelfToPilot moves up to qty of a type from the corporation's Production division at an
+// moveShelfToPilot moves up to qty of a type from the corporation's Sales hangar at an
 // office into a pilot's hangar at the station, splitting the last stack. Returns the units moved.
 func (m *Mod) moveShelfToPilot(ctx context.Context, corpID, office, typeID, qty, charID, station int64) int64 {
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT itemID, quantity FROM entity
 		 WHERE ownerID = ? AND locationID = ? AND flag = ? AND typeID = ? AND singleton = 0
-		 ORDER BY quantity`, corpID, office, corpDivProduct, typeID)
+		 ORDER BY quantity`, corpID, office, corpDivSales, typeID)
 	if err != nil {
 		return 0
 	}

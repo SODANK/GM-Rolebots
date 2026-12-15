@@ -14,11 +14,11 @@ import (
 // arrays carry real assembly lines while online (db.SyncStructureAssemblyLines), and a job
 // there is a corporation job out of the array's own hangar divisions. A tower job is three legs:
 //   - feed: when the work board's order (corpwork.go) is backed up at the station, its library
-//     print and a batch of materials are hauled from the factory office into division 1.
+//     print and a batch of materials are hauled from the factory office into the array.
 //   - install: a contract builder (Factory Manager) flies to the tower and installs through
 //     db.ResolveStructureCorpJob (the S&I window's rules), claiming the runs under its own name.
 //   - return: the job delivers into the array (deliverReadyCorpJobs); the trader desk hauls the
-//     output to the factory office's Production division, and the print goes home when done.
+//     output to the factory office, and the print goes home when done.
 // One job per array at a time, tracked in rolebot_corp_towerjobs.
 
 const (
@@ -172,7 +172,7 @@ func (m *Mod) feedTowerArray(ctx context.Context, c *corpCEO, p *towerPlan, arr 
 			continue
 		}
 		// No bot-only batch: the order's runs left, held to the copy's runs, the print's own run limit
-		// (the law a player is under) and what the Materials division can feed.
+		// (the law a player is under) and what the Industry hangar can feed.
 		runs := min(w.RunsLeft(), int(pr.Runs))
 		items := []haulItem{{TypeID: w.BPTypeID, Qty: 1, Flag: pr.Flag, ItemID: pr.ItemID, CopyOnly: true}}
 		if bt, berr := evedb.GetBlueprintTypeInfo(ctx, m.db, w.BPTypeID); berr == nil &&
@@ -183,7 +183,7 @@ func (m *Mod) feedTowerArray(ctx context.Context, c *corpCEO, p *towerPlan, arr 
 		if err != nil {
 			continue
 		}
-		mats := m.divisionHeld(ctx, c.CorpID, officeID, corpDivMaterials)
+		mats := m.divisionHeld(ctx, c.CorpID, officeID, corpDivIndustry)
 		for _, n := range perRun {
 			if n.Needed > 0 {
 				runs = min(runs, int(mats[n.TypeID]/n.Needed))
@@ -198,7 +198,7 @@ func (m *Mod) feedTowerArray(ctx context.Context, c *corpCEO, p *towerPlan, arr 
 		}
 		for _, n := range needs {
 			if n.Needed > 0 {
-				items = append(items, haulItem{TypeID: n.TypeID, Qty: n.Needed, Flag: corpDivMaterials})
+				items = append(items, haulItem{TypeID: n.TypeID, Qty: n.Needed, Flag: corpDivIndustry})
 			}
 		}
 		// Reserve the runs under the array so the station's builders do not

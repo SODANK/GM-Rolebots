@@ -432,7 +432,7 @@ func (p *mgPage) act() string {
 	case form == "people" && (p.scope.CEO || a != ""):
 		f = &mgForm{Form: form, Title: "Assignment", Parse: parsePeopleForm}
 	case form == "hangarsetup" && p.scope.CEO && p.div == mgCorp:
-		f = &mgForm{Form: form, Title: "Hangar divisions", Parse: parseHangarSetupForm}
+		f = &mgForm{Form: form, Title: "Set up hangars", Parse: parseHangarSetupForm}
 	case form == "roster" && (p.scope.CEO || a != ""):
 		f = &mgForm{Form: form, Title: "Characters", Parse: parseRosterForm}
 	default:

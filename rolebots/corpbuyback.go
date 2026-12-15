@@ -12,7 +12,7 @@ import (
 // Buyback: how a building corporation pays members for materials.
 // The production power bids at each Industry base for what the build orders
 // posted there are short of (corpbuildbases.go). A corp bid's fill lands in
-// the office's Materials division (db/marketorders.go deliverItem). Minerals
+// the office's Sales hangar (db/marketorders.go deliverItem), and sweepCorpBids files it into Industry. Minerals
 // bid at BuybackFrac of value, deep metals bid up (corpdeep.go). Ore is bid
 // only at the pinned factory while the ore desk leans to building (share >=
 // 0.5) and a deputy can refine it (corpRefineChore, RefineCorpStack). Members
@@ -47,7 +47,7 @@ const (
 func buybackBid(frac float64) float64 { return math.Min(1.0, frac+corpBuybackBonus) }
 
 // corpMaterialShortfall is what the open build orders still need that the
-// Materials division does not hold, less what open bids are already buying:
+// Industry hangar does not hold, less what open bids are already buying:
 // every order on the board, for the desks that measure the factory's hunger.
 func (m *Mod) corpMaterialShortfall(ctx context.Context, corpID, stationID, officeID int64) (map[int64]int64, error) {
 	return m.corpShortfallWithin(ctx, corpID, stationID, officeID, math.Inf(1), 0)
@@ -72,7 +72,7 @@ func (m *Mod) corpShortfallWithin(ctx context.Context, corpID, stationID, office
 	ids := make([]int64, 0, len(types))
 	for typeID := range types {
 		ids = append(ids, typeID)
-		have, _ := evedb.GetMaterialQuantityAt(ctx, m.db, corpID, officeID, corpDivMaterials, typeID)
+		have, _ := evedb.GetMaterialQuantityAt(ctx, m.db, corpID, officeID, corpDivIndustry, typeID)
 		// Only bids at this station fill this office's division.
 		var bidding int64
 		_ = m.db.QueryRowContext(ctx, `
@@ -81,7 +81,7 @@ func (m *Mod) corpShortfallWithin(ctx context.Context, corpID, stationID, office
 			 WHERE r.corporationID = ? AND r.bid = 1 AND r.typeID = ? AND r.stationID = ? AND o.orderState = 1`,
 			corpID, typeID, stationID).Scan(&bidding)
 		// And what a buy trip is already fetching for it (workboardSweep).
-		pending := m.reqPending(ctx, corpID, typeID, stationID, corpDivMaterials)
+		pending := m.reqPending(ctx, corpID, typeID, stationID, corpDivIndustry)
 		pool[typeID] = have + bidding + pending
 	}
 	unit := map[int64]float64{}
@@ -376,8 +376,8 @@ func (m *Mod) oreBidPicks(ctx context.Context, stationID int64, short map[int64]
 // ones that are gone.
 func (m *Mod) sweepCorpBids(ctx context.Context, c *corpCEO) {
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT r.orderID, r.typeID, r.price, r.volSeen,
-		       COALESCE(o.volRemaining, -1), COALESCE(o.orderState, 0)
+		SELECT r.orderID, r.stationID, r.typeID, r.price, r.volSeen,
+		       COALESCE(o.volRemaining, -1), COALESCE(o.orderState, 0), r.kind
 		  FROM rolebot_corp_orders r
 		  LEFT JOIN market_orders o ON o.orderID = r.orderID
 		 WHERE r.corporationID = ? AND r.bid = 1`, c.CorpID)
@@ -385,14 +385,15 @@ func (m *Mod) sweepCorpBids(ctx context.Context, c *corpCEO) {
 		return
 	}
 	type row struct {
-		id, typeID       int64
+		id, st, typeID   int64
 		price            float64
 		seen, rem, state int64
+		kind             string
 	}
 	var list []row
 	for rows.Next() {
 		var r row
-		if rows.Scan(&r.id, &r.typeID, &r.price, &r.seen, &r.rem, &r.state) == nil {
+		if rows.Scan(&r.id, &r.st, &r.typeID, &r.price, &r.seen, &r.rem, &r.state, &r.kind) == nil {
 			list = append(list, r)
 		}
 	}
@@ -403,6 +404,13 @@ func (m *Mod) sweepCorpBids(ctx context.Context, c *corpCEO) {
 				m.corpBook(ctx, c.CorpID, lineBuyback, -r.price*float64(bought), r.typeID,
 					fmt.Sprintf("%d× %s", bought, m.typeNameOr(ctx, r.typeID)))
 				m.noteCorpBuyCost(ctx, c.CorpID, r.typeID, bought, r.price*float64(bought))
+				// The core delivers into Sales; what the buyback buys is for the builders. The chair's
+				// own order waits there for it (peopleBought) unless something has a use for it.
+				if office := m.officeAt(ctx, c.CorpID, r.st); office != 0 && r.kind != corpOrderHuman {
+					if _, err := m.moveUnits(ctx, c.CorpID, office, corpDivSales, r.typeID, bought, office, corpDivIndustry, c.CorpID); err != nil {
+						rlogf("rolebots: corp %d: filing %d bought of type %d: %v", c.CorpID, bought, r.typeID, err)
+					}
+				}
 				if deepPriced(r.typeID) {
 					// A fill restarts the deep bid's climb clock (tendDeepBids reads repricedAt),
 					// so a filling bid is not climbed.
@@ -647,7 +655,7 @@ func (m *Mod) corpRefineChore(ctx context.Context, b *botRun) {
 		  JOIN invGroups g ON g.groupID = t.groupID
 		 WHERE e.ownerID = ? AND e.locationID = ? AND e.flag = ? AND e.singleton = 0 AND g.categoryID = 25
 		 ORDER BY e.quantity DESC
-		 LIMIT ?`, b.CorpID, officeID, corpDivMaterials, corpRefinePerChore)
+		 LIMIT ?`, b.CorpID, officeID, corpDivIndustry, corpRefinePerChore)
 	if err != nil {
 		return
 	}
@@ -679,7 +687,7 @@ func (m *Mod) corpRefineChore(ctx context.Context, b *botRun) {
 		if yield <= 0 {
 			continue
 		}
-		out, consumed, err := evedb.RefineCorpStack(ctx, m.db, b.CorpID, officeID, corpDivMaterials, s.itemID, yield)
+		out, consumed, err := evedb.RefineCorpStack(ctx, m.db, b.CorpID, officeID, corpDivIndustry, s.itemID, yield)
 		if err != nil {
 			m.logBot(b.CharID, logError, "corp", "refining the corporation's %s: %v", m.typeNameOr(ctx, s.typeID), err)
 			continue
@@ -691,7 +699,7 @@ func (m *Mod) corpRefineChore(ctx context.Context, b *botRun) {
 		m.noteOreFlow(ctx, s.typeID, oreStageRefinedIn, consumed, 0)
 		m.noteOreFlowLots(ctx, oreStageRefinedOut, out, 0)
 		m.ceoLog(ctx, c, powerProduction, "refine", b.CharID, 0,
-			"%s refined %d× of the corporation's %s at %.0f%% into its Materials",
+			"%s refined %d× of the corporation's %s at %.0f%% into its Industry hangar",
 			m.charNameOr(ctx, b.CharID), consumed, m.typeNameOr(ctx, s.typeID), yield*100)
 	}
 }

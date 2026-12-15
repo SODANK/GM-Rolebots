@@ -754,7 +754,7 @@ func (p *mgPage) placementCmds(who peopleRow, a corpArm, armVal, stationVal, sea
 			lines = append(lines, fmt.Sprintf("<b>%s</b> released from %s to the pool.", name, esp.IGBText(armLabel(who.Arm))))
 		} else {
 			line := fmt.Sprintf("<b>%s</b> placed in <b>%s</b>.", name, esp.IGBText(armLabel(to)))
-			if roles := armGrantShort(p.m.corpDivs(p.ctx, p.corpID), to, armTierMember, p.m.baseRolesActive(p.ctx)); roles != "" {
+			if roles := armGrantShort(to, armTierMember, p.m.baseRolesActive(p.ctx)); roles != "" {
 				line += " " + p.pg.dim("Roles: "+esp.IGBText(roles)+".")
 			}
 			lines = append(lines, line)

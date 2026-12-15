@@ -166,15 +166,14 @@ func (m *Mod) combatDonateStep(ctx context.Context, b *botRun) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Into the Spoils division when the corporation keeps one (corpdivisions.go,
-	// corpspoils.go), the default hangar otherwise.
-	into := int64(flagHangar)
-	if f, ok := m.corpDivFlag(ctx, b.CorpID, purSpoils); ok {
-		into = f
-	}
+	// Each thing into the hangar it belongs in (corphangarroute.go): what the Fleet Yard is short
+	// of goes there, the rest to Sales, which sells it or has it melted.
+	book, _ := m.loadHangarBook(ctx, b.CorpID)
+	used := map[int64]bool{}
 	var value float64
 	stacks := 0
 	for _, r := range ledger {
+		into := m.hangarFor(ctx, book, b.CorpID, station, office, r.TypeID, false)
 		moved, err := m.moveCargoUnitsIntoFlag(ctx, b, r.TypeID, r.Units, b.CorpID, office, into)
 		if err != nil {
 			rlogf("rolebots: donate loot char=%d type=%d: %v", b.CharID, r.TypeID, err)
@@ -184,11 +183,14 @@ func (m *Mod) combatDonateStep(ctx context.Context, b *botRun) (bool, error) {
 			continue
 		}
 		stacks++
+		used[into] = true
 		if px, err := m.estimatePriceFor(ctx, b, r.TypeID); err == nil && px > 0 {
 			value += px * float64(moved)
 		}
 	}
-	m.stackContainer(ctx, b.CorpID, office, into)
+	for f := range used {
+		m.stackContainer(ctx, b.CorpID, office, f)
+	}
 	m.clearLootLedger(ctx, b.CharID)
 	if stacks > 0 {
 		m.logBot(b.CharID, logInfo, "combat",

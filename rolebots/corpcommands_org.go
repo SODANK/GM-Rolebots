@@ -97,28 +97,19 @@ type cmdOreDeskPayload struct {
 	Saved    bool    `json:"saved,omitempty"`
 }
 
-// cmdHangarsPayload is the chair's choice of hangar for each war-chest purpose (corphangars.go): 0
-// leaves it to the allocator, pinNone gives it none, 2..5 puts it there.
+// cmdHangarsPayload is the chair's two hangar switches (corphangars.go). An order from an earlier
+// build placed the Armory, the Yard and Spoils instead and carries neither.
 type cmdHangarsPayload struct {
-	Armory int `json:"armory"`
-	Yard   int `json:"yard"`
-	Spoils int `json:"spoils"`
-}
-
-// pin is the payload's choice for one purpose.
-func (p cmdHangarsPayload) pin(pur divPurpose) int {
-	switch pur {
-	case purArmory:
-		return p.Armory
-	case purYard:
-		return p.Yard
-	}
-	return p.Spoils
+	Sort *bool `json:"sort,omitempty"`
+	Melt *bool `json:"melt,omitempty"`
 }
 
 func (c corpCommand) hangars() (cmdHangarsPayload, bool) {
 	var p cmdHangarsPayload
-	return p, c.Kind == cmdKindHangars && json.Unmarshal([]byte(c.Payload), &p) == nil
+	if c.Kind != cmdKindHangars || json.Unmarshal([]byte(c.Payload), &p) != nil {
+		return p, false
+	}
+	return p, p.Sort != nil && p.Melt != nil
 }
 
 func (c corpCommand) tags() (cmdTagsPayload, bool) {
@@ -181,9 +172,9 @@ func (c corpCommand) orgTitle(m *Mod, ctx context.Context) string {
 	case cmdKindOreDesk:
 		return "Ore desk"
 	case cmdKindHangars:
-		return "Hangars"
+		return "Hangar switches"
 	case cmdKindHangarSetup:
-		return "Hangar divisions"
+		return "Hangars set up"
 	}
 	if t, ok := c.boardTitle(m, ctx); ok {
 		return t
@@ -263,10 +254,11 @@ func (c corpCommand) orgSummary(m *Mod, ctx context.Context) string {
 		}
 	case cmdKindHangars:
 		if p, ok := c.hangars(); ok {
-			return hangarsWords(p)
+			return "sorting " + onOff(*p.Sort) + ", reprocessing cheap loot " + onOff(*p.Melt)
 		}
+		return "where the Armory, the Yard and Spoils stood"
 	case cmdKindHangarSetup:
-		return "every division the departments need, named for them"
+		return "names, goods and roles put in order"
 	}
 	if s, ok := c.boardSummary(m, ctx); ok {
 		return s

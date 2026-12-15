@@ -213,16 +213,16 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 	case cmdKindHangars:
 		p, ok := c.hangars()
 		if !ok {
-			refuse("the hangars could not be read")
+			refuse("every corporation's hangars are laid out the same way now; use Set up hangars on the Corporation page")
 			return true
 		}
-		result, err := m.applyHangars(ctx, c, p)
-		if err != nil {
-			refuse(err.Error())
+		if err := m.setHangarSwitches(ctx, c.CorpID, *p.Sort, *p.Melt); err != nil {
+			refuse("the switches could not be saved")
 			return true
 		}
+		result := c.orgSummary(m, ctx)
 		done("hangars", c.CorpID, result)
-		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s set the hangars: %s", who, result)
+		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s set the hangar switches: %s", who, result)
 		return true
 
 	case cmdKindHangarSetup:
@@ -232,7 +232,7 @@ func (m *Mod) takeOrgCommand(ctx context.Context, c corpCommand) bool {
 			return true
 		}
 		done("hangars", c.CorpID, result)
-		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s created the hangar divisions: %s", who, result)
+		m.humanLog(ctx, c.CorpID, c.PosterID, "hangars", c.CorpID, 0, "%s set up the hangars: %s", who, result)
 		return true
 
 	case cmdKindBudget:

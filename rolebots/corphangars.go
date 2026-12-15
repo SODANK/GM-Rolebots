@@ -2,235 +2,143 @@ package rolebots
 
 import (
 	"context"
-	"fmt"
-	"strconv"
-	"strings"
+
+	"gurimoon/corp"
 )
 
-// Hangars for a human chair. A bot CEO settles its war chest (the Armory, the Fleet Yard and
-// Spoils: corpdivisions.go) in its own turn. A human chair has no such turn, so its war chest was
-// never placed, and the members of Security and Mining held no hangar roles.
+// Keeping the hangars: their names, the goods in them, and who may use them.
 //
-// Two things close that. The human chair's pass settles the war chest itself, the way the CEO's
-// turn does (chairHangars), so a corporation that fields a combat wing or a mining op has its
-// hangars without anyone asking. And the Hangars form on the Management page (corphangars_igb.go)
-// lets the chair choose a hangar for a purpose, or none: a pin, rolebot_corp_div_pins, which the
-// allocator keeps until a desk or a human claims that hangar. Either way the members' roles follow
-// the hangars (refreshArmRoles), because a role bundle is computed from the hangars their division
-// owns.
-
-// hangarPurposes is the war chest in the order the form shows it.
-var hangarPurposes = []divPurpose{purArmory, purYard, purSpoils}
+// The layout is fixed (corphangarlayout.go), so there is nothing to place. A bot CEO names the
+// hangars and refreshes the members' roles in its turn (hangarUpkeep) and its Sales desk sorts them
+// before it lists anything (ceoBusiness). A person's corporation has no such turn: the chair's pass
+// does all three (chairHangars), with two switches for the CEO on the Management page
+// (corphangarsetup.go), whether bots sort at all and whether cheap loot may be melted.
 
 const (
-	chairHangarsEverySec = 600
-	chairRolesEverySec   = 1800
+	hangarNamesEverySec = 3600
+	hangarSortEverySec  = 600
+	hangarRolesEverySec = 1800
 )
 
-// pinWord is a pin as a phrase. Pure.
-func pinWord(v int) string {
-	switch {
-	case v == 0:
-		return "automatic"
-	case v == pinNone:
-		return "none"
-	}
-	if n, ok := corpDivisionNames[v]; ok {
-		return fmt.Sprintf("hangar %d (%s)", v, n)
-	}
-	return fmt.Sprintf("hangar %d", v)
-}
-
-// hangarsWords words an order. Pure.
-func hangarsWords(p cmdHangarsPayload) string {
-	var parts []string
-	for _, pur := range hangarPurposes {
-		parts = append(parts, warChestLabels[pur]+": "+pinWord(p.pin(pur)))
-	}
-	return strings.Join(parts, ", ")
-}
-
-// parseHangarChoice reads a form field: "" is the allocator's, "none" no hangar, else a hangar
-// number. Pure.
-func parseHangarChoice(s string) (int, bool) {
-	switch s = strings.TrimSpace(s); s {
-	case "", "auto":
-		return 0, true
-	case "none":
-		return pinNone, true
-	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n >= 1 && n <= 7
-}
-
-// hangarChoiceRefusal is why a purpose may not stand in a hangar, "" when it may. deskClaimed is
-// what the corporation's desks use (corpDeskNeeds); named is what a human named. Pure.
-func hangarChoiceRefusal(pur divPurpose, v int, deskClaimed, named map[int]bool) string {
-	label := warChestLabels[pur]
-	switch {
-	case v == 0 || v == pinNone:
-		return ""
-	case !containsDiv(borrowableDivs, v):
-		return "The " + label + " can stand in hangar 2, 3, 4, 5 or 7 only."
-	case deskClaimed[v]:
-		return fmt.Sprintf("Hangar %d is in use by one of the corporation's desks; the %s cannot have it.", v, label)
-	case named[v]:
-		return fmt.Sprintf("Hangar %d carries a name you gave it; the %s cannot have it.", v, label)
-	}
-	return ""
-}
-
-func containsDiv(xs []int, x int) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
+// hangarUpkeep names the module's hangars and brings every placed member's roles in line with its
+// department's hangars, each at its own interval. A name a person chose is left alone.
+func (m *Mod) hangarUpkeep(ctx context.Context, c *corpCEO) {
+	if deskDue(c.CorpID, "hangar.names", hangarNamesEverySec) {
+		if _, err := m.nameHangars(ctx, c.CorpID, m.corpNameOf(ctx, c.CorpID), false); err != nil {
+			rlogf("rolebots: hangar names of corp %d: %v", c.CorpID, err)
 		}
 	}
-	return false
-}
-
-// humanNamedDivs is the divisions a human named: the module never borrows them.
-func humanNamedDivs(names map[int]string) map[int]bool {
-	out := map[int]bool{}
-	for d, n := range names {
-		if !moduleDivisionName(n) {
-			out[d] = true
-		}
-	}
-	return out
-}
-
-// divProfilesEqual reports whether two war chests stand in the same divisions. Pure.
-func divProfilesEqual(a, b *divProfile) bool {
-	for _, pur := range hangarPurposes {
-		if a.Div(pur) != b.Div(pur) {
-			return false
-		}
-	}
-	return true
-}
-
-// applyHangars carries out the chair's order: it records the pins, clears what is in the way of a
-// pinned hangar, lets the allocator settle the war chest, and brings the members' roles in line.
-// It answers the order's result, or why not.
-func (m *Mod) applyHangars(ctx context.Context, c corpCommand, p cmdHangarsPayload) (string, error) {
-	facts, err := getAnyCorpFacts(ctx, m.db, c.CorpID)
-	if err != nil || facts == nil {
-		return "", fmt.Errorf("the corporation's policy could not be read")
-	}
-	names, err := m.divisionNames(ctx, c.CorpID)
-	if err != nil {
-		return "", fmt.Errorf("the hangar names could not be read")
-	}
-	deskClaimed, named := m.corpDeskNeeds(ctx, c.CorpID, facts), humanNamedDivs(names)
-	for _, pur := range hangarPurposes {
-		if why := hangarChoiceRefusal(pur, p.pin(pur), deskClaimed, named); why != "" {
-			return "", fmt.Errorf("%s", strings.TrimSuffix(strings.ToLower(why[:1])+why[1:], "."))
-		}
-	}
-	have, err := m.loadDivProfile(ctx, c.CorpID)
-	if err != nil {
-		return "", fmt.Errorf("the war chest could not be read")
-	}
-	occ, err := m.divisionOccupancy(ctx, c.CorpID)
-	if err != nil {
-		return "", fmt.Errorf("the hangars could not be read")
-	}
-	held := map[int]bool{}
-	for _, d := range have.div {
-		held[d] = true
-	}
-	for _, pur := range hangarPurposes {
-		v := p.pin(pur)
-		if v == 0 {
-			if _, err := m.db.ExecContext(ctx,
-				`DELETE FROM rolebot_corp_div_pins WHERE corporationID = ? AND purpose = ?`, c.CorpID, string(pur)); err != nil {
-				return "", fmt.Errorf("the choice could not be written")
-			}
-			continue
-		}
-		// Whatever else stands in a hangar the war chest is moving into goes to Materials, where
-		// donations land; a hangar the war chest already holds keeps its stock.
-		if v > 0 && occ[v] && !held[v] {
-			if _, err := m.moveDivisionStock(ctx, c.CorpID, divFlag(v), divFlag(1)); err != nil {
-				return "", fmt.Errorf("the hangar could not be cleared")
-			}
-			held[v] = true
-		}
-		if _, err := m.db.ExecContext(ctx, `
-			INSERT INTO rolebot_corp_div_pins (corporationID, purpose, division, setBy, since) VALUES (?, ?, ?, ?, ?)
-			ON DUPLICATE KEY UPDATE division = VALUES(division), setBy = VALUES(setBy), since = VALUES(since)`,
-			c.CorpID, string(pur), v, c.PosterID, clock.Unix()); err != nil {
-			return "", fmt.Errorf("the choice could not be written")
-		}
-	}
-	forgetDivProfile(c.CorpID)
-	ceo := m.deskCEO(ctx, c.CorpID)
-	if ceo == nil {
-		return "", fmt.Errorf("no bot is free to carry it out")
-	}
-	if err := m.ensureCorpDivisions(ctx, ceo, facts); err != nil {
-		return "", err
-	}
-	forgetDivProfile(c.CorpID)
-	if _, err := m.refreshArmRoles(ctx, c.CorpID); err != nil {
-		rlogf("rolebots: hangar roles of corp %d: %v", c.CorpID, err)
-	}
-	return m.hangarsNow(ctx, c.CorpID), nil
-}
-
-// hangarsNow is where the war chest stands, in a line.
-func (m *Mod) hangarsNow(ctx context.Context, corpID int64) string {
-	p := m.corpDivs(ctx, corpID)
-	var parts []string
-	for _, pur := range hangarPurposes {
-		w := "none"
-		if d := p.Div(pur); d > 0 {
-			w = pinWord(d)
-		}
-		parts = append(parts, warChestLabels[pur]+": "+w)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// chairHangars is the human chair's turn at the war chest: what the CEO's own turn does for a bot
-// CEO. The members' roles follow when it moved, and now and then regardless, so a role bundle never
-// stays out of step with the hangars.
-func (m *Mod) chairHangars(ctx context.Context, c *corpCEO) {
-	facts, err := getAnyCorpFacts(ctx, m.db, c.CorpID)
-	if err != nil || facts == nil {
-		return
-	}
-	moved := false
-	if deskDue(c.CorpID, "chair.hangars", chairHangarsEverySec) {
-		before, err := m.loadDivProfile(ctx, c.CorpID)
-		if err != nil {
-			return
-		}
-		if err := m.ensureCorpDivisions(ctx, c, facts); err != nil {
-			rlogf("rolebots: hangars of corp %d: %v", c.CorpID, err)
-			return
-		}
-		forgetDivProfile(c.CorpID)
-		if after, err := m.loadDivProfile(ctx, c.CorpID); err == nil {
-			moved = !divProfilesEqual(before, after)
-		}
-	}
-	if moved || deskDue(c.CorpID, "chair.roles", chairRolesEverySec) {
+	if deskDue(c.CorpID, "hangar.roles", hangarRolesEverySec) {
 		if _, err := m.refreshArmRoles(ctx, c.CorpID); err != nil {
-			rlogf("rolebots: arm roles of corp %d: %v", c.CorpID, err)
+			rlogf("rolebots: hangar roles of corp %d: %v", c.CorpID, err)
+		}
+		if err := m.refreshIndustryRoles(ctx, c.CorpID); err != nil {
+			rlogf("rolebots: industry desk roles of corp %d: %v", c.CorpID, err)
+		}
+	}
+}
+
+// chairHangars is the human chair's turn at the hangars: the upkeep every corporation gets, and the
+// sorting a bot CEO's Sales desk would do.
+func (m *Mod) chairHangars(ctx context.Context, c *corpCEO) {
+	m.hangarLetter(ctx, c)
+	m.hangarUpkeep(ctx, c)
+	if deskDue(c.CorpID, "hangar.sort", hangarSortEverySec) {
+		if m.sortsHangars(ctx, c.CorpID) {
+			if _, err := m.sortHangars(ctx, c, hangarSortMax); err != nil {
+				rlogf("rolebots: sorting hangars of corp %d: %v", c.CorpID, err)
+			}
+		} else {
+			m.fileMarketFills(ctx, c) // what the bots bought for an order still goes to it
 		}
 	}
 	// The chair's titles follow its members' divisions and ranks (corptitles.go), when it asked for it.
-	if deskDue(c.CorpID, "chair.titles", chairRolesEverySec) {
+	if deskDue(c.CorpID, "chair.titles", hangarRolesEverySec) {
 		m.syncCorpTitles(ctx, c.CorpID)
 	}
 }
 
+// hangarSwitch reads one of the CEO's two hangar switches, def when it never set it.
+func (m *Mod) hangarSwitch(ctx context.Context, corpID int64, col string, def bool) bool {
+	v := -1
+	_ = m.db.QueryRowContext(ctx,
+		`SELECT `+col+` FROM rolebot_corp_policy WHERE corporationID = ?`, corpID).Scan(&v)
+	if v < 0 {
+		return def
+	}
+	return v != 0
+}
+
+// sortsHangars is whether the bots sort a corporation's hangars by themselves: yes unless its CEO
+// said no.
+func (m *Mod) sortsHangars(ctx context.Context, corpID int64) bool {
+	return m.hangarSwitch(ctx, corpID, "hangarSort", true)
+}
+
+// meltsLoot is whether loot nobody would buy may be reprocessed. It destroys the items, so a
+// person's corporation has to ask for it.
+func (m *Mod) meltsLoot(ctx context.Context, corpID int64) bool {
+	_, human := humanChaired(corpID)
+	return m.hangarSwitch(ctx, corpID, "meltLoot", !human)
+}
+
+func (m *Mod) setHangarSwitches(ctx context.Context, corpID int64, sort, melt bool) error {
+	_, err := m.db.ExecContext(ctx, `
+		INSERT INTO rolebot_corp_policy (corporationID, hangarSort, meltLoot) VALUES (?, ?, ?)
+		ON DUPLICATE KEY UPDATE hangarSort = VALUES(hangarSort), meltLoot = VALUES(meltLoot)`, corpID, sort, melt)
+	return err
+}
+
+// hangarRoleState counts a corporation's members by how their roles stand against the hangars: ready
+// hold everything their department works with, off are in a department but short of it, and none are
+// in no department and so have no access.
+func (m *Mod) hangarRoleState(ctx context.Context, corpID int64) (ready, off, none int) {
+	members, err := m.corpMembers(ctx, corpID, 0)
+	if err != nil {
+		return 0, 0, 0
+	}
+	rows, _ := m.loadArmRows(ctx, corpID)
+	atBase := map[int64]uint64{}
+	if r, err := m.db.QueryContext(ctx, `
+		SELECT r.characterID, COALESCE(r.rolesAtBase, 0) FROM chrCorporationRoles r
+		  JOIN character_ c ON c.characterID = r.characterID
+		 WHERE c.corporationID = ?`, corpID); err == nil {
+		for r.Next() {
+			var id int64
+			var v uint64
+			if r.Scan(&id, &v) == nil {
+				atBase[id] = v
+			}
+		}
+		r.Close()
+	}
+	for _, cm := range members {
+		if !cm.Eligible() {
+			continue
+		}
+		row, ok := rows[cm.CharID]
+		if !ok || !validArm(row.Arm) {
+			none++
+			continue
+		}
+		want := m.stripGuardedTake(ctx, corpID, cm.CharID, armOwnRoles(row.Arm))
+		if hangarRolesHeld(cm.Roles|atBase[cm.CharID], want) {
+			ready++
+		} else {
+			off++
+		}
+	}
+	return ready, off, none
+}
+
+// hangarRolesHeld reports whether roles cover want; a Director's cover everything. Pure.
+func hangarRolesHeld(roles, want uint64) bool {
+	return roles&corp.RoleDirector != 0 || roles&want == want
+}
+
 // refreshArmRoles brings every placed member's roles in line with their division's bundle, as it
-// stands now: the hangars the division owns, the tier. A bot CEO's turn does this for its
-// corporation (ceoArms); a human chair's corporation is placed by hand and would otherwise keep the
-// roles of the day it was placed. It touches only the bits an arm grants (armRoleDelta) and answers
+// stands now: the hangars the division works, the tier. A bot CEO deals the departments weekly
+// (ceoArms) and a person deals them by hand; this pass keeps the roles true in between. It touches only the bits an arm grants (armRoleDelta) and answers
 // how many members it changed.
 func (m *Mod) refreshArmRoles(ctx context.Context, corpID int64) (int, error) {
 	members, err := m.corpMembers(ctx, corpID, 0)

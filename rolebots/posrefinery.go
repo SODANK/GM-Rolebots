@@ -234,7 +234,7 @@ func (m *Mod) postRefineryBackhaul(ctx context.Context, c *corpCEO, a refineryAr
 	}
 	_, _ = m.postHaul(ctx, c, haulLeg{Kind: haulKindBackhaul, PlanID: a.PlanID, FromKind: haulFromStructure,
 		FromID: a.ArrayID, FromSystemID: a.SystemID, ToKind: haulToOffice, ToStationID: home,
-		ToFlag: corpDivMaterials, Items: items, PostedBy: "refinery",
+		ToFlag: corpDivIndustry, Items: items, PostedBy: "refinery",
 		Note: fmt.Sprintf("refined minerals (~%s) from %s", iskString(worth), moonNameOf(ctx, m, a.MoonID))})
 }
 
