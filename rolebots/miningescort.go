@@ -37,6 +37,13 @@ func isGunRole(role string) bool {
 	return false
 }
 
+// oreWorkSeatBarred reports whether a pilot of arm a is kept off a seat of role on an op of
+// activity: a mining op's working seats (miner, hauler, booster) are never Security's. Security
+// flies with a mining op as its guns only, a gun seat or an escort. Pure.
+func oreWorkSeatBarred(activity, role string, a corpArm) bool {
+	return a == armSecurity && fleetAttributesOre(activity) && !isGunRole(role)
+}
+
 // recruitGuns counts the guns among a formation's picks. Pure.
 func recruitGuns(recruits []gangRecruitPick) int {
 	n := 0

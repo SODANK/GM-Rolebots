@@ -148,6 +148,27 @@ func TestMiningEscortWant(t *testing.T) {
 	}
 }
 
+func TestOreWorkSeatBarred(t *testing.T) {
+	for _, c := range []struct {
+		act, role string
+		arm       corpArm
+		want      bool
+	}{
+		{ActMining, RoleMiner, armSecurity, true},
+		{ActMining, RoleHauler, armSecurity, true},
+		{ActIndMining, RoleMiner, armSecurity, true},
+		{ActMining, RoleCombat, armSecurity, false},
+		{ActMining, RoleEscort, armSecurity, false},
+		{ActMining, RoleMiner, armMining, false},
+		{ActMining, RoleMiner, "", false},
+		{ActCombat, RoleHunter, armSecurity, false},
+	} {
+		if got := oreWorkSeatBarred(c.act, c.role, c.arm); got != c.want {
+			t.Errorf("oreWorkSeatBarred(%s, %s, %q) = %v, want %v", c.act, c.role, c.arm, got, c.want)
+		}
+	}
+}
+
 func TestOpTopUpLive(t *testing.T) {
 	now := int64(1_000_000)
 	g := &Gang{Enabled: true, Activity: ActMining, ExpiresAt: now + 3600, State: GangState{OpPhase: gangOpLive}}
@@ -156,5 +177,39 @@ func TestOpTopUpLive(t *testing.T) {
 	}
 	if opTopUpWant(g, 2, now) != 0 {
 		t.Error("a bot CEO's op takes no extra mining pilots")
+	}
+}
+
+func TestSeatArm(t *testing.T) {
+	for _, c := range []struct {
+		act, role string
+		want      corpArm
+	}{
+		{ActMining, RoleMiner, armMining},
+		{ActMining, RoleHauler, armMining},
+		{ActIndMining, RoleMiner, armMining},
+		{ActMining, RoleCombat, armSecurity},
+		{ActMining, RoleEscort, armSecurity},
+		{ActCombat, RoleHunter, armSecurity},
+		{ActCombat, RoleLogi, armSecurity},
+		{ActSecurity, RoleTackler, armSecurity},
+		{ActPiracy, RoleCombat, armSecurity},
+	} {
+		if got := seatArm(c.act, c.role); got != c.want {
+			t.Errorf("seatArm(%s, %s) = %q, want %q", c.act, c.role, got, c.want)
+		}
+	}
+}
+
+func TestSeatKeyDivisionFirst(t *testing.T) {
+	inArm := seatKey{free: true, arm: true}
+	if !inArm.beats(seatKey{free: true, hull: true, aff: 9}) {
+		t.Error("a free pilot of the seat's division lost to a free pilot of another")
+	}
+	if inArm.beats(seatKey{free: true, arm: true, aff: 1}) {
+		t.Error("division should not settle a tie between two of its own pilots")
+	}
+	if (seatKey{arm: true, hull: true, aff: 9}).beats(seatKey{free: true}) {
+		t.Error("a busy pilot of the seat's division beat a free one: the op would set out short")
 	}
 }

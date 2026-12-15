@@ -166,6 +166,19 @@ func armOfSeatActivity(act string) corpArm {
 	return ""
 }
 
+// seatArm is the division a fleet seat is recruited from first (gangRecruitFrom's seat ranking):
+// on a mining op its gun seats are Security's and every other seat the Mining division's; on any
+// other fleet, the arm of the fleet's activity. "" is a seat no division owns. Pure.
+func seatArm(activity, role string) corpArm {
+	if fleetAttributesOre(activity) {
+		if isGunRole(role) {
+			return armSecurity
+		}
+		return armMining
+	}
+	return armOfSeatActivity(activity)
+}
+
 // Tiers: what a member is in its arm.
 const (
 	armTierMember = 0

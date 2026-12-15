@@ -1401,8 +1401,12 @@ func (m *Mod) gangRecruitFrom(ctx context.Context, lb *botRun, activity string, 
 		traits = nil // unread temperament leaves every candidate at zero, so the order is unchanged
 	}
 	tunes := make([]Tuning, len(kept))
+	arms := make([]corpArm, len(kept))
 	for ci, c := range kept {
 		tunes[ci] = resolveTuning(traits[c.charID])
+		if s, ok := armOf(c.charID, c.corpID); ok {
+			arms[ci] = s.Arm
+		}
 	}
 	leadStyle := styleFor(lb.Tune, 0)
 	// canWorkJob builds a candidate pool per call; a seat-major pass asks the
@@ -1455,7 +1459,8 @@ func (m *Mod) gangRecruitFrom(ctx context.Context, lb *botRun, activity string, 
 	indOwners := m.industrialOwners(ctx, ids)
 
 	// Capable candidates only; the best temperament fit (seatAffinity) wins each open seat,
-	// specialists first. Free beats busy before temperament; a tie keeps the earlier pilot.
+	// specialists first. Free beats busy, then the seat's own division (a mining seat goes to the
+	// Mining division first, a gun seat to Security), then temperament; a tie keeps the earlier pilot.
 	slotOf := map[int64]int{}
 	// A siege line fills its guns first (seatFillOrderFor): it is won on DPS.
 	siegeLine := doc != nil && doc.Kind == kindSiege
@@ -1480,6 +1485,11 @@ func (m *Mod) gangRecruitFrom(ctx context.Context, lb *botRun, activity string, 
 				if !pacifistMaySit(tn, s.job) {
 					continue
 				}
+				// Security does not mine: on a mining op it takes a gun seat or comes as an escort
+				// (miningescort.go), never a miner's or hauler's seat.
+				if oreWorkSeatBarred(activity, s.role, arms[ci]) {
+					continue
+				}
 				// A mining op's hauler seat takes a pilot that can come now: a busy one never
 				// answers the muster, and the op stands down for want of a hauler.
 				if fleetAttributesOre(activity) && isHaulerRole(s.role) && !c.free {
@@ -1488,7 +1498,8 @@ func (m *Mod) gangRecruitFrom(ctx context.Context, lb *botRun, activity string, 
 				if !can(ci, s.job) || !ship(ci, s.role) {
 					continue
 				}
-				k := seatKey{free: c.free, hull: s.job == JobTrade && indOwners[c.charID],
+				k := seatKey{free: c.free, arm: arms[ci] != "" && arms[ci] == seatArm(activity, s.role),
+					hull: s.job == JobTrade && indOwners[c.charID],
 					aff: seatAffinityBucket(tn, s.job, leadStyle)}
 				if best < 0 || k.beats(bestKey) {
 					best, bestKey = ci, k
@@ -1772,11 +1783,12 @@ func seatAffinityBucket(tn Tuning, job string, leadStyle engageStyle) int {
 	return int(math.Round(a * 10))
 }
 
-// seatKey orders candidates for one seat: free beats busy, then, for a hauler's seat,
-// owning an industrial, then affinity. Ties keep the earlier candidate, whose position
-// already encodes home station and distance.
+// seatKey orders candidates for one seat: free beats busy, then the seat's own division
+// (seatArm), then, for a hauler's seat, owning an industrial, then affinity. Ties keep the
+// earlier candidate, whose position already encodes home station and distance.
 type seatKey struct {
 	free bool
+	arm  bool // the pilot is in the division the seat belongs to
 	hull bool // the seat's proper hull is already in this pilot's hangar
 	aff  int
 }
@@ -1784,6 +1796,9 @@ type seatKey struct {
 func (k seatKey) beats(o seatKey) bool {
 	if k.free != o.free {
 		return k.free
+	}
+	if k.arm != o.arm {
+		return k.arm
 	}
 	if k.hull != o.hull {
 		return k.hull
