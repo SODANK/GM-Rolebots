@@ -191,7 +191,7 @@ func (m *Mod) refreshEnvelopes(ctx context.Context, c *corpCEO, ch Charter) {
 	var arms []corpArm
 	var onOrder float64
 	for _, a := range memo.Justified {
-		if a == armHR || a == armFinance {
+		if a == armFinance {
 			continue // desk work, paid by the payroll; nothing to buy
 		}
 		arms = append(arms, a)

@@ -40,7 +40,7 @@ type portalRoster struct {
 
 // portalArmOrder is the order departments are drawn in: the line arms, the
 // desk arms, then the members in none.
-var portalArmOrder = []corpArm{armIndustry, armResearch, armMining, armSecurity, armSales, armInfrastructure, armHR, armFinance, ""}
+var portalArmOrder = []corpArm{armIndustry, armResearch, armMining, armSecurity, armSales, armInfrastructure, armFinance, ""}
 
 // portalRosterFor reads a corporation's people. Best effort: a part that
 // fails to read is left empty.

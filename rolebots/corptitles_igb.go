@@ -15,7 +15,7 @@ import (
 
 // titlePositionKeys is the positions the form names, in the order it lists them.
 var titlePositionKeys = []string{titleKindCEO, titleKindDirector, titleKindFactory, tkHeadResearch, tkHeadMining,
-	tkHeadSecurity, tkHeadSales, tkHeadInfra, tkHeadHR, titleKindTreasurer, titleKindPersonnel, titleKindMining, titleKindCombat}
+	tkHeadSecurity, tkHeadSales, tkHeadInfra, titleKindTreasurer, titleKindPersonnel, titleKindMining, titleKindCombat}
 
 // writeTitlesPanel is the Titles section: a line saying how it stands, and once opened the forms and
 // the list of who wears what.

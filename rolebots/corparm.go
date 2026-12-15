@@ -32,15 +32,18 @@ const (
 	// board, courier dispatch, requisition buys) and keeps its starbases standing (posinfra.go).
 	// The stored key is the department's earlier name, kept so rows and heads survive.
 	armInfrastructure corpArm = "infrastructure"
-	armHR             corpArm = "hr"
-	armFinance        corpArm = "finance"
+	// armHR is the retired Human Resources department: no longer in armOrder, so never justified,
+	// dealt, appointed or shown. Directors recruit instead (personnelDesk). Kept so old rows, titles
+	// and ledger lines still read.
+	armHR      corpArm = "hr"
+	armFinance corpArm = "finance"
 )
 
 // armOrder is every arm, line arms first in the order a short-handed corporation fills them.
-var armOrder = []corpArm{armIndustry, armResearch, armMining, armSecurity, armSales, armInfrastructure, armHR, armFinance}
+var armOrder = []corpArm{armIndustry, armResearch, armMining, armSecurity, armSales, armInfrastructure, armFinance}
 
-// lineArms are the arms rank-and-file members are placed into. HR and Finance are staffed by
-// their officers only: a bot in Finance would have nothing to fly.
+// lineArms are the arms rank-and-file members are placed into. Finance is staffed by its
+// officers only: a bot in Finance would have nothing to fly.
 var lineArms = []corpArm{armIndustry, armResearch, armMining, armSecurity, armSales, armInfrastructure}
 
 func armLabel(a corpArm) string {
@@ -125,8 +128,6 @@ func armOfPortfolio(port string) corpArm {
 		return armMining
 	case portCommerce:
 		return armSales
-	case portHR:
-		return armHR
 	case portInfrastructure:
 		return armInfrastructure
 	case portResearch:
@@ -145,8 +146,6 @@ func portfolioOfArm(a corpArm) string {
 		return portOperations
 	case armSales:
 		return portCommerce
-	case armHR:
-		return portHR
 	case armInfrastructure:
 		return portInfrastructure
 	case armResearch:
@@ -351,7 +350,7 @@ const (
 	// closed, so a miner with an empty wallet may still haul.
 	armDampPer = 0.25
 	armDampMin = 0.6
-	// armSupportTrade is the small lean HR and Finance staff have towards trade and hauling.
+	// armSupportTrade is the small lean Finance staff have towards trade and hauling.
 	armSupportTrade = 1.15
 )
 
@@ -359,7 +358,7 @@ const (
 func armMultiplier(a corpArm, slug string, obedience float64) float64 {
 	acts := armActivities(a)
 	if len(acts) == 0 {
-		// HR and Finance staff lean to trade and hauling.
+		// Finance staff lean to trade and hauling.
 		if slug == ActTrade || slug == ActCourier {
 			return armSupportTrade
 		}
@@ -502,10 +501,6 @@ func armRoles(a corpArm, tier int, benched bool) uint64 {
 		return corp.RoleSecurityOfficer
 	case armSales:
 		return corp.RoleTrader
-	case armHR:
-		if tier == armTierHead {
-			return corp.RoleStationManager | corp.RoleCanRentOffice | corp.RoleChatManager
-		}
 	case armFinance:
 		if tier == armTierHead {
 			return corp.RoleAuditor | corp.RoleJuniorAccountant

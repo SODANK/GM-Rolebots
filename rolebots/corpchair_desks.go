@@ -98,6 +98,7 @@ func rotateFrom(ids []int64, from int64) []int64 {
 // humanChairDesks is one corporation's turn.
 func (m *Mod) humanChairDesks(ctx context.Context, corpID int64) {
 	m.pruneHeads(ctx, corpID)
+	m.releaseRetiredArms(ctx, corpID)
 	m.inheritHeads(ctx, corpID)
 	c := m.deskCEO(ctx, corpID)
 	if c == nil {
@@ -264,12 +265,6 @@ func chairDeskNames(h corpHead) []string {
 		return out
 	case armInfrastructure:
 		return []string{"starbases"}
-	case armHR:
-		out := []string{"headhunt"}
-		if h.Flags&headFlagApplicant != 0 {
-			out = append(out, "applications")
-		}
-		return out
 	case armFinance:
 		// The share desk runs on the chair's Shares order, when there is one (corpfinance.go).
 		out := []string{"shares"}
@@ -279,6 +274,16 @@ func chairDeskNames(h corpHead) []string {
 		return out
 	}
 	return nil
+}
+
+// chairDeskNamesAll is a head's division desks and, when the chair let it recruit, the
+// recruitment desks on top: there is no Personnel department, any head may. Pure.
+func chairDeskNamesAll(h corpHead) []string {
+	out := chairDeskNames(h)
+	if h.Flags&headFlagApplicant != 0 {
+		out = append(out, "headhunt", "applications")
+	}
+	return out
 }
 
 // chairDesk runs one bot head's desk.
@@ -293,7 +298,7 @@ func (m *Mod) chairDesk(ctx context.Context, c *corpCEO, ch Charter, h corpHead)
 			sm = d
 		}
 	}
-	for _, desk := range chairDeskNames(h) {
+	for _, desk := range chairDeskNamesAll(h) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -328,11 +333,21 @@ func (m *Mod) chairDesk(ctx context.Context, c *corpCEO, ch Charter, h corpHead)
 				err = m.infraDesk(ctx, c, ch, sm)
 			}
 		case "headhunt":
-			if sm != nil && deskDue(c.CorpID, "headhunt", headhuntEverySec) {
-				err = m.headhunt(ctx, c, ch, sm, facts)
+			// Only the invitation's sender is read off the staff record; a head of Industry or
+			// Finance holds no Director post to have one.
+			who := sm
+			if who == nil {
+				who = &staffMember{CharID: h.CharID}
+			}
+			if deskDue(c.CorpID, "headhunt", headhuntEverySec) {
+				err = m.headhunt(ctx, c, ch, who, facts)
 			}
 		case "applications":
-			err = m.workHRDesk(ctx, c, ch, hrReader{CharID: h.CharID, Accepts: hrOfficerPerPass, DelaySec: hrOfficerDelaySec})
+			hat := armHeadTitle(h.Arm)
+			if hat == "" {
+				hat = "Director"
+			}
+			err = m.workHRDesk(ctx, c, ch, hrReader{CharID: h.CharID, Accepts: hrOfficerPerPass, DelaySec: hrOfficerDelaySec, Hat: hat})
 		case "stipends":
 			err = m.chairStipends(ctx, c, ch)
 		case "shares":

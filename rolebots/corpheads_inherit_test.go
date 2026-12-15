@@ -144,12 +144,16 @@ func TestInheritHeadsUnderAPerson(t *testing.T) {
 	}
 }
 
-// A head that answered applications under the bot CEO goes on answering them.
+// A head recruited for the bot CEO (personnelDesk) and goes on recruiting; the retired Human
+// Resources division keeps no head.
 func TestInheritHeadsKeepsTheOption(t *testing.T) {
-	f, m := inheritMod(t, []fakeRow{{tBotSec, tCorp, "hr", int64(armTierHead), int64(5), int64(0), int64(0), "ceo"}}, nil)
+	f, m := inheritMod(t, []fakeRow{
+		{tBotSec, tCorp, "security", int64(armTierHead), int64(5), int64(0), int64(0), "ceo"},
+		{tBotLead, tCorp, "hr", int64(armTierHead), int64(5), int64(0), int64(0), "ceo"},
+	}, nil)
 	m.inheritHeads(context.Background(), tCorp)
 	got := headWrites(f, "INSERT INTO rolebot_corp_heads")
-	if len(got) != 1 || !strings.HasSuffix(got[0], fmt.Sprintf("|%d|", headFlagApplicant)) {
+	if len(got) != 1 || !strings.Contains(got[0], "|security|") || !strings.HasSuffix(got[0], fmt.Sprintf("|%d|", headFlagApplicant)) {
 		t.Errorf("kept %v", got)
 	}
 }

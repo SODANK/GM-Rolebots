@@ -29,21 +29,36 @@ import (
 // bot CEO's day was already doing it and goes on (inheritHeads).
 const (
 	headFlagListStock = 1 << iota // Sales: list what is in the Trade and Production hangars
-	headFlagApplicant             // HR: answer applications
+	headFlagApplicant             // any division: recruit for the CEO (applications and headhunting)
 	headFlagStipend               // Finance: pay the Budget order's stipends
 )
 
-// headFlagOf is the option a division's head has, 0 for none. Pure.
+// headRecruitLabel is the recruitment option, which every division's head has: there is no
+// Personnel department, so the CEO's Directors recruit on its behalf.
+const headRecruitLabel = "may accept and refuse applications and invite pilots"
+
+// headFlagOf is the option a division's own work gives its head, 0 for none. Pure. Every head
+// has headFlagApplicant besides (headRecruitLabel).
 func headFlagOf(a corpArm) (flag int, label string) {
 	switch a {
 	case armSales:
 		return headFlagListStock, "may list goods from the corporation's hangars on the market"
-	case armHR:
-		return headFlagApplicant, "may accept and refuse applications"
 	case armFinance:
 		return headFlagStipend, "may pay the stipends the budget sets"
 	}
 	return 0, ""
+}
+
+// headFlagLabels is what a head's options say it may do, in the order the page lists them. Pure.
+func headFlagLabels(a corpArm, flags int) []string {
+	var out []string
+	if flag, label := headFlagOf(a); flag != 0 && flags&flag != 0 {
+		out = append(out, label)
+	}
+	if flags&headFlagApplicant != 0 {
+		out = append(out, headRecruitLabel)
+	}
+	return out
 }
 
 // corpHead is one appointment.
@@ -240,8 +255,10 @@ func (m *Mod) inheritHeads(ctx context.Context, corpID int64) {
 		if err != nil || inheritRefusal(rank, a, id == policy.DirectorID) != nil {
 			continue
 		}
+		// It recruited for the bot CEO (personnelDesk) and goes on doing so.
 		h := corpHead{CorpID: corpID, Arm: a, CharID: id}
 		h.Flags, _ = headFlagOf(a)
+		h.Flags |= headFlagApplicant
 		if a == armIndustry && policy.DeputyID != id && flies[policy.DeputyID] {
 			h.DeputyID = policy.DeputyID
 		}
@@ -253,8 +270,8 @@ func (m *Mod) inheritHeads(ctx context.Context, corpID int64) {
 		m.humanLog(ctx, corpID, 0, "head", id, 0, "%s goes on heading %s under the new CEO", name, armLabel(a))
 		m.logBot(id, logInfo, "corp", "goes on heading %s under the new CEO", armLabel(a))
 		line := "<b>" + esp.IGBText(name) + "</b> heads " + esp.IGBText(armLabel(a)) + " and " + armDuty(a)
-		if _, label := headFlagOf(a); label != "" {
-			line += "; it " + label
+		if labels := headFlagLabels(a, h.Flags); len(labels) > 0 {
+			line += "; it " + strings.Join(labels, " and ")
 		}
 		kept = append(kept, line+".")
 	}
@@ -368,7 +385,11 @@ func (m *Mod) dismissHead(ctx context.Context, h corpHead) error {
 		h.CorpID, string(h.Arm), h.CharID); err != nil {
 		return fmt.Errorf("dismissHead: %w", err)
 	}
-	if port := portfolioOfArm(h.Arm); port != "" {
+	port := portfolioOfArm(h.Arm)
+	if h.Arm == armHR {
+		port = portHR // the retired division's post, which portfolioOfArm no longer names
+	}
+	if port != "" {
 		if _, err := m.db.ExecContext(ctx, `
 			DELETE FROM rolebot_corp_posts
 			 WHERE corporationID = ? AND characterID = ? AND post = ? AND portfolio = ?`,
@@ -397,7 +418,12 @@ func (m *Mod) dismissHead(ctx context.Context, h corpHead) error {
 	if h.Arm == armSales && m.isSynthetic(h.CharID) {
 		m.cancelDeskOrdersOf(ctx, h.CorpID, h.CharID)
 	}
-	if m.charCorpID(ctx, h.CharID) == h.CorpID {
+	// A head of a retired division (validArm) goes back to the pool, not into the division.
+	if m.charCorpID(ctx, h.CharID) == h.CorpID && !validArm(h.Arm) {
+		if err := m.chairPlaceMember(ctx, h.CorpID, h.CharID, "", armTierMember, h.SetBy); err != nil {
+			return err
+		}
+	} else if m.charCorpID(ctx, h.CharID) == h.CorpID {
 		if err := m.chairPlaceMember(ctx, h.CorpID, h.CharID, h.Arm, armTierMember, h.SetBy); err != nil {
 			return err
 		}
@@ -436,6 +462,34 @@ func (m *Mod) pruneHeads(ctx context.Context, corpID int64) {
 		}
 		m.humanLog(ctx, corpID, h.SetBy, "head", h.CharID, 0, "%s no longer heads %s: %s",
 			m.charNameOr(ctx, h.CharID), armLabel(h.Arm), why.Error())
+	}
+}
+
+// releaseRetiredArms sends the members a chair placed in a retired division (validArm: Human
+// Resources) back to the pool, their roles with them, for the chair to place again. A bot CEO's own
+// deal does the same for its corporation (ceoArms). Run by the human chair's pass.
+func (m *Mod) releaseRetiredArms(ctx context.Context, corpID int64) {
+	rows, err := m.loadArmRows(ctx, corpID)
+	if err != nil {
+		return
+	}
+	for id, r := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		if r.Arm == "" || validArm(r.Arm) {
+			continue
+		}
+		if err := m.chairPlaceMember(ctx, corpID, id, "", armTierMember, r.AssignedBy); err != nil {
+			if errors.Is(err, errHeadNotMember) {
+				m.deleteArmRow(ctx, id)
+			} else {
+				rlogf("rolebots: release %d from %s in corp %d: %v", id, r.Arm, corpID, err)
+			}
+			continue
+		}
+		m.humanLog(ctx, corpID, 0, "arm", id, 0, "%s returns to the pool: %s is no longer a division",
+			m.charNameOr(ctx, id), armLabel(r.Arm))
 	}
 }
 

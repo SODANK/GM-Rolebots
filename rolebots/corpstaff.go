@@ -33,8 +33,8 @@ const (
 	portSecurity   = "security"
 	portOperations = "operations"
 	portCommerce   = "commerce"
-	// portHR is the Personnel department, dealt only with arms on (corparm.go) when the
-	// corporation is big enough.
+	// portHR is the retired Personnel department: never dealt now (Directors recruit,
+	// personnelDesk). Kept so a seat on an old row reads, and is relieved, by name.
 	portHR = "hr"
 	// portDiplomacy is the Director of Diplomacy, a part-time office: the holder keeps
 	// its day job and runs the corporation's relations every few hours (diplomacyDesk).
@@ -411,10 +411,6 @@ func portfolioFit(p pilotIdentity, port string) float64 {
 		v += 0.6*p.trait(TraitSupply) - 0.4*p.trait(TraitPatience)
 	case portCommerce:
 		v += 0.5*p.trait(TraitGreed) + 0.5*p.trait(TraitWanderlust)
-	case portHR:
-		// Personnel wants a leader who is not a brawler: the head of the
-		// department every applicant meets first.
-		v += 0.5*p.trait(TraitLeadership) - 0.3*p.trait(TraitAggression)
 	case portInfrastructure:
 		// Infrastructure wants the supplier who does not hurry (a tower is a
 		// schedule kept for months) and enough of a leader to run a crew.
@@ -521,7 +517,7 @@ func (m *Mod) ceoPortfolios(ctx context.Context, c *corpCEO, needed []string) er
 			continue
 		}
 		fit := map[string]float64{}
-		for _, port := range []string{portSecurity, portOperations, portCommerce, portHR, portDiplomacy, portInfrastructure, portResearch} {
+		for _, port := range []string{portSecurity, portOperations, portCommerce, portDiplomacy, portInfrastructure, portResearch} {
 			fit[port] = portfolioFit(d.Ident, port) * d.Perf
 		}
 		cands = append(cands, portfolioCand{CharID: d.CharID, Fit: fit, Current: d.Portfolio, Since: d.PortfolioSince})
@@ -882,11 +878,6 @@ func (m *Mod) staffMeasure(ctx context.Context, c *corpCEO, ch Charter, s *corpS
 		sales := m.corpLineIn(ctx, c.CorpID, lineSales, since)
 		return staffTrend(sales, sm.Metric, true), sales, fmt.Sprintf("sales %s this week (was %s)",
 			iskString(sales), iskString(sm.Metric))
-	case portHR:
-		// The head of Personnel answers for the desk its recruiters work.
-		stale := m.staleApplications(ctx, c.CorpID)
-		return staffTrend(float64(stale), sm.Metric, false), float64(stale),
-			fmt.Sprintf("%d application(s) over a day old (was %.0f)", stale, sm.Metric)
 	case portInfrastructure:
 		return m.infraMeasure(ctx, c, sm)
 	case portResearch:

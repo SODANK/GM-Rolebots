@@ -2,6 +2,7 @@ package rolebots
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -218,7 +219,7 @@ func TestHeadRefusal(t *testing.T) {
 		want error
 	}{
 		{"a Director", dir, armMining, false, nil},
-		{"a Director for HR", dir, armHR, false, nil},
+		{"the retired HR division", dir, armHR, false, errHeadNoArm},
 		{"a plain member", memberRank{Member: true}, armMining, false, errHeadNotDirector},
 		{"a stranger", memberRank{}, armMining, false, errHeadNotMember},
 		{"the CEO", memberRank{Member: true, Director: true, CEO: true}, armMining, false, errHeadIsCEO},
@@ -253,7 +254,7 @@ func TestHeadsDisplaced(t *testing.T) {
 		{"a head changes division", corpHead{Arm: armIndustry, CharID: 2}, []int64{2}},
 		{"a head takes another's division", corpHead{Arm: armMining, CharID: 2}, []int64{1, 2}},
 		{"the same again", corpHead{Arm: armMining, CharID: 1}, nil},
-		{"a new pilot in an empty one", corpHead{Arm: armHR, CharID: 9}, nil},
+		{"a new pilot in an empty one", corpHead{Arm: armFinance, CharID: 9}, nil},
 	} {
 		got := ids(headsDisplaced(cur, c.h))
 		m := map[int64]bool{}
@@ -622,5 +623,41 @@ func TestFollowOnSpan(t *testing.T) {
 		if got := followOnSpan(corpCommand{PostedAt: c.posted, ExpiresAt: c.expires}); got != c.want {
 			t.Errorf("%d..%d: %d, want %d", c.posted, c.expires, got, c.want)
 		}
+	}
+}
+
+// There is no Personnel department: any division's head recruits once the chair ticks it, and
+// none does before.
+func TestAnyHeadMayRecruit(t *testing.T) {
+	for _, a := range armOrder {
+		plain := chairDeskNamesAll(corpHead{Arm: a})
+		if slices.Contains(plain, "applications") || slices.Contains(plain, "headhunt") {
+			t.Errorf("%s recruits unticked: %v", a, plain)
+		}
+		ticked := chairDeskNamesAll(corpHead{Arm: a, Flags: headFlagApplicant})
+		if !slices.Contains(ticked, "applications") || !slices.Contains(ticked, "headhunt") {
+			t.Errorf("%s does not recruit ticked: %v", a, ticked)
+		}
+		if labels := headFlagLabels(a, headFlagApplicant); len(labels) != 1 || labels[0] != headRecruitLabel {
+			t.Errorf("%s: labels %v", a, labels)
+		}
+	}
+	if validArm(armHR) {
+		t.Error("Human Resources is still a division")
+	}
+}
+
+// A bot CEO deals no Personnel Managers and never justifies the retired HR arm, however big or
+// busy the corporation.
+func TestNoPersonnelDepartment(t *testing.T) {
+	_, personnel, _ := officerQuota(400, Charter{DirectorPer: 15})
+	if personnel != 0 {
+		t.Errorf("a 400-member corporation deals %d Personnel Managers", personnel)
+	}
+	if armJustified(armHR, armSignals{Members: 400, Wallet: 1e12}) {
+		t.Error("HR is justified")
+	}
+	if slices.Contains(armNeededPortfolios(armOrder), portHR) {
+		t.Error("the Personnel portfolio is still dealt")
 	}
 }

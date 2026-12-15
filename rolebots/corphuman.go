@@ -89,11 +89,14 @@ func (m *Mod) signature(ctx context.Context, from int64, hat, corpName string) s
 	return fmt.Sprintf("<br>-- %s<br>%s, %s", m.charNameOr(ctx, from), hat, corpName)
 }
 
-// readerHat is how the desk's reader signs: an officer by their post, the
+// readerHat is how the desk's reader signs: a Director by its office, the
 // CEO as Chief Executive.
 func readerHat(c *corpCEO, rd hrReader) string {
 	if rd.CharID == c.CharID {
 		return "Chief Executive Officer"
+	}
+	if rd.Hat != "" {
+		return rd.Hat
 	}
 	return "Recruitment Officer"
 }

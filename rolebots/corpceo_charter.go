@@ -72,10 +72,8 @@ type Charter struct {
 	HQSecFloor float64 // lowest security it will keep an address in
 	Nomad      bool    // lives on the move: keeps a second office in another region
 
-	// Hierarchy: one director per DirectorPer members (from 5 members), one
-	// personnel manager per PersonnelPer.
-	DirectorPer  int
-	PersonnelPer int
+	// Hierarchy: one director per DirectorPer members (from 5 members).
+	DirectorPer int
 
 	// Industry (oredesk.go, corpproduction.go, corpwork.go, corpsrp.go,
 	// corpstore.go). The ore desk's bounds come from the corporation's tags; these
@@ -343,7 +341,6 @@ func resolveCharter(p pilotIdentity) Charter {
 
 	// ── hierarchy ───────────────────────────────────────────────────────
 	ch.DirectorPer = 15
-	ch.PersonnelPer = 20
 
 	// ── industry ────────────────────────────────────────────────────────
 	ch.OreHalfLifeSec = int64(bend(p.trait(TraitPatience), 72*3600, 36*3600, 12*3600))

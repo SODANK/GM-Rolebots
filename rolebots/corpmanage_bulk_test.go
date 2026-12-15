@@ -29,7 +29,7 @@ func TestSkillDept(t *testing.T) {
 		{skTrade, "General Freight", armInfrastructure},
 		{skSocial, "Negotiation", armSales},
 		{skCorpMgmt, "Anchoring", armInfrastructure},
-		{skCorpMgmt, "Corporation Management", armHR},
+		{skCorpMgmt, "Corporation Management", ""},
 		{skSpaceship, "Mining Barge", armMining},
 		{skSpaceship, "Gallente Industrial", armInfrastructure},
 		{skSpaceship, "Caldari Cruiser", armSecurity},

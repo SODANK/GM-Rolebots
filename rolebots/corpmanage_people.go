@@ -49,8 +49,6 @@ func armDuty(a corpArm) string {
 		return "keeps the market orders and posts trade runs"
 	case armInfrastructure:
 		return "keeps the starbases fuelled, defended and supplied"
-	case armHR:
-		return "invites pilots the divisions are short of"
 	case armFinance:
 		return "keeps watch on the books"
 	}
@@ -133,8 +131,10 @@ func (p *mgPage) writeHeads(b *strings.Builder) {
 			if h.DeputyID != 0 {
 				who += "<br>" + p.pg.soft("deputy "+esp.IGBText(p.m.charNameOr(p.ctx, h.DeputyID)))
 			}
-			if flag, label := headFlagOf(a); flag != 0 && h.Flags&flag != 0 && p.m.botFlown(h.CharID) {
-				who += "<br>" + p.pg.soft(label)
+			if p.m.botFlown(h.CharID) {
+				for _, label := range headFlagLabels(a, h.Flags) {
+					who += "<br>" + p.pg.soft(label)
+				}
 			}
 		} else if id := p.headOf(a, pr, heads); id != 0 {
 			// Nobody appointed, but the corporation's posts name a head, the one the desk's cards
@@ -225,6 +225,8 @@ func (p *mgPage) writeAppoint(b *strings.Builder, a corpArm, heads map[corpArm]c
 		b.WriteString(`<font size=3>A bot head ` + esp.IGBText(label) + `: </font><select name="extra">` +
 			selOpt("", "no", p.cur("head", "extra", "") == "") + selOpt("1", "yes", p.cur("head", "extra", "") == "1") + `</select><br>`)
 	}
+	b.WriteString(`<font size=3>A bot head ` + esp.IGBText(headRecruitLabel) + ` for you: </font><select name="recruit">` +
+		selOpt("", "no", p.cur("head", "recruit", "") == "") + selOpt("1", "yes", p.cur("head", "recruit", "") == "1") + `</select><br>`)
 	b.WriteString(p.submit("Appoint"))
 }
 
@@ -239,7 +241,7 @@ func parseHeadForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComman
 	hidden["arm"] = string(a)
 	id, _ := strconv.ParseInt(p.q.Get("member"), 10, 64)
 	hidden["member"] = p.q.Get("member")
-	hidden["deputy"], hidden["extra"] = p.q.Get("deputy"), p.q.Get("extra")
+	hidden["deputy"], hidden["extra"], hidden["recruit"] = p.q.Get("deputy"), p.q.Get("extra"), p.q.Get("recruit")
 	heads := p.m.corpHeads(p.ctx, p.corpID)
 	if id == 0 {
 		cur, ok := heads[a]
@@ -266,9 +268,11 @@ func parseHeadForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComman
 		}
 	}
 	bot := p.m.botFlown(id)
-	flag, label := headFlagOf(a)
-	if flag != 0 && bot && p.q.Get("extra") == "1" {
+	if flag, _ := headFlagOf(a); flag != 0 && bot && p.q.Get("extra") == "1" {
 		pay.Flags = flag
+	}
+	if bot && p.q.Get("recruit") == "1" {
+		pay.Flags |= headFlagApplicant
 	}
 	var b strings.Builder
 	b.WriteString(igbF3(fmt.Sprintf("Put <b>%s</b> in charge of <b>%s</b>.", esp.IGBText(p.m.charNameOr(p.ctx, id)), esp.IGBText(armLabel(a)))) + "<br>")
@@ -280,8 +284,8 @@ func parseHeadForm(p *mgPage, _ corpArm, hidden map[string]string) ([]corpComman
 		b.WriteString(p.pg.dim3("They see this page for the division alone, and give its orders themselves.") + "<br>")
 	default:
 		b.WriteString(p.pg.dim3("A bot: it "+armDuty(a)+", spending above the reserve only.") + "<br>")
-		if pay.Flags != 0 {
-			b.WriteString(p.pg.dim3("It "+label+".") + "<br>")
+		if labels := headFlagLabels(a, pay.Flags); len(labels) > 0 {
+			b.WriteString(p.pg.dim3("It "+strings.Join(labels, " and ")+".") + "<br>")
 		}
 	}
 	b.WriteString("<br>")

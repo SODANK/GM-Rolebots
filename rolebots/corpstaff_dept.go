@@ -668,19 +668,16 @@ func (m *Mod) commerceHead(ctx context.Context, corpID int64) int64 {
 
 // ── Recruitment ─────────────────────────────────────────────────────────────
 
-// personnelDesk is the Recruitment Officers' pass: the application desk,
-// then headhunting.
+// personnelDesk is recruitment on the CEO's behalf: the application desk, then
+// headhunting. There is no Personnel department; the bot Directors at their desks take
+// it in turn, whatever department each heads, one per pass.
 func (m *Mod) personnelDesk(ctx context.Context, c *corpCEO, ch Charter, s *corpStaff, facts *CorpFacts) error {
-	var bots []*staffMember
-	for _, p := range s.Personnel {
-		if !p.Human && p.Enabled {
-			bots = append(bots, p)
-		}
-	}
+	bots := recruitingDirectors(s)
 	if len(bots) == 0 {
-		// A human Recruitment Officer answers in the corp window; the CEO still covers a
-		// player waiting at the door at this desk's cadence, and every applicant while it
-		// is logged off (its think, which works the desk, does not run then).
+		// No Director at a desk: the CEO covers a player waiting at the door at this
+		// desk's cadence, and every applicant while it is logged off (its think, which
+		// works the desk, does not run then). A human Personnel Manager given the role
+		// by hand answers in the corp window.
 		if popIsOffline(c.CharID) || m.humanApplicantsPending(ctx, c.CorpID) {
 			return m.workHRDesk(ctx, c, ch,
 				hrReader{CharID: c.CharID, Accepts: ceoHRPerThink, DelaySec: ch.HRDelaySec})
@@ -688,11 +685,12 @@ func (m *Mod) personnelDesk(ctx context.Context, c *corpCEO, ch Charter, s *corp
 		return nil
 	}
 	who := bots[int(clock.Unix()/staffDeskEveryTicks)%len(bots)]
-	pctx := withStaffActor(ctx, s.executor(who, "Recruitment Officer"))
+	pctx := withStaffActor(ctx, s.executor(who, recruiterOffice(who)))
 	rd := hrReader{
 		CharID:   who.CharID,
 		Accepts:  hrOfficerPerPass * len(bots),
 		DelaySec: min(ch.HRDelaySec, hrOfficerDelaySec),
+		Hat:      recruiterOffice(who),
 	}
 	if err := m.workHRDesk(pctx, c, ch, rd); err != nil {
 		return err
@@ -701,6 +699,27 @@ func (m *Mod) personnelDesk(ctx context.Context, c *corpCEO, ch Charter, s *corp
 		return m.headhunt(pctx, c, ch, who, facts)
 	}
 	return nil
+}
+
+// recruitingDirectors is the Directors who take the recruitment desk in turn: bots the
+// module flies, at their desks. Pure on the staff read.
+func recruitingDirectors(s *corpStaff) []*staffMember {
+	var out []*staffMember
+	for _, d := range s.Directors {
+		if !d.Human && d.Enabled && d.on() {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// recruiterOffice is the office a Director recruits under: its department's title, or
+// plain Director.
+func recruiterOffice(d *staffMember) string {
+	if t := portfolioTitle(d.Portfolio); t != "" {
+		return t
+	}
+	return "Director"
 }
 
 // corpInvitees is who a corporation has invited, unexpired.

@@ -123,8 +123,6 @@ func (p *mgPage) writeRail(b *strings.Builder) {
 			label = "R&amp;D"
 		case armInfrastructure:
 			label = "Starbases"
-		case armHR:
-			label = "Personnel"
 		}
 		cells = append(cells, p.railCell(string(a), armIcon(a, p.corpID, 32), label, armColor(a)))
 	}
@@ -336,8 +334,6 @@ func armPurposeLine(a corpArm) string {
 		return "Buys, hauls and sells on the corporation's money."
 	case armInfrastructure:
 		return "Keeps the starbases standing and the goods moving."
-	case armHR:
-		return "Brings people in and looks after them."
 	case armFinance:
 		return "Minds the wallet."
 	}

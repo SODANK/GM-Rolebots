@@ -84,7 +84,7 @@ func skillDept(groupID int, name string) corpArm {
 		case has("Science Officer"):
 			return armResearch
 		}
-		return armHR
+		return "" // the member-limit ladder and the rest: every CEO's, no department's
 	case skSpaceship:
 		switch {
 		case has("Mining Barge", "Exhumers"):

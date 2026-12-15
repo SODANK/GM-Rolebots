@@ -670,8 +670,6 @@ func chairHeadKey(a corpArm, slotName map[string]bool) string {
 		return tkHeadMining
 	case armSales:
 		return tkHeadSales
-	case armHR:
-		return tkHeadHR
 	case armInfrastructure:
 		return tkHeadInfra
 	case armResearch:

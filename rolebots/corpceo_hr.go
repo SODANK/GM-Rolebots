@@ -18,18 +18,18 @@ import (
 // hard doors: record, enemy or war employer, lawful vs outlaw, race
 // (playerCorpRefusal). The member limit is not a no: the desk is ranked by fit,
 // the best take free openings, the next hrWaitlistSize are held (opening pressure),
-// the rest are turned down. Personnel Managers (corpceo_roles.go) work the same
-// desk (personnelDesk).
+// the rest are turned down. The bot Directors take the same desk in turn on the
+// CEO's behalf (personnelDesk); there is no Personnel department.
 
 const (
 	// ceoHRPerThink is how many applicants a CEO takes on per think. Refusals are
 	// not counted: a form letter costs nothing.
 	ceoHRPerThink = 12
-	// hrOfficerPerPass is how many applicants one Personnel Manager takes on per
-	// desk pass.
+	// hrOfficerPerPass is how many applicants one recruiting Director takes on
+	// per desk pass.
 	hrOfficerPerPass = 6
-	// hrOfficerDelaySec caps how long an application sits before a Personnel
-	// Manager reads it; the CEO's own delay is Charter.HRDelaySec.
+	// hrOfficerDelaySec caps how long an application sits before a Director
+	// reads it; the CEO's own delay is Charter.HRDelaySec.
 	hrOfficerDelaySec = 3600
 	// hrInviteRankBoost lifts an invitee above every uninvited applicant
 	// in the desk's ranking (fits run 0–5).
@@ -308,12 +308,15 @@ func triageDesk(desk []hrJudged, room int64, unlimited bool, waitlist, accepts i
 }
 
 // hrReader is whoever is working the desk this pass: the CEO at its think,
-// or one of its Recruitment Officers on the staff desk (corpstaff.go), whose
-// name rides the context onto every ledger line (staffActor).
+// or a Director on the staff desk (corpstaff.go), whose name rides the context
+// onto every ledger line (staffActor).
 type hrReader struct {
 	CharID   int64
 	Accepts  int
 	DelaySec int64
+	// Hat is the office the reader signs its letters with (readerHat); empty
+	// for the CEO, and for an officer reads "Recruitment Officer".
+	Hat string
 }
 
 // hrDeskBusy keeps the CEO's think and an officer pass off the same desk at
@@ -427,7 +430,7 @@ func (m *Mod) workHRDesk(ctx context.Context, c *corpCEO, ch Charter, rd hrReade
 		if barred, why := m.kitBarred(ctx, c.CorpID, a.CharID); barred && why == "theft" {
 			v = hrVerdict{Rule: "theft", Why: "stole from this corporation's Armory"}
 		}
-		// A pilot this corporation's own Recruitment Officer invited (headhunting,
+		// A pilot this corporation's own recruiter invited (headhunting,
 		// corpstaff_dept.go) is taken on its fit and heads the queue for an opening.
 		if invited[a.CharID] && v.Rule == "fit" && !v.Accept {
 			v = hrVerdict{Accept: true, Rule: "invited", Fit: v.Fit,

@@ -13,10 +13,11 @@ import (
 )
 
 // The roles power: who helps run the corporation and who leads its fleets.
-//   - Corporation roles: Director, Personnel Manager and Accountant, granted on
-//     the member's chrCorporationRoles row (the bits the corp window writes). The
-//     CEO fills a quota that grows with the corporation (Charter.DirectorPer,
-//     PersonnelPer) from its most trusted members, and demotes as readily.
+//   - Corporation roles: Director and Accountant, granted on the member's
+//     chrCorporationRoles row (the bits the corp window writes). The CEO fills a
+//     quota that grows with the corporation (Charter.DirectorPer) from its most
+//     trusted members, and demotes as readily. Personnel Manager is in the mask only
+//     so the pass takes back what it once dealt: Directors recruit now.
 //     Humans are candidates too (corpmembers.go); Director and Accountant carry
 //     wallet access, so a human is dealt neither before officerTenureDays. An
 //     office somebody else gave a human stands: from a human the pass takes back
@@ -103,14 +104,15 @@ type roleMember struct {
 	Treasurer bool
 }
 
-// officerQuota is how many of each officer a corporation of n members keeps.
+// officerQuota is how many of each officer a corporation of n members keeps. A bot CEO
+// deals no Personnel Managers: recruitment is every Director's (personnelDesk), so the
+// pass stands down any it granted before. The return keeps the slot for dealOfficers.
 func officerQuota(n int, ch Charter) (directors, personnel, accountants int) {
 	if n < ceoHierarchyFrom {
 		return 0, 0, 0
 	}
 	directors = max(1, n/max(1, ch.DirectorPer))
-	personnel = max(1, n/max(1, ch.PersonnelPer))
-	return directors, personnel, 1
+	return directors, 0, 1
 }
 
 // dealOfficers hands the quota out by trust, most trusted first, one office

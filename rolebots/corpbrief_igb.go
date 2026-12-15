@@ -81,7 +81,7 @@ func (p *mgPage) briefNeeds() []briefItem {
 	if ls, err := m.lettersWhere(ctx, `toCorpID = ? AND status = ?`, p.corpID, letterDelivered); err == nil {
 		for _, l := range ls {
 			out = append(out, briefItem{
-				What: igbF3("<b>"+esp.IGBText(corpNameOf(ctx, m.db, l.FromCorpID))+"</b> proposes "+esp.IGBText(letterKindWords(l.Kind))),
+				What: igbF3("<b>" + esp.IGBText(corpNameOf(ctx, m.db, l.FromCorpID)) + "</b> proposes " + esp.IGBText(letterKindWords(l.Kind))),
 				When: p.pg.dim("waiting"),
 				Act:  igbF3(`<a href="` + esp.IGBHost() + relationsPath + "?s=" + attrEsc(p.token) + `">answer</a>`),
 			})
@@ -95,8 +95,11 @@ func (p *mgPage) briefNeeds() []briefItem {
 		p.corpID, evedb.AppAppliedByCharacter, evedb.AppRenegotiatedByCharacter).Scan(&apps)
 	if apps > 0 {
 		answer := "answer them in the corporation window"
-		if h, ok := m.corpHeads(ctx, p.corpID)[armHR]; ok && h.Flags&headFlagApplicant != 0 && m.botFlown(h.CharID) {
-			answer = "your Personnel head answers them"
+		for _, h := range m.corpHeads(ctx, p.corpID) {
+			if h.Flags&headFlagApplicant != 0 && m.botFlown(h.CharID) {
+				answer = "your division heads answer them"
+				break
+			}
 		}
 		out = append(out, briefItem{What: igbF3(fmt.Sprintf("<b>%d</b> application(s) to join", apps)) + " " + p.pg.soft(answer),
 			When: p.pg.dim("waiting")})

@@ -27,7 +27,7 @@ var mailFromDefaultHat = map[string]string{
 	mailFromCommerce:       "Director of Commerce",
 	mailFromInfrastructure: "Director of Logistics",
 	mailFromTreasury:       "Treasurer",
-	mailFromPersonnel:      "Director of Personnel",
+	mailFromPersonnel:      "Director",
 	mailFromResearch:       "Director of Research",
 }
 
@@ -69,7 +69,11 @@ func (m *Mod) letterFrom(ctx context.Context, c *corpCEO, topic string) (int64, 
 	case mailFromTreasury:
 		id, hat, ok = pick(s.Treasurer, mailFromDefaultHat[mailFromTreasury])
 	case mailFromPersonnel:
-		if id, hat, ok = pick(s.head(portHR), armHeadTitle(armHR)); !ok && len(s.Personnel) > 0 {
+		// No Personnel department: the first Director who recruits writes, else a Personnel
+		// Manager given the role by hand.
+		if ds := recruitingDirectors(s); len(ds) > 0 {
+			id, hat, ok = pick(ds[0], recruiterOffice(ds[0]))
+		} else if len(s.Personnel) > 0 {
 			id, hat, ok = pick(s.Personnel[0], "Recruitment Officer")
 		}
 	case mailFromIndustry:

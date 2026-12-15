@@ -204,10 +204,6 @@ func (m *Mod) deptFacts(ctx context.Context, corpID int64, pr *portalRoster, wor
 		corpID, corpID).Scan(&towers, &legs)
 	out[armInfrastructure] = deptFact{Doing: fmt.Sprintf("%d starbase(s) running, %d supply run(s) on the board", towers, legs)}
 
-	var apps int
-	_ = m.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM chrApplications WHERE corporationID = ? AND deleted = 0 AND status = 0`, corpID).Scan(&apps)
-	out[armHR] = deptFact{Doing: fmt.Sprintf("%d application(s) waiting", apps)}
 	out[armFinance] = deptFact{Doing: fmt.Sprintf("%s in, %s out this week", esp.ISKShort(snap.Income), esp.ISKShort(snap.Cost))}
 	out[""] = deptFact{Doing: "working wherever they do best"}
 	return out
@@ -285,7 +281,7 @@ func (m *Mod) deptCard(ctx context.Context, pg igbPage, pr *portalRoster, a corp
 	// Office.
 	office := pg.soft("&mdash;")
 	bit := armPurpose(a)
-	if a == armHR || a == armFinance || a == "" {
+	if a == armFinance || a == "" {
 		bit = officeHQ
 	}
 	var at []string
@@ -305,7 +301,7 @@ func (m *Mod) deptCard(ctx context.Context, pg igbPage, pr *portalRoster, a corp
 	opens := pg.soft("no corporation roles")
 	if r := armGrantShort(m.corpDivs(ctx, pr.CorpID), a, armTierMember, m.baseRolesActive(ctx)); r != "" {
 		opens = pg.soft(esp.IGBText(r))
-	} else if a == armHR || a == armFinance {
+	} else if a == armFinance {
 		opens = pg.soft("officer roles, for its officers")
 	}
 
@@ -339,7 +335,7 @@ func (m *Mod) deptCard(ctx context.Context, pg igbPage, pr *portalRoster, a corp
 		action = pg.tint(pg.pal.Green, "your department")
 	case a == "":
 		action = pg.soft("pick a department above")
-	case a == armHR || a == armFinance:
+	case a == armFinance:
 		action = pg.soft("staffed by its officers")
 	case closed != "":
 		action = pg.soft(closed)

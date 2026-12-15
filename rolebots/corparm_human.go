@@ -147,15 +147,9 @@ func writeArmChoices(b *strings.Builder, corpID, charID int64, cur corpArm, join
 	return true
 }
 
-// armLetterFrom is who writes about arms: the Director of Personnel when the corporation has
-// one, else the CEO.
+// armLetterFrom is who writes about arms: the Director who recruits (letterFrom), else the CEO.
 func (m *Mod) armLetterFrom(ctx context.Context, c *corpCEO) (int64, string) {
-	if s := m.staffFor(ctx, c); s != nil {
-		if h := s.head(portHR); h != nil {
-			return h.CharID, armHeadTitle(armHR)
-		}
-	}
-	return c.CharID, "Chief Executive Officer"
+	return m.letterFrom(ctx, c, mailFromPersonnel)
 }
 
 // stampArmInvite records that a member has been written the arms.

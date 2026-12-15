@@ -37,9 +37,6 @@ const (
 	armPullPrefer  = 1.5
 	// armFinanceWalletISK: a corporation keeps a Finance arm only with money worth an analyst.
 	armFinanceWalletISK = 50e6
-	// armHRApps and armHROpenings: work for a Personnel department, applications waiting or room.
-	armHRApps     = 3
-	armHROpenings = 5
 	// armAuxIndustryFrac caps the Industry arm of a corporation that is not an industrial house
 	// (no Industry Director, no industry tag) at this share of its membership.
 	armAuxIndustryFrac = 0.10
@@ -52,23 +49,19 @@ var armMinMembers = map[corpArm]int{
 	// Logistics forms with the hierarchy: everything the corporation moves is its work.
 	armInfrastructure: ceoHierarchyFrom,
 	armFinance:        12,
-	armHR:             20,
 }
 
 // armSignals is everything justification and targets read. Gathered once per pass
 // (gatherArmSignals); pure from there.
 type armSignals struct {
-	Members      int // the whole membership (CorpFacts.Members)
-	Tags         []string
-	Directive    map[string]float64 // activity → share, the CEO's directive
-	Demand       map[string]float64 // portfolio → 0..1, the department heads'
-	War          bool
-	HasFactory   bool
-	IndDirector  bool
-	OpenApps     int
-	FreeOpenings int64
-	Unlimited    bool
-	Wallet       float64
+	Members     int // the whole membership (CorpFacts.Members)
+	Tags        []string
+	Directive   map[string]float64 // activity → share, the CEO's directive
+	Demand      map[string]float64 // portfolio → 0..1, the department heads'
+	War         bool
+	HasFactory  bool
+	IndDirector bool
+	Wallet      float64
 	// Towers is the corporation's active tower plans, planned to running.
 	Towers int
 	// Divs is the corporation's hangar snapshot (divBaseNeeds): the stored war chest, the chair's
@@ -108,8 +101,6 @@ func armJustified(a corpArm, s armSignals) bool {
 	switch a {
 	case armInfrastructure:
 		return true
-	case armHR:
-		return s.OpenApps >= armHRApps || s.Unlimited || s.FreeOpenings >= armHROpenings
 	case armFinance:
 		return s.Wallet >= armFinanceWalletISK
 	}
@@ -546,10 +537,6 @@ func (m *Mod) gatherArmSignals(ctx context.Context, c *corpCEO, facts *CorpFacts
 	s.Demand, s.War = corpSeatDemand(c.CorpID)
 	s.HasFactory = m.corpFactoryStation(ctx, c.CorpID) != 0
 	s.IndDirector = m.corpDirectorOf(ctx, c.CorpID) != 0
-	_ = m.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM chrApplications WHERE corporationID = ? AND deleted = 0 AND status = 0`,
-		c.CorpID).Scan(&s.OpenApps)
-	s.FreeOpenings, s.Unlimited, _ = m.corpFreeOpenings(ctx, c.CorpID)
 	s.Wallet, _ = evedb.GetCorpBalance(ctx, m.db, c.CorpID)
 	if StarbasePower() {
 		if plans, err := m.corpTowerPlans(ctx, c.CorpID, true); err == nil {
@@ -596,7 +583,7 @@ func (m *Mod) armPositions(ctx context.Context, corpID int64) map[int64]armPlace
 		}
 		put(p.DeputyID, armIndustry, armTierJunior)
 	}
-	// The Treasurer and the Personnel Managers, off their role bits.
+	// The Treasurer, off its role bits. A Personnel Manager holds no department: HR is retired.
 	if rows, err := m.db.QueryContext(ctx, `
 		SELECT ch.characterID, COALESCE(r.corprole, 0)
 		  FROM character_ ch JOIN chrCorporationRoles r ON r.characterID = ch.characterID
@@ -620,8 +607,6 @@ func (m *Mod) armPositions(ctx context.Context, corpID int64) map[int64]armPlace
 					tier = armTierJunior
 				}
 				put(id, armFinance, tier)
-			case postPersonnel:
-				put(id, armHR, armTierJunior)
 			}
 		}
 		rows.Close()
@@ -698,17 +683,13 @@ func (m *Mod) ceoArms(ctx context.Context, c *corpCEO, sig armSignals, justified
 	armMemoMu.Unlock()
 
 	assigner := c.CharID
-	if s := m.staffFor(ctx, c); s != nil {
-		if h := s.head(portHR); h != nil {
-			assigner = h.CharID
-		}
-	}
 	now := clock.Unix()
 	var news []string
 	for id, cm := range inCorp {
 		next, placed := deal[id]
 		prev, had := cur[id]
-		if had && prev.SetBy == postSetHuman {
+		// A chair's placement in a retired department (validArm) is dealt like any other.
+		if had && prev.SetBy == postSetHuman && validArm(prev.Arm) {
 			// The chair placed them (corpcommanddesk_org.go), or a human member chose the arm by mail
 			// (corparm_human.go); the deal leaves it. Its roles still follow the bundle, at the
 			// tier a position in that arm gives.
@@ -838,7 +819,7 @@ func (m *Mod) applyArmRoles(ctx context.Context, cm corpMember, prevGrant uint64
 }
 
 // armOfficerQuota is how many Directors a corporation with arms keeps: one per justified arm
-// a Director heads (Security, Mining, Sales, HR, Infrastructure, Research), at least one once
+// a Director heads (Security, Mining, Sales, Infrastructure, Research), at least one once
 // there are officers. Industry is headed by the Industry Director and Finance by the Treasurer,
 // neither a Director-bit post.
 func armOfficerQuota(justified []corpArm, members int) int {
