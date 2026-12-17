@@ -17,6 +17,7 @@ import (
 // bot CEO's day (corpheads.go), runs its desk, with the same code a bot CEO's departments run, in the
 // head's name. The CEO's own orders stand over a head's. A division headed by a person, or by nobody,
 // orders nothing by itself.
+// Its members still keep a patrol and a mining op out between orders (fleetwatch.go).
 //
 // The bulletins and the weekly report run here too (newsDesk), signed by the acting bot for the chair.
 //

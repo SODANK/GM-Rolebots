@@ -20,7 +20,8 @@ import (
 //     as long as it was first held each time its hold runs out, until the chair withdraws it. A hold
 //     that is not renewed is warned of a day ahead, and its poster is told when it lapses.
 //   - repeatSec: a fleet, standing order, survey, haul, trade run or buy order is given again once it
-//     has closed and that long has passed since it was given.
+//     has closed and that long has passed since it was given. A fleet order that ran out of tries
+//     counts as closed: nobody free to command it today says nothing about tomorrow.
 //   - stockTarget: a requisition keeps that many on hand: once it has closed, the hangar is looked at
 //     every hour and a new requisition is given for whatever is short of the target.
 //
@@ -281,7 +282,8 @@ func (m *Mod) commandFollowOnPass(ctx context.Context) {
 	now := clock.Unix()
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT `+cmdCols+` FROM rolebot_corp_commands c
-		 WHERE c.status IN ('done','expired') AND c.closedAt > ?
+		 WHERE (c.status IN ('done','expired') OR (c.status = 'refused' AND c.kind = 'fleet' AND c.attempts > 0))
+		   AND c.closedAt > ?
 		   AND (c.payload LIKE '%"repeatSec"%' OR c.payload LIKE '%"stockTarget"%')
 		   AND NOT EXISTS (SELECT 1 FROM rolebot_corp_command_notice n WHERE n.commandID = c.commandID AND n.kind = ?)
 		 ORDER BY c.corporationID, c.closedAt`, now-followOnLookback, noticeFollowed)
@@ -341,10 +343,41 @@ func (m *Mod) followOn(ctx context.Context, c corpCommand) {
 		if now < c.PostedAt+k.RepeatSec {
 			return
 		}
+		if c.Status == cmdRefused && m.fleetOrderSuperseded(ctx, c) {
+			m.noticeOnce(ctx, c.CommandID, noticeFollowed)
+			return
+		}
 		m.postFollowOn(ctx, c, c.Payload, "given again")
 	default:
 		m.noticeOnce(ctx, c.CommandID, noticeFollowed)
 	}
+}
+
+// fleetOrderSuperseded reports whether the chair has given another fleet order of the same activity
+// since a refused one: the chair's later word stands in for the repeat. Unreadable counts as
+// superseded, so a repeat is never doubled.
+func (m *Mod) fleetOrderSuperseded(ctx context.Context, c corpCommand) bool {
+	p, ok := c.fleet()
+	if !ok {
+		return true
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT `+cmdCols+` FROM rolebot_corp_commands
+		 WHERE corporationID = ? AND kind = ? AND commandID > ?`, c.CorpID, cmdKindFleet, c.CommandID)
+	if err != nil {
+		return true
+	}
+	defer rows.Close()
+	for rows.Next() {
+		later, err := scanCommand(rows)
+		if err != nil {
+			return true
+		}
+		if q, ok := later.fleet(); ok && q.Activity == p.Activity {
+			return true
+		}
+	}
+	return rows.Err() != nil
 }
 
 // stockShort is how many of a requisition's type its hangar lacks of the target, and whether the

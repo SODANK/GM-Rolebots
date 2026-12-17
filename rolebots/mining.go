@@ -376,7 +376,18 @@ func (m *Mod) ensureActivityShip(ctx context.Context, b *botRun, activity string
 	}
 	// A destitute pilot is issued the free lines of the fit before anything decides it is
 	// short of them (broke.go): a shopping trip cannot buy a Basic Miner on an empty wallet.
-	if b.Broke && len(missing) > 0 {
+	//
+	// The issued parts still fill their slots on later plans, when b.Broke is off again but the wallet is no
+	// fuller: without that the pilot strips its free miner, shops for a real one and is grounded.
+	poor := b.Broke
+	held := m.starterHeld(ctx, a.ShipItemID, missing)
+	if !poor && len(missing) > 0 && (len(held) < len(missing) || isRookieHull(t.Fit.HullTypeID)) {
+		poor = fitProcureCoolingDown(&b.State.Data, a.FitID) || m.listAffordable(ctx, b, missing) != nil
+	}
+	if poor {
+		missing = held
+	}
+	if poor && len(missing) > 0 {
 		// Substitute first, then issue: the starter kit is matched by typeID, and a fit's
 		// missing line is rarely one of those five (brokestarter.go).
 		missing = m.substituteStarterLines(ctx, b, missing)
@@ -401,7 +412,7 @@ func (m *Mod) ensureActivityShip(ctx context.Context, b *botRun, activity string
 			m.logBot(b.CharID, logInfo, activity,
 				"still short of %s and nothing in reach sells them — working short-fitted",
 				shopSummary(missing))
-		case b.Broke:
+		case poor:
 			// Same answer as no seller: a shopping trip it cannot pay for is not a trip. Fly what
 			// is on the ship while that still does the job.
 			if ok, why := m.shortFitVerdict(ctx, t, missing); !ok {

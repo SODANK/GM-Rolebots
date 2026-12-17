@@ -29,12 +29,15 @@ import (
 // master switch. (A former rolebots.gangForm row in server_settings is no longer read.)
 
 const (
-	// settingMaxGangs is the operator's cap on how many gangs fly at once. It counts every
-	// gang, hand-built ones included, to put a lid on formation flying. There is no cap on
-	// how many pilots one gang holds (see gangSeatsUncapped).
+	// settingMaxGangs is the operator's cap on how many gangs fly at once, 0 for none. It counts
+	// every gang, hand-built ones included, to put a lid on formation flying. There is none by
+	// default: a flat number is shared by every corporation on the shard, so it leaves most of them
+	// with no fleet at all, and what bounds a corporation is the share of its own members it may
+	// put in fleets (dialFleetShare). There is no cap on how many pilots one gang holds (see
+	// gangSeatsUncapped).
 	settingMaxGangs = "rolebots.maxGangs"
 
-	defaultMaxGangs = 12
+	defaultMaxGangs = 0
 
 	// skillLeadership is the Leadership skill (groupID 258). It does not size a fleet; the
 	// corporation rank pass reads it when it picks and trains commanders.
@@ -331,10 +334,14 @@ func (m *Mod) startGangFormation() {
 		}
 		goSafe("gang-form sweep", func() {
 			defer gangFormBusy.Store(false)
-			defer loopSpan("rolebot-gang-form")()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			m.gangFormPass(ctx)
+			func() {
+				defer loopSpan("rolebot-gang-form")()
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				m.gangFormPass(ctx)
+			}()
+			// Then the corporations the draw passed over (fleetwatch.go).
+			m.runFleetWatch()
 		})
 		return true
 	})
@@ -373,11 +380,16 @@ func (m *Mod) gangFormPass(ctx context.Context) {
 		rlogf("rolebots: gang formation: %v", err)
 		return
 	}
+	// What each corporation may still put in fleets (fleetwatch.go). Unread, nobody is held to it.
+	roster, err := m.loadFleetRoster(ctx)
+	if err != nil {
+		rlogf("rolebots: gang formation: %v", err)
+	}
 	used := make(map[int64]bool, base+extra)
 	// Pass one: the base budget, in the order the draw returned it.
-	m.formFleets(ctx, seats, base, used, &tally, nil)
+	m.formFleets(ctx, seats, base, used, &tally, roster, nil)
 	// Pass two: the reserved budget, security seats only.
-	m.formFleets(ctx, seats, extra, used, &tally, func(seat fcSeat) bool {
+	m.formFleets(ctx, seats, extra, used, &tally, roster, func(seat fcSeat) bool {
 		return seat.activity == ActSecurity
 	})
 	// Pass three: the PvP packs, on their own budget so a shard that wants fights does not
@@ -404,7 +416,7 @@ func (m *Mod) gangFormPass(ctx context.Context) {
 		if nWar > 0 {
 			packRoom = packBudget(int(dialPackBudget.Get())+1, MaxGangs(), total, base+extra)
 		}
-		m.formFleets(ctx, packSeats, packRoom, used, &tally, nil)
+		m.formFleets(ctx, packSeats, packRoom, used, &tally, roster, nil)
 	}
 	tally.report(m)
 }
@@ -518,9 +530,10 @@ func tallyList(counts map[string]int) string {
 
 // formFleets spends up to `room` of the budget on the first seats that will
 // take it, skipping any seat an earlier pass already used. want, when set,
-// narrows which seats this budget may be spent on.
+// narrows which seats this budget may be spent on. roster, when read, holds each corporation's
+// fleets to its share of its online members (dialFleetShare).
 func (m *Mod) formFleets(ctx context.Context, seats []fcSeat, room int,
-	used map[int64]bool, tally *formTally, want func(fcSeat) bool) {
+	used map[int64]bool, tally *formTally, roster *fleetRoster, want func(fcSeat) bool) {
 	if room <= 0 {
 		return
 	}
@@ -532,6 +545,12 @@ func (m *Mod) formFleets(ctx context.Context, seats []fcSeat, room int,
 		if used[seat.charID] || (want != nil && !want(seat)) {
 			continue
 		}
+		if c := roster.corp(seat.corpID); c != nil {
+			if seat.maxCrew = c.room(); seat.maxCrew < formFloor(seat.activity, false) {
+				tally.refuse(seat, "enough of the corporation out already")
+				continue
+			}
+		}
 		ok, why, err := m.formFleetAround(ctx, seat, nil)
 		if err != nil {
 			m.logBot(seat.charID, logError, "gang", "forming a fleet: %v", err)
@@ -541,6 +560,9 @@ func (m *Mod) formFleets(ctx context.Context, seats []fcSeat, room int,
 		if ok {
 			formed++
 			tally.form(seat)
+			if roster != nil {
+				roster.take(m.fleetCrewOf(ctx, seat.charID))
+			}
 			continue
 		}
 		tally.refuse(seat, why)
@@ -710,6 +732,9 @@ type fcSeat struct {
 	// forced marks a seat a GM raised by hand (/rolebots gank, slashcmd.go):
 	// the dial is skipped, the doctrine and the roster are not.
 	forced bool
+	// maxCrew is the most pilots the fleet may take, commander included, so a corporation's fleets
+	// keep to their share of its online members (fleetwatch.go). 0 is no limit.
+	maxCrew int
 }
 
 // formFloor is the smallest fleet formFleetAround raises, commander included. A combat,
@@ -734,8 +759,20 @@ const packFleetSize = 4
 
 // idleFleetCommanders finds seated commanders who could take a fleet out right now: still
 // an enabled rostered member of the corporation that seated them (the JOIN guard makes a
-// stale seat inert), in no gang, not halted, not benched by the online cap.
+// stale seat inert), in no gang, not halted, not benched by the online cap or its own hours. At
+// most GangLeaderScan of them, drawn from those online: most of the shard's commanders are logged
+// off at any hour, and a draw made before asking would be spent on them.
 func (m *Mod) idleFleetCommanders(ctx context.Context) ([]fcSeat, error) {
+	seats, err := m.idleSeats(ctx, 0)
+	if n := GangLeaderScan(); len(seats) > n {
+		seats = seats[:n]
+	}
+	return seats, err
+}
+
+// idleSeats is every commander idleFleetCommanders could draw, in random order, of one corporation
+// or (0) of all.
+func (m *Mod) idleSeats(ctx context.Context, corpID int64) ([]fcSeat, error) {
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT r.corporationID, r.characterID, r.activity
 		FROM rolebot_corp_ranks r
@@ -744,10 +781,10 @@ func (m *Mod) idleFleetCommanders(ctx context.Context) ([]fcSeat, error) {
 		LEFT JOIN rolebot_gang_members gm ON gm.characterID = r.characterID
 		LEFT JOIN rolebot_state s ON s.characterID = r.characterID
 		WHERE gm.characterID IS NULL AND COALESCE(s.halted, 0) = 0
-		ORDER BY RAND()
-		LIMIT ?`, GangLeaderScan())
+		  AND (? = 0 OR r.corporationID = ?)
+		ORDER BY RAND()`, corpID, corpID)
 	if err != nil {
-		return nil, fmt.Errorf("idleFleetCommanders: %w", err)
+		return nil, fmt.Errorf("idleSeats: %w", err)
 	}
 	defer rows.Close()
 	var out []fcSeat
@@ -841,6 +878,9 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 	// never a lid on who may join later. A call to arms is uncapped; a chair's order is its own size.
 	tier := m.fleetTierForSeat(ctx, lb, seat, activity, order, rand.Intn)
 	capacity := tierTarget(tier, rand.Intn)
+	if seat.maxCrew > 0 {
+		capacity = min(capacity, seat.maxCrew)
+	}
 	// The corporation's doctrine for this outing (fleetdoctrine_db.go). Nil means
 	// gangComposition's single curve: operator gangs, mining fleets, a corporation with none.
 	doc := m.fleetDoctrineForFleet(ctx, seat, activity, order)
@@ -919,7 +959,11 @@ func (m *Mod) formFleetAround(ctx context.Context, seat fcSeat, order *fleetOrde
 	// (miningescort.go), on top of its mining seats.
 	if fleetAttributesOre(activity) && !seat.pack {
 		guns := recruitGuns(recruits)
-		guards, err := m.gangRecruitSecurityEscorts(ctx, lb, miningEscortWant(len(recruits)+1-guns, guns), recruits)
+		want := miningEscortWant(len(recruits)+1-guns, guns)
+		if seat.maxCrew > 0 {
+			want = min(want, max(0, seat.maxCrew-len(recruits)-1))
+		}
+		guards, err := m.gangRecruitSecurityEscorts(ctx, lb, want, recruits)
 		if err != nil {
 			m.logBot(seat.charID, logError, "gang", "could not ask Security for an escort: %v", err)
 		}

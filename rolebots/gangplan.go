@@ -2101,6 +2101,32 @@ func (m *Mod) gangSecuritySite(ctx context.Context, b *botRun, g *Gang, cfg comb
 	return m.gangSite(ctx, b, g, cfg, securityScope)
 }
 
+// sweepBands is the security bands a fleet's search tries in turn: the configured one, then the
+// same with the top opened, as the solo search does (combatSite), and with the bottom opened too
+// when the pack's strength is known. The threat arithmetic is what keeps a fleet out of space it
+// cannot win in, so without it the floor stays. Pure.
+func sweepBands(cfg combatConfig, powerKnown bool) [][2]float64 {
+	floor := cfg.SecMin
+	if powerKnown {
+		floor = -1
+	}
+	return [][2]float64{{cfg.SecMin, cfg.SecMax}, {floor, 1.0}}
+}
+
+// walkStart is where a region-bound search begins: where the pilot stands when that is inside the
+// regions, else the first of its homes that is, else where it stands. No regions is no bound. Pure.
+func walkStart(at int64, homes []int64, regions map[int64]bool, regionOf func(int64) int64) int64 {
+	if len(regions) == 0 || regions[regionOf(at)] {
+		return at
+	}
+	for _, sysID := range homes {
+		if sysID != 0 && regions[regionOf(sysID)] {
+			return sysID
+		}
+	}
+	return at
+}
+
 func (m *Mod) gangSite(ctx context.Context, b *botRun, g *Gang, cfg combatConfig, sc siteScope) (*GangState, error) {
 	now := clock.Unix()
 	gs := &g.State
@@ -2119,6 +2145,10 @@ func (m *Mod) gangSite(ctx context.Context, b *botRun, g *Gang, cfg combatConfig
 	// Scoped by the planning pilot's residency (residency.go): the pack works its leader's
 	// neighbourhood, the patrol its own region, with no widen ladder.
 	r := m.economicRules(ctx, b, sc.band)
+	// A patrol's ground is the region it stages from, whichever member is doing the planning.
+	if staging := u.meta[gs.StagingSystemID].RegionID; !sc.picky && staging != 0 && len(r.Regions) > 0 {
+		r.Regions = map[int64]bool{staging: true}
+	}
 	recent := map[int64]bool{}
 	for _, id := range gs.HuntRecent {
 		recent[id] = true
@@ -2287,11 +2317,17 @@ func (m *Mod) gangSite(ctx context.Context, b *botRun, g *Gang, cfg combatConfig
 		}
 	}
 
-	// walk is the breadth-first search for the nearest system worth a sweep, given the
-	// systems to leave out. It returns the pick and the survivable-but-unappealing spare.
-	walk := func(recent map[int64]bool) (choice, fallback int64) {
-		seen := map[int64]bool{b.SystemID: true}
-		frontier := []int64{b.SystemID}
+	// The walk stops at the scope's region line, so it has to start inside it: a member planning
+	// from next door would otherwise see one system and call its home ground empty.
+	start := walkStart(b.SystemID, []int64{gs.StagingSystemID,
+		m.stationSystemOf(ctx, m.homeStationFor(ctx, b.CharID))}, r.Regions,
+		func(sysID int64) int64 { return u.meta[sysID].RegionID })
+
+	// walk is the breadth-first search for the nearest system worth a sweep in a security band,
+	// given the systems to leave out. It returns the pick and the survivable-but-unappealing spare.
+	walk := func(recent map[int64]bool, bandMin, bandMax float64) (choice, fallback int64) {
+		seen := map[int64]bool{start: true}
+		frontier := []int64{start}
 		for depth := 0; len(frontier) > 0 && choice == 0; depth++ {
 			// Collected then drawn, not first-found: two gangs walking the same graph from nearby
 			// systems would otherwise agree on the same answer every time.
@@ -2300,11 +2336,11 @@ func (m *Mod) gangSite(ctx context.Context, b *botRun, g *Gang, cfg combatConfig
 				ms := u.meta[sysID]
 				// A distressed system ignores the band's ceiling, like the relief stamp: the cry is a work
 				// order, and most of the backlog sits at 0.8 and up where no hunting band reaches.
-				secMax := cfg.SecMax
+				secMax := bandMax
 				if distress[sysID] {
 					secMax = 1.0
 				}
-				if ms.Security < cfg.SecMin || ms.Security > secMax || recent[sysID] {
+				if ms.Security < bandMin || ms.Security > secMax || recent[sysID] {
 					continue
 				}
 				if !u.hasBelts(ctx, m.db, sysID) {
@@ -2364,17 +2400,25 @@ func (m *Mod) gangSite(ctx context.Context, b *botRun, g *Gang, cfg combatConfig
 		}
 		return choice, fallback
 	}
-	choice, fallback := walk(recent)
-	// A patrol works one region and never takes the spare, so a beat of a few systems is all
-	// "just swept" after one rotation. It starts the beat over rather than standing idle.
+	// The fleet's own band first, then everything the pack could win in: a corporation living in
+	// the top of high-sec or out in null has no system in the ordinary band at all.
+	var choice, fallback int64
 	rewalked := false
-	if choice == 0 && fallback == 0 && !sc.picky && len(gs.HuntRecent) > 0 {
-		again := map[int64]bool{}
-		if gs.HuntSystemID != 0 {
-			again[gs.HuntSystemID] = true
+	for _, band := range sweepBands(cfg, powerKnown) {
+		choice, fallback = walk(recent, band[0], band[1])
+		// A patrol works one region and never takes the spare, so a beat of a few systems is all
+		// "just swept" after one rotation. It starts the beat over rather than standing idle.
+		if choice == 0 && fallback == 0 && !sc.picky && len(gs.HuntRecent) > 0 {
+			again := map[int64]bool{}
+			if gs.HuntSystemID != 0 {
+				again[gs.HuntSystemID] = true
+			}
+			choice, fallback = walk(again, band[0], band[1])
+			rewalked = choice != 0
 		}
-		choice, fallback = walk(again)
-		rewalked = choice != 0
+		if choice != 0 || fallback != 0 {
+			break
+		}
 	}
 	if choice == 0 {
 		choice = fallback

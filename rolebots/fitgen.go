@@ -2041,12 +2041,13 @@ type generatedCandidate struct {
 // generateFits builds a shortlist of fits this pilot could fly for this job, best hulls first. It
 // does not generate a fit for every hull: each costs a market scan and a stat simulation, and this
 // runs every plan pass for every bot. Hulls are ranked cheaply (role weight, race, ownership,
-// availability) and only the top few are assembled.
-func (m *Mod) generateFits(ctx context.Context, charID int64, job string, limit int) ([]*generatedCandidate, error) {
+// availability) and only the top few are assembled. rookieFloor keeps the pilot's own starter hull in
+// the list whatever it ranks (rookie.go), as does owning no other ship to work in.
+func (m *Mod) generateFits(ctx context.Context, charID int64, job string, limit int, rookieFloor bool) ([]*generatedCandidate, error) {
 	// An outlaw shops only where it may go, and rehabilitates in a plain rack
 	// (outlawhaven.go). Every other pilot's ctx comes back untouched.
 	ctx = m.outlawCatalogueCtx(ctx, charID, job)
-	_, hulls, err := m.loadHullProfiles(ctx)
+	byID, hulls, err := m.loadHullProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2135,6 +2136,7 @@ func (m *Mod) generateFits(ctx context.Context, charID int64, job string, limit 
 		}
 		shortlist = append(shortlist, rankedHull{h, rank})
 	}
+	able := shortlist
 	// The seat's band, when it holds anything: a line of cruisers is not served by a pilot in a frigate.
 	// An empty band falls back to the whole ladder, and gangSeatReady judges that at the muster.
 	if seat.HullMax != 0 {
@@ -2152,6 +2154,15 @@ func (m *Mod) generateFits(ctx context.Context, charID int64, job string, limit 
 	// The ladder, not the top of one rung: rank carries no hull size, so without spreadByClass every
 	// place would go to a frigate. See docs/comment-notes-b09.md#hull-ladder.
 	shortlist = spreadByClass(shortlist, limit)
+	classOf := func(id int64) (HullClass, bool) {
+		if h := byID[id]; h != nil {
+			return h.Class, true
+		}
+		return 0, false
+	}
+	if rookie, ok := rookieHullByRace[who.Race]; ok && (rookieFloor || onlyWorksInRookie(owned, rookie, classOf)) {
+		shortlist = keepRookieFloor(able, shortlist, rookie)
+	}
 
 	cat, err := m.buyableModulesWithinFor(ctx, reach, despised)
 	if err != nil {
@@ -2229,15 +2240,26 @@ const fitGenAspirationalShortlist = 8
 // time out of what the hull is, what the pilot can fly and what the market has. There is no
 // authored pool.
 func (m *Mod) candidatePool(ctx context.Context, charID int64, job string) ([]*fitTemplate, error) {
-	gen, err := m.generateFits(ctx, charID, job, fitGenShortlist)
+	return m.candidatePoolFor(ctx, charID, job, false)
+}
+
+// candidatePoolFor is candidatePool with the rookie floor in it when rookieFloor is set: a destitute
+// pilot's own starter hull, which nothing sells and grantRookieHull issues free (rookie.go). Only
+// selectFit asks, and only for a pilot that cannot pay (b.Broke).
+func (m *Mod) candidatePoolFor(ctx context.Context, charID int64, job string, rookieFloor bool) ([]*fitTemplate, error) {
+	gen, err := m.generateFits(ctx, charID, job, fitGenShortlist, rookieFloor)
 	if err != nil {
 		return nil, err
+	}
+	var issued int64
+	if rookieFloor {
+		issued = rookieHullByRace[m.charRace(ctx, charID)]
 	}
 	pool := make([]*fitTemplate, 0, len(gen))
 	for _, c := range gen {
 		// A hull it neither owns nor can buy inside its fence is not a fit it can fly: choosing one loops
 		// through pick, shop, abandon. It still ranks in generateFits and reports its gaps.
-		if !c.Buyable && !c.Owned {
+		if !c.Buyable && !c.Owned && (c.Hull == nil || c.Hull.TypeID != issued) {
 			// A hull built for this job that nobody sells is demand the build book cannot otherwise see. It is
 			// written at most once a day per pilot and hull to the evidence ledger (rolebot_market_demand).
 			if c.Hull != nil && c.Hull.Roles[job] >= 1.0 {

@@ -45,9 +45,10 @@ func isRookieHull(typeID int64) bool {
 // starter-hull guarantee and the free grant behind it, since nothing sells one.
 
 // ensureStarterHull is the floor under the whole roster and is unconditional: a
-// docked pilot that owns no ship is given its empire's rookie hull, free, before
-// it plans. It is checked from plan() on the pilot's own terms, not the job's.
-// It costs one exists query for a pilot with no ship and none for one with a hull.
+// docked pilot that owns no ship it could work in is given its empire's rookie hull,
+// free, before it plans. A capsule and a shuttle are no such ship: neither has a slot,
+// so a skint pilot in a shuttle could earn nothing. It is checked from plan() on the
+// pilot's own terms, not the job's, and costs one exists query.
 func (m *Mod) ensureStarterHull(ctx context.Context, b *botRun) {
 	if b.StationID == 0 {
 		return // in space; if it has no ship it is in a pod, and it will dock
@@ -57,10 +58,10 @@ func (m *Mod) ensureStarterHull(ctx context.Context, b *botRun) {
 		SELECT 1 FROM entity e
 		JOIN invTypes t ON t.typeID = e.typeID
 		JOIN invGroups g ON g.groupID = t.groupID
-		WHERE e.ownerID = ? AND g.categoryID = 6 AND t.groupID <> 29
-		LIMIT 1`, b.CharID).Scan(&one)
+		WHERE e.ownerID = ? AND g.categoryID = 6 AND t.groupID NOT IN (29, ?)
+		LIMIT 1`, b.CharID, shuttleGroupID).Scan(&one)
 	if err == nil {
-		return // it owns a ship of some kind; not this function's business
+		return // it owns a ship with slots; not this function's business
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		rlogf("rolebots: starter hull check for %d: %v", b.CharID, err)
@@ -83,7 +84,40 @@ func (m *Mod) ensureStarterHull(ctx context.Context, b *botRun) {
 		rlogf("rolebots: starter hull ownership for %d: %v", b.CharID, err)
 	}
 	m.logBot(b.CharID, logInfo, "procure",
-		"had no ship at all — issued a %s, free, the way every pilot starts (entity %d)", name, itemID)
+		"had no ship it could work in — issued a %s, free, the way every pilot starts (entity %d)", name, itemID)
+}
+
+// keepRookieFloor puts the pilot's own starter hull back into a trimmed shortlist that dropped it. all
+// is the list before the trim; a hull that is not in it cannot do the job and is not added. Pure.
+func keepRookieFloor(all, short []rankedHull, rookieID int64) []rankedHull {
+	for _, r := range short {
+		if r.h.TypeID == rookieID {
+			return short
+		}
+	}
+	for _, r := range all {
+		if r.h.TypeID == rookieID {
+			return append(short[:len(short):len(short)], r)
+		}
+	}
+	return short
+}
+
+// onlyWorksInRookie reports whether the starter hull is the one ship with slots this pilot owns.
+// classOf answers false for a hull it does not know, which counts as another ship. Pure.
+func onlyWorksInRookie(owned map[int64]bool, rookieID int64, classOf func(int64) (HullClass, bool)) bool {
+	if !owned[rookieID] {
+		return false
+	}
+	for id := range owned {
+		if id == rookieID {
+			continue
+		}
+		if class, ok := classOf(id); !ok || class != ClassShuttle {
+			return false
+		}
+	}
+	return true
 }
 
 // grantRookieHull hands a pilot the starter ship it is entitled to and reports

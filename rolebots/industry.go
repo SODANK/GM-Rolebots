@@ -474,6 +474,12 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 	m.logBot(b.CharID, logInfo, "industry", "build book at %s: %s",
 		m.stationLabel(ctx, factoryID), bookSummary(cands))
 	var skipped []string
+	// A product this pilot lately had to drop because its bill would not close leaves the draw for a while (shelvedBuilds):
+	// nothing about the bill has changed, so it would be picked and dropped again.
+	cands, shelved := withoutShelvedBuilds(b.CharID, cands, clock.Unix())
+	if shelved > 0 {
+		skipped = append(skipped, fmt.Sprintf("%d build(s) it lately could not finish", shelved))
+	}
 	// The cheapest purely monetary refusal of the pass, if any: it leaves this function as a shortfallError, not prose.
 	var cheapestNeed float64
 	// The factory's own horizon, built at most once per pass and shared by the affordability filter, the obtainability gate below and
@@ -892,9 +898,8 @@ func (m *Mod) industryStartProject(ctx context.Context, b *botRun) error {
 		durationSec := manufactureDurationSec(bpType, candPE, industrySkill, runs, line)
 		fees := line.Info.CostInstall + line.Info.CostPerHour*durationSec/3600
 
-		// Would it sell for what it costs to make? A candidate with a live ledger want is exempt: a ledger row means nothing in
-		// reach sells it, so there is no market price to compare. Everything else is traded somewhere, and building below cost bankrupts a factory.
-		if cand.LedgerWanted == 0 {
+		// Would it sell for what it costs to make? Everything traded somewhere must: building below cost bankrupts a factory.
+		if buildPriceGated(cand.Evidence) {
 			// Price what the pilot will actually pay, the same bill the affordability gate uses. A pilot that digs its own minerals pays in
 			// time, not ISK; charging them here at market makes T1 manufacturing look like a loss-maker. Both gates must judge one cost.
 			priced := needs
@@ -2565,8 +2570,9 @@ func (m *Mod) industryRefine(ctx context.Context, b *botRun) error {
 			dearQ = append(dearQ, crumbs...)
 			cheapQ = nil
 		}
-		teeth := !m.shipHasNoTeeth(ctx, b.ShipID)
-		canDig := func(id int64) bool { return teeth && m.mineralDiggable(ctx, b, id, r) }
+		// What the belts yield, not whether the ship it sits in is armed: a builder sits in a shuttle, and the mining trip boards
+		// and arms a ship of its own (ensureActivityShip). A trip that cannot start marks its lines undiggable (noteDigBlocked).
+		canDig := func(id int64) bool { return m.mineralDiggable(ctx, b, id, r) }
 		digQ, mustQ := splitDiggable(dearQ, canDig)
 		for _, q := range mustQ {
 			mustBuy[q.Need.TypeID] = true
@@ -2966,6 +2972,67 @@ func sweepDigRefused() {
 	}
 }
 
+// ── builds that would not finish ────────────────────────────────────────────
+
+// shelvedBuildTTL is how long a product stays out of one pilot's build book after its bill would not close: long enough
+// for prices, stock or the pilot's wallet to move.
+const shelvedBuildTTL = 6 * 3600
+
+// shelvedBuilds remembers the products a pilot abandoned because neither the market nor the belts closed the bill.
+var shelvedBuilds = struct {
+	mu    sync.Mutex
+	until map[[2]int64]int64 // (charID, product typeID) → unix expiry
+}{until: map[[2]int64]int64{}}
+
+func init() {
+	registerCharForget("shelvedBuilds", forgetShelvedBuilds)
+	registerSweep("shelvedBuilds", sweepShelvedBuilds)
+}
+
+// shelveBuild takes a product out of this pilot's build book for shelvedBuildTTL.
+func shelveBuild(charID, typeID, now int64) {
+	if typeID == 0 {
+		return
+	}
+	shelvedBuilds.mu.Lock()
+	defer shelvedBuilds.mu.Unlock()
+	shelvedBuilds.until[[2]int64{charID, typeID}] = now + shelvedBuildTTL
+}
+
+// withoutShelvedBuilds drops the candidates this pilot has shelved, order kept, and says how many.
+func withoutShelvedBuilds(charID int64, cands []indCandidate, now int64) ([]indCandidate, int) {
+	shelvedBuilds.mu.Lock()
+	defer shelvedBuilds.mu.Unlock()
+	out := make([]indCandidate, 0, len(cands))
+	for _, c := range cands {
+		if shelvedBuilds.until[[2]int64{charID, c.TypeID}] <= now {
+			out = append(out, c)
+		}
+	}
+	return out, len(cands) - len(out)
+}
+
+func forgetShelvedBuilds(charID int64) {
+	shelvedBuilds.mu.Lock()
+	defer shelvedBuilds.mu.Unlock()
+	for k := range shelvedBuilds.until {
+		if k[0] == charID {
+			delete(shelvedBuilds.until, k)
+		}
+	}
+}
+
+func sweepShelvedBuilds() {
+	now := clock.Unix()
+	shelvedBuilds.mu.Lock()
+	defer shelvedBuilds.mu.Unlock()
+	for k, until := range shelvedBuilds.until {
+		if until <= now {
+			delete(shelvedBuilds.until, k)
+		}
+	}
+}
+
 // withoutDigRefused drops the lines a strict search found nowhere for this pilot, order kept.
 func (m *Mod) withoutDigRefused(charID int64, lines []matNeed) []matNeed {
 	now := clock.Unix()
@@ -3039,6 +3106,12 @@ func (m *Mod) industryBatchTerms(ctx context.Context, b *botRun, line *manufactu
 	return t, true
 }
 
+// buildPriceGated reports whether a project must sell for what it costs to make. A ledger want is exempt: it is demand
+// the market could not meet, so there is no market price to hold it to. The build book's gate and the finish gate
+// (industryFinishPays) both ask this, of the tier the project was picked on: when they disagreed, a project was picked
+// free of the test and abandoned by it. Pure.
+func buildPriceGated(evidence string) bool { return evidence != evidenceLedger }
+
 // finishPays is the break-even test, pure: with boughtValue of materials bought for the batch (lines it digs cost
 // nothing in ISK, as in the build book's gate), does the batch still sell at market for what it costs? Only a live
 // ask is a market: a product nobody in reach sells reads as its catalogue basePrice, and refusing a build against
@@ -3057,8 +3130,7 @@ func finishPays(boughtValue float64, t batchTerms) bool {
 func (m *Mod) industryFinishPays(ctx context.Context, b *botRun, line *manufactureLine, needs []matNeed,
 	buy map[int64]bool, cheap []matQuote) (bool, string) {
 
-	// A ledger want is demand the market could not meet: the build book does not price-gate it, and neither does this.
-	if b.State.Data.IndEvidence == evidenceLedger {
+	if !buildPriceGated(b.State.Data.IndEvidence) {
 		return true, ""
 	}
 	t, ok := m.industryBatchTerms(ctx, b, line)
@@ -3260,7 +3332,15 @@ func (m *Mod) industryMineFor(ctx context.Context, b *botRun, minable []matNeed,
 	if err := saveState(ctx, m.db, st); err != nil {
 		return err
 	}
-	if err := m.miningPlan(ctx, b); err != nil {
+	err := m.miningPlan(ctx, b)
+	if errors.Is(err, errCannotAfford) && !b.Broke {
+		// No money for a mining ship: the free starter hull and its issued miner dig the bill (rookie.go, broke.go), slowly,
+		// where waiting for the wallet held the project still until the stall clock dropped it.
+		b.Broke = true
+		err = m.miningPlan(ctx, b)
+		b.Broke = false
+	}
+	if err != nil {
 		// A trip the world refused (no belt this hull survives, no fit a seller stocks, no money) never left the hangar: un-charge the counter
 		// and retry later. No mining fit at all will not change by the next pass, so ship what the hangar covers or let the project go.
 		// No mining fit, a hull every reachable belt would kill, no route: digging is off for now, not the project. Buy those lines for a
@@ -3343,6 +3423,10 @@ func (m *Mod) industryFallBack(ctx context.Context, b *botRun, line *manufacture
 		m.logBot(b.CharID, logInfo, "industry",
 			"%s — %d supply bid(s) stand at its factory, waiting %dm for sellers before it looks again", why, n, industryBeltRetrySec/60)
 		return saveState(ctx, m.db, st)
+	}
+	// The bill does not close for this pilot at today's prices. Remember it, or the next pass picks the same product again.
+	if d.IndCorpWork == 0 {
+		shelveBuild(b.CharID, d.IndTypeID, clock.Unix())
 	}
 	return m.industryAbandon(ctx, b, why)
 }

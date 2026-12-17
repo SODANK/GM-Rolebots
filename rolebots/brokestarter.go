@@ -96,3 +96,53 @@ func (m *Mod) substituteStarterLines(ctx context.Context, b *botRun, missing []S
 	}
 	return out
 }
+
+// starterHeld is the part of a missing list no free starter module already stands in for.
+func (m *Mod) starterHeld(ctx context.Context, shipID int64, missing []ShopItem) []ShopItem {
+	if shipID == 0 || len(missing) == 0 {
+		return missing
+	}
+	slots, err := m.shipSlotModules(ctx, shipID)
+	if err != nil {
+		return missing
+	}
+	return starterHeldLines(missing, slots, func(typeID int64) int64 { return m.starterSubstituteFor(ctx, typeID) })
+}
+
+// starterHeldLines drops every missing module whose slot holds the free module that stands in for it, and
+// the charge line loaded in it. Any civilian gun stands in for any gun. subFor is starterSubstituteFor. Pure.
+func starterHeldLines(missing []ShopItem, slots map[int64]int64, subFor func(typeID int64) int64) []ShopItem {
+	covered := map[int64]bool{}
+	for _, it := range missing {
+		on := slots[it.Flag]
+		if it.Dest != "module" || !freeStarterModules[on] {
+			continue
+		}
+		sub := subFor(it.TypeID)
+		if sub != 0 && (sub == on || (civilianStarterWeapons[sub] && civilianStarterWeapons[on])) {
+			covered[it.Flag] = true
+		}
+	}
+	if len(covered) == 0 {
+		return missing
+	}
+	out := make([]ShopItem, 0, len(missing))
+	for _, it := range missing {
+		if (it.Dest == "module" || it.Dest == "charge") && covered[it.Flag] {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// starterMinerBelongs reports whether a slot the fit claims for these types is a mining laser's, so a Basic
+// Miner on it is a stand-in and not a leftover.
+func (m *Mod) starterMinerBelongs(ctx context.Context, claimed map[int64]bool) bool {
+	for typeID := range claimed {
+		if m.starterSubstituteFor(ctx, typeID) == basicMinerTypeID {
+			return true
+		}
+	}
+	return false
+}

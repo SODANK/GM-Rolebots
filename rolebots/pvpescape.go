@@ -100,6 +100,7 @@ func pvpDials() []*pvpDial {
 	out = append(out, safeDials()...)
 	out = append(out, exposureDials()...)
 	out = append(out, transitDials()...)
+	out = append(out, fleetWatchDials()...)
 	return append(out, dialLaneTraffic)
 }
 

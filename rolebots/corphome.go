@@ -92,7 +92,17 @@ const (
 
 	// corpHomeRushSec is how long a roster-wide reconsider skips the spread window.
 	corpHomeRushSec = 30 * 60
+
+	// corpHomeTripSec is how long a pilot holds on to the address it set out for (corpHomeTrips).
+	corpHomeTripSec = 2 * 3600
 )
+
+// corpHomeTrip is a move in progress: the address a pilot set out for and the employer it is with.
+type corpHomeTrip struct {
+	CorpID int64
+	Plan   corpAddressPlan
+	Until  int64
+}
 
 var (
 	corpHomeMu sync.Mutex
@@ -109,7 +119,40 @@ var (
 	// The system a pilot stood in when a look decided not to move it. The search depends only on that
 	// system, so a drift check from the same one would reach the same answer.
 	corpHomeLookedFrom = map[int64]int64{}
+	// The address each pilot is flying to. The search scores stations by how near they are to where
+	// the pilot stands, so asking it again on arrival names a different one, and the pilot that flew
+	// there would be sent on again, round the same few systems.
+	corpHomeTrips = map[int64]corpHomeTrip{}
 )
+
+// noteCorpHomeTrip records the address a pilot has just set out for.
+func noteCorpHomeTrip(charID, corpID int64, p corpAddressPlan, now int64) {
+	corpHomeMu.Lock()
+	corpHomeTrips[charID] = corpHomeTrip{CorpID: corpID, Plan: p, Until: now + corpHomeTripSec}
+	corpHomeMu.Unlock()
+}
+
+// corpHomeTripFor is the move this pilot has in progress with this employer. A trip that ran out of
+// time or belongs to an earlier employer is dropped.
+func corpHomeTripFor(charID, corpID, now int64) (corpAddressPlan, bool) {
+	corpHomeMu.Lock()
+	defer corpHomeMu.Unlock()
+	t, ok := corpHomeTrips[charID]
+	if !ok {
+		return corpAddressPlan{}, false
+	}
+	if t.CorpID != corpID || now >= t.Until || t.Plan.Clone == nil {
+		delete(corpHomeTrips, charID)
+		return corpAddressPlan{}, false
+	}
+	return t.Plan, true
+}
+
+func dropCorpHomeTrip(charID int64) {
+	corpHomeMu.Lock()
+	delete(corpHomeTrips, charID)
+	corpHomeMu.Unlock()
+}
 
 // forgetCorpHome drops a pilot's bookkeeping so the next planning pass looks
 // again from scratch. Called when it changes employer (joinCorp) and when an
@@ -120,6 +163,7 @@ func forgetCorpHome(charID int64) {
 	delete(corpHomeSettledFor, charID)
 	delete(corpHomeDriftAt, charID)
 	delete(corpHomeLookedFrom, charID)
+	delete(corpHomeTrips, charID)
 	corpHomeMu.Unlock()
 }
 
@@ -134,6 +178,7 @@ func reconsiderAllCorpHomes() int {
 	corpHomeSettledFor = map[int64]int64{}
 	corpHomeDriftAt = map[int64]int64{}
 	corpHomeLookedFrom = map[int64]int64{}
+	corpHomeTrips = map[int64]corpHomeTrip{}
 	corpHomeRushUntil = clock.Unix() + corpHomeRushSec
 	corpHomeMu.Unlock()
 	return n
@@ -147,6 +192,7 @@ func (m *Mod) settleCorpHome(charID, corpID int64) {
 	corpHomeSettledFor[charID] = corpID
 	delete(corpHomeNextAt, charID)
 	delete(corpHomeLookedFrom, charID)
+	delete(corpHomeTrips, charID)
 	corpHomeMu.Unlock()
 }
 
@@ -415,6 +461,26 @@ func (m *Mod) corpHomeMove(ctx context.Context, b *botRun) (travelling bool, err
 		return false, nil
 	}
 
+	// A move already chosen is finished, not scored again: settle on arrival, and fly on when something
+	// took the pilot elsewhere on the way. A door that has closed since sends it back to the search.
+	if plan, ok := corpHomeTripFor(b.CharID, b.CorpID, now); ok {
+		to := plan.Clone
+		switch {
+		case m.stationDockRefused(ctx, to.StationID, b.CharID):
+			dropCorpHomeTrip(b.CharID)
+		case to.StationID == b.StationID:
+			return false, m.settleIntoCorpStation(ctx, b, facts, plan)
+		default:
+			if err := m.beginTravel(ctx, b, to.SystemID, to.StationID, "idle"); err != nil {
+				dropCorpHomeTrip(b.CharID)
+				m.deferCorpHome(b.CharID, now+corpHomeRetrySec)
+				return false, err
+			}
+			m.deferCorpHome(b.CharID, now+corpHomeHoldSec)
+			return true, nil
+		}
+	}
+
 	traits, err := m.botTraits(ctx, b)
 	if err != nil {
 		m.deferCorpHome(b.CharID, now+corpHomeRetrySec)
@@ -517,6 +583,11 @@ func (m *Mod) corpHomeMove(ctx context.Context, b *botRun) (travelling bool, err
 	if err := m.beginTravel(ctx, b, plan.Clone.SystemID, plan.Clone.StationID, "idle"); err != nil {
 		m.deferCorpHome(b.CharID, now+corpHomeRetrySec)
 		return false, err
+	}
+	// The headquarters anchor names the same station from anywhere and follows a headquarters that
+	// moves, so only the scored search is held to its answer.
+	if !hqAnchor {
+		noteCorpHomeTrip(b.CharID, b.CorpID, plan, now)
 	}
 	// Held over the trip only: the pilot looks again on docking, because arriving makes the move.
 	m.deferCorpHome(b.CharID, now+corpHomeHoldSec)

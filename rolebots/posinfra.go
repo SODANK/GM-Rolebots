@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 
 	evedb "gurimoon/db"
 )
@@ -260,9 +261,14 @@ func (m *Mod) maintainTower(ctx context.Context, c *corpCEO, ch Charter, p *towe
 // world: a lost one goes back on the list and is re-ordered, an anchored one
 // is put online (unless the department took it offline). changed = the plan
 // needs saving.
+//
+// Anchored pieces are tried in online order, working pieces before hardeners and batteries. One the
+// grid refuses makes room when it outranks what is up, as on a new tower (advanceRigging), and
+// otherwise waits longer each time (gridWait): the grid only changes when the tower does.
 func (m *Mod) refitTower(ctx context.Context, c *corpCEO, p *towerPlan) bool {
 	changed, missing := false, false
 	now := clock.Unix()
+	states := make([]string, len(p.Layout.Pieces))
 	for i := range p.Layout.Pieces {
 		pc := &p.Layout.Pieces[i]
 		if pc.Strip {
@@ -284,20 +290,31 @@ func (m *Mod) refitTower(ctx context.Context, c *corpCEO, p *towerPlan) bool {
 			changed, missing = true, true
 			continue
 		}
-		switch rec.State {
-		case evedb.StarbaseStateAnchored:
-			if pc.Off {
-				continue
-			}
-			if _, err := evedb.OnlineStructureFor(ctx, m.db, pc.ItemID, nil); err != nil {
-				m.logBot(c.CharID, logInfo, "ceo", "a %s at %s would not online: %v",
-					m.typeNameOr(ctx, pc.TypeID), moonNameOf(ctx, m, p.MoonID), err)
-			}
-		case evedb.StarbaseStateOnline, evedb.StarbaseStateOnlining:
-			if pc.Off {
-				pc.Off, changed = false, true // somebody put it back up by hand
-			}
+		states[i] = rec.State
+		if pc.Off && (rec.State == evedb.StarbaseStateOnline || rec.State == evedb.StarbaseStateOnlining) {
+			pc.Off, changed = false, true // somebody put it back up by hand
 		}
+	}
+	for _, i := range onlineOrder(p.Layout.Pieces) {
+		pc := &p.Layout.Pieces[i]
+		if pc.Strip || pc.Off || pc.ItemID == 0 || states[i] != evedb.StarbaseStateAnchored || gridHeld(pc.ItemID, now) {
+			continue
+		}
+		_, err := evedb.OnlineStructureFor(ctx, m.db, pc.ItemID, nil)
+		if isGridRefusal(err) && onlineRank(pc.TypeID) <= rankWork && m.makeRoomFor(ctx, c, p, states, i) {
+			_, err = evedb.OnlineStructureFor(ctx, m.db, pc.ItemID, nil)
+		}
+		if err == nil {
+			states[i] = evedb.StarbaseStateOnlining
+			clearGridWait(pc.ItemID)
+			continue
+		}
+		note := ""
+		if isGridRefusal(err) {
+			note = fmt.Sprintf(" Trying again in %s.", fmtDuration(noteGridWait(pc.ItemID, now)))
+		}
+		m.logBot(c.CharID, logInfo, "ceo", "a %s at %s would not online: %v%s",
+			m.typeNameOr(ctx, pc.TypeID), moonNameOf(ctx, m, p.MoonID), err, note)
 	}
 	if n := len(p.Layout.Infra.LossAt); n > infraLossLogMax {
 		p.Layout.Infra.LossAt = p.Layout.Infra.LossAt[n-infraLossLogMax:]
@@ -309,6 +326,68 @@ func (m *Mod) refitTower(ctx context.Context, c *corpCEO, p *towerPlan) bool {
 		}
 	}
 	return changed
+}
+
+const (
+	// gridWaitFirstSec is how long a structure its tower cannot power waits before refit tries it
+	// again, doubling with each refusal up to gridWaitMaxSec.
+	gridWaitFirstSec = 3600
+	gridWaitMaxSec   = 24 * 3600
+)
+
+// gridWait is each refused structure's wait. Memory only: a restart costs one try each.
+type gridWait struct {
+	until int64
+	wait  int64
+}
+
+var (
+	gridWaitMu sync.Mutex
+	gridWaits  = map[int64]gridWait{} // structure itemID → wait
+)
+
+func init() { registerSweep("gridWaits", func() { sweepGridWaits(clock.Unix()) }) }
+
+// nextGridWait is the wait after one of prev seconds (0 = the first refusal). Pure.
+func nextGridWait(prev int64) int64 {
+	if prev <= 0 {
+		return gridWaitFirstSec
+	}
+	return min(prev*2, gridWaitMaxSec)
+}
+
+// gridHeld reports whether a refused structure is still waiting.
+func gridHeld(itemID, now int64) bool {
+	gridWaitMu.Lock()
+	defer gridWaitMu.Unlock()
+	return gridWaits[itemID].until > now
+}
+
+// noteGridWait starts a refused structure's next wait and returns its length in seconds.
+func noteGridWait(itemID, now int64) int64 {
+	gridWaitMu.Lock()
+	defer gridWaitMu.Unlock()
+	w := nextGridWait(gridWaits[itemID].wait)
+	gridWaits[itemID] = gridWait{until: now + w, wait: w}
+	return w
+}
+
+func clearGridWait(itemID int64) {
+	gridWaitMu.Lock()
+	delete(gridWaits, itemID)
+	gridWaitMu.Unlock()
+}
+
+// sweepGridWaits forgets structures not refused for a whole longest wait since theirs ran out: gone,
+// or up by another hand.
+func sweepGridWaits(now int64) {
+	gridWaitMu.Lock()
+	defer gridWaitMu.Unlock()
+	for id, w := range gridWaits {
+		if w.until+gridWaitMaxSec <= now {
+			delete(gridWaits, id)
+		}
+	}
 }
 
 // ── threat and defences ─────────────────────────────────────────────────────

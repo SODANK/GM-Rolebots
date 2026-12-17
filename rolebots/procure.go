@@ -1172,6 +1172,9 @@ func (m *Mod) stripOffFitModules(ctx context.Context, b *botRun, keep map[int64]
 		return err
 	}
 	for _, o := range strays {
+		if o.typeID == basicMinerTypeID && m.starterMinerBelongs(ctx, sanctioned[o.flag]) {
+			continue // the free miner is doing this slot's job until the real one is bought
+		}
 		if err := evedb.UnfitModuleToHangar(ctx, m.db, o.itemID, b.StationID); err != nil {
 			return err
 		}
@@ -1528,7 +1531,11 @@ func (m *Mod) procureTeethFirst(ctx context.Context, b *botRun) bool {
 // station the pilot is at, and is generous (an unpriced line is skipped): a false refusal sends a pilot to
 // earn money it did not need, a false pass costs one wasted trip.
 func (m *Mod) procureAffordable(ctx context.Context, b *botRun) error {
-	list := b.State.Data.Shopping
+	return m.listAffordable(ctx, b, b.State.Data.Shopping)
+}
+
+// listAffordable is procureAffordable for a list the pilot is not shopping for yet.
+func (m *Mod) listAffordable(ctx context.Context, b *botRun, list []ShopItem) error {
 	if len(list) == 0 {
 		return nil
 	}

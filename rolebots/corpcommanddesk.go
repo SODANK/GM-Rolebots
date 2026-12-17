@@ -428,9 +428,9 @@ func (m *Mod) pickOrderCommander(ctx context.Context, corpID int64, activity str
 func (m *Mod) pickOrderCommanders(ctx context.Context, corpID int64, activity string, limit int) ([]fcSeat, string) {
 	var out []fcSeat
 	have := map[int64]bool{}
-	if seats, err := m.idleFleetCommanders(ctx); err == nil {
+	if seats, err := m.idleSeats(ctx, corpID); err == nil {
 		for _, s := range seats {
-			if len(out) < limit && s.corpID == corpID && s.activity == activity && !s.pack && !have[s.charID] {
+			if len(out) < limit && s.activity == activity && !have[s.charID] {
 				out = append(out, s)
 				have[s.charID] = true
 			}

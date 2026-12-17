@@ -471,7 +471,7 @@ func sortDisposable(cands []*fitCandidate) {
 
 func (m *Mod) selectFit(ctx context.Context, b *botRun, activity string, mayUpgrade bool) (*fitShip, *fitTemplate, error) {
 	job := m.jobForPilot(ctx, b.CharID, activity)
-	pool, err := m.candidatePool(ctx, b.CharID, job)
+	pool, err := m.candidatePoolFor(ctx, b.CharID, job, b.Broke)
 	if err != nil {
 		return nil, nil, err
 	}

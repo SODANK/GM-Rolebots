@@ -20,6 +20,11 @@ import (
 // avoid a filesort.
 const relIncidentPruneBatch = 5000
 
+// relCrowdKeepSec is how long a crowding incident is kept once the relations fold has read it. It is
+// nine rows in ten of the table, and past the fold only the incident page lists it: every other
+// reader leaves the kind out.
+const relCrowdKeepSec = 3 * 86400
+
 // relClosedRetentionSec is how long an answered letter or an ended pact is
 // kept for the panel.
 const relClosedRetentionSec = 90 * 86400
@@ -285,6 +290,18 @@ func (m *Mod) pruneCorpRelations(ctx context.Context) {
 		if err != nil {
 			rlogf("rolebots: relations incident prune: %v", err)
 			return
+		}
+		if n, _ := res.RowsAffected(); n < relIncidentPruneBatch {
+			break
+		}
+	}
+	for i := 0; i < 20; i++ {
+		res, err := m.db.ExecContext(ctx,
+			`DELETE FROM rolebot_corp_incidents WHERE at < ? AND kind = ? AND appliedAt > 0 LIMIT ?`,
+			now-relCrowdKeepSec, incCrowd, relIncidentPruneBatch)
+		if err != nil {
+			rlogf("rolebots: relations crowd prune: %v", err)
+			break
 		}
 		if n, _ := res.RowsAffected(); n < relIncidentPruneBatch {
 			break

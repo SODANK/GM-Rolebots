@@ -8,7 +8,10 @@ package rolebots
 import (
 	"context"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	evedb "gurimoon/db"
@@ -297,20 +300,17 @@ func (m *Mod) courierStationSystems(ctx context.Context, contracts []evedb.Couri
 	return out
 }
 
-// courierRoute returns the systems from one station's system to another's under the bot's own
-// travel rules, hauler's danger price included (travelRulesFor), so a contract is judged on the
-// road the bot would really fly. nil with ok for a same-system contract; ok false when there is
-// no road. A Dijkstra per call: run it only for contracts that have passed every cheap gate.
-func (m *Mod) courierRoute(ctx context.Context, b *botRun, fromStation, toStation int64) (path []int64, ok bool) {
-	fromSys, toSys := m.stationSystemOf(ctx, fromStation), m.stationSystemOf(ctx, toStation)
+// courierRoute returns the systems from one system to another under r, the bot's own travel rules,
+// hauler's danger price included (travelRulesFor), so a contract is judged on the road the bot
+// would really fly. nil with ok for a same-system contract; ok false when there is no road. A
+// Dijkstra per call: pickCourier asks it only of contracts that could still be the best.
+func (m *Mod) courierRoute(ctx context.Context, r travelRules, fromSys, toSys int64) (path []int64, ok bool) {
 	if fromSys == 0 || toSys == 0 {
 		return nil, false
 	}
 	if fromSys == toSys {
 		return nil, true
 	}
-	r := m.travelRulesFor(ctx, b)
-	m.primeGateDanger(ctx, r)
 	path, err := m.route(ctx, fromSys, toSys, r)
 	if err != nil || len(path) == 0 {
 		return nil, false
@@ -362,6 +362,84 @@ func courierScore(reward, collateral, risk float64, jumps, pickupJumps int) floa
 		legs = 1
 	}
 	return (reward*(1-risk) - collateral*risk) / float64(legs)
+}
+
+// courierCand is a contract that has passed every gate a route is not needed for.
+type courierCand struct {
+	listing     evedb.CourierListing
+	pickupSys   int64
+	dropSys     int64
+	pickupJumps int
+	bound       float64 // the most it can score whatever its route turns out to be
+	order       int     // its place in the listing, which settles a tie
+}
+
+// courierGates remembers the gates between two systems on the bare map: static, so a pair is walked
+// once for the whole roster. Dropped whole past courierGatesMax.
+var (
+	courierGatesMu sync.Mutex
+	courierGates   = map[[2]int64]int{}
+)
+
+const courierGatesMax = 50_000
+
+// courierMinJumps is the fewest gates between two systems, which no pilot's own road can undercut;
+// ok is false when there are none. It is a gate count where a pilot's reach is a price
+// (systemsWithin). walks holds the maps this search has already made.
+func (m *Mod) courierMinJumps(ctx context.Context, from, to int64, walks map[int64]map[int64]int) (int, bool) {
+	if from == to {
+		return 0, true
+	}
+	k := [2]int64{from, to}
+	courierGatesMu.Lock()
+	n, ok := courierGates[k]
+	courierGatesMu.Unlock()
+	if ok {
+		return n, true
+	}
+	if walks[from] == nil {
+		dist, err := m.corpJumpMap(ctx, from)
+		if err != nil {
+			return 1, true // unknown: the route search has the answer
+		}
+		walks[from] = dist
+	}
+	if n, ok = walks[from][to]; !ok {
+		return 0, false
+	}
+	courierGatesMu.Lock()
+	if len(courierGates) >= courierGatesMax {
+		courierGates = map[[2]int64]int{}
+	}
+	courierGates[k] = n
+	courierGatesMu.Unlock()
+	return n, true
+}
+
+// pickCourier returns the best-scoring contract, asking score (which routes it) only of those that
+// could still win: the candidates are taken by their bound, and the first one that cannot pay floor
+// or beat the pick so far ends the search. score returns nil for a contract that will not do.
+// unpaid is how many the floor ended the search on. The pick is the one a full search makes. Pure
+// given score.
+func pickCourier(cands []courierCand, floor float64, score func(courierCand) *courierPick) (best *courierPick, unpaid int) {
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].bound > cands[j].bound })
+	bestOrder := 0
+	for i, c := range cands {
+		if c.bound < floor {
+			return best, len(cands) - i
+		}
+		if best != nil && c.bound < best.score {
+			break
+		}
+		p := score(c)
+		if p == nil {
+			continue
+		}
+		if best == nil || p.score > best.score || (p.score == best.score && c.order < bestOrder) {
+			best, bestOrder = p, c.order
+		}
+	}
+	return best, 0
 }
 
 // courierInTime reports whether a trip of legs jumps lands before the contract expires, with
@@ -419,9 +497,10 @@ func (m *Mod) courierPickFor(ctx context.Context, b *botRun, contracts []evedb.C
 	}
 	now := clock.Unix()
 
-	var best *courierPick
 	var nSelf, nPriv, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay int
-	for _, c := range contracts {
+	var cands []courierCand
+	walks := map[int64]map[int64]int{}
+	for i, c := range contracts {
 		switch {
 		case c.IssuerID == b.CharID:
 			nSelf++
@@ -446,25 +525,52 @@ func (m *Mod) courierPickFor(ctx context.Context, b *botRun, contracts []evedb.C
 			nReach++
 			continue
 		}
-		path, ok := m.courierRoute(ctx, b, c.PickupStationID, c.DropStationID)
-		if !ok || len(path) > courierMaxJumps {
+		// A drop outside the pilot's horizon has no road from the pickup either: both run on its rules.
+		dropSys := m.stationSystemOf(ctx, c.DropStationID)
+		if _, ok := reach[dropSys]; !ok {
 			nRoute++
 			continue
 		}
-		if !courierInTime(now, c.DateExpires, len(path)+pickupJumps, alignSec) {
+		least, ok := m.courierMinJumps(ctx, pickupSys, dropSys, walks)
+		if !ok || least > courierMaxJumps {
+			nRoute++
+			continue
+		}
+		if !courierInTime(now, c.DateExpires, least+pickupJumps, alignSec) {
 			nLate++
 			continue
 		}
-		risk := courierRouteRisk(pickupSys, path)
-		score := courierScore(c.TotalReward, c.Collateral, risk, len(path), pickupJumps)
-		if score < minISK && !anyPay {
-			nPay++
-			continue
-		}
-		if best == nil || score > best.score {
-			best = &courierPick{listing: c, jumps: len(path), risk: risk, score: score}
-		}
+		cands = append(cands, courierCand{listing: c, pickupSys: pickupSys, dropSys: dropSys, pickupJumps: pickupJumps,
+			bound: courierScore(c.TotalReward, c.Collateral, 0, least, pickupJumps), order: i})
 	}
+	floor := minISK
+	if anyPay {
+		floor = math.Inf(-1)
+	}
+	var rules travelRules
+	if len(cands) > 0 {
+		rules = m.travelRulesFor(ctx, b)
+		m.primeGateDanger(ctx, rules)
+	}
+	best, unpaid := pickCourier(cands, floor, func(c courierCand) *courierPick {
+		path, ok := m.courierRoute(ctx, rules, c.pickupSys, c.dropSys)
+		if !ok || len(path) > courierMaxJumps {
+			nRoute++
+			return nil
+		}
+		if !courierInTime(now, c.listing.DateExpires, len(path)+c.pickupJumps, alignSec) {
+			nLate++
+			return nil
+		}
+		risk := courierRouteRisk(c.pickupSys, path)
+		score := courierScore(c.listing.TotalReward, c.listing.Collateral, risk, len(path), c.pickupJumps)
+		if score < floor {
+			nPay++
+			return nil
+		}
+		return &courierPick{listing: c.listing, jumps: len(path), risk: risk, score: score}
+	})
+	nPay += unpaid
 	why := fmt.Sprintf("%d own/%d private/%d claimed/%d vol/%d collat/%d reach/%d route/%d late/%d pay",
 		nSelf, nPriv, nClaim, nVol, nCollat, nReach, nRoute, nLate, nPay)
 	return best, why, nil

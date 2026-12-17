@@ -52,6 +52,8 @@ var (
 
 	cloneCheckedMu sync.Mutex
 	cloneCheckedAt = map[int64]time.Time{}
+	// The grade each pilot was last told it cannot afford, so the log says it once per grade.
+	cloneShortLogged = map[int64]int64{}
 
 	// cloneCover is each pilot's last clone verdict: whether its grade covers its SP, and
 	// the price of the grade it needs (what a re-buy after a pod death costs).
@@ -189,6 +191,7 @@ func (m *Mod) characterTotalSP(ctx context.Context, charID int64) (int64, error)
 func forgetCloneCheck(charID int64) {
 	cloneCheckedMu.Lock()
 	delete(cloneCheckedAt, charID)
+	delete(cloneShortLogged, charID)
 	cloneCheckedMu.Unlock()
 }
 
@@ -219,6 +222,47 @@ func affordableGrade(grades []cloneGrade, need *cloneGrade, balance float64) *cl
 		}
 	}
 	return best
+}
+
+// cloneWorthBuying is the grade a wallet can move up to: full cover when it can commit the price,
+// else the best partial cover. Nil when nothing it can pay for beats the clone it wears (currentSP).
+// The clone is sized against what the wallet may commit (spendable, broke.go), not the whole balance,
+// so the pilot can still re-arm and re-fit. Pure.
+func cloneWorthBuying(grades []cloneGrade, need *cloneGrade, balance float64, currentSP int64) *cloneGrade {
+	if need == nil {
+		return nil
+	}
+	buy := need
+	if budget := spendable(balance); need.Price > budget {
+		buy = affordableGrade(grades, need, budget)
+	}
+	if buy == nil || buy.SP <= currentSP {
+		return nil
+	}
+	return buy
+}
+
+// stampCloneCheck starts the wait until this pilot's clone is looked at again.
+func stampCloneCheck(charID int64) {
+	cloneCheckedMu.Lock()
+	cloneCheckedAt[charID] = clock.Now()
+	cloneCheckedMu.Unlock()
+}
+
+// noteCloneShort closes the look of a pilot that cannot pay for a better clone: no trip, no purchase,
+// another look next interval. It is logged once per grade it is short of, not once per look.
+func (m *Mod) noteCloneShort(charID int64, need *cloneGrade, balance float64, sp, currentSP int64) {
+	stampCloneCheck(charID)
+	cloneCheckedMu.Lock()
+	told := cloneShortLogged[charID] == need.TypeID
+	cloneShortLogged[charID] = need.TypeID
+	cloneCheckedMu.Unlock()
+	if told {
+		return
+	}
+	m.logBot(charID, logInfo, "clone",
+		"cannot afford better than its current clone (%s costs %.0f ISK, %.0f spendable) — carrying on with %d of %d SP covered",
+		need.Name, need.Price, spendable(balance), currentSP, sp)
 }
 
 // ── station lookup ──────────────────────────────────────────────────────────
@@ -416,14 +460,23 @@ func (m *Mod) cloneUpkeep(ctx context.Context, b *botRun) (travelling bool, err 
 		}
 		if g.TypeID == current && g.SP >= sp {
 			noteCloneCover(b.CharID, true, need.Price)
-			cloneCheckedMu.Lock()
-			cloneCheckedAt[b.CharID] = clock.Now()
-			cloneCheckedMu.Unlock()
+			stampCloneCheck(b.CharID)
 			return false, nil
 		}
 	}
 	// Uncovered until a purchase says otherwise.
 	noteCloneCover(b.CharID, false, need.Price)
+
+	// The wallet is asked before any flight: a trip to a medical bay the pilot cannot pay at is a
+	// wasted trip, and it would be flown again every interval.
+	balance, err := evedb.GetCharBalance(ctx, m.db, b.CharID)
+	if err != nil {
+		return false, fmt.Errorf("clone: balance: %w", err)
+	}
+	if cloneWorthBuying(grades, need, balance, currentSP) == nil {
+		m.noteCloneShort(b.CharID, need, balance, sp, currentSP)
+		return false, nil
+	}
 
 	// Uncovered: buy here when standing in a medical bay, unless a factory anchor is elsewhere.
 	// A player corporation member is anchored on its base (corpposting.go postedCloneStation).
@@ -448,9 +501,7 @@ func (m *Mod) cloneUpkeep(ctx context.Context, b *botRun) (travelling bool, err 
 	if err != nil {
 		// Nowhere to install. Say so once per interval and let the bot work;
 		// flying uninsured beats halting over it.
-		cloneCheckedMu.Lock()
-		cloneCheckedAt[b.CharID] = clock.Now()
-		cloneCheckedMu.Unlock()
+		stampCloneCheck(b.CharID)
 		m.logBot(b.CharID, logError, "clone",
 			"%d SP uninsured and %v — carrying on without cover", sp, err)
 		return false, nil
@@ -478,37 +529,10 @@ func (m *Mod) installClone(ctx context.Context, b *botRun, stationID int64,
 		return fmt.Errorf("clone: balance: %w", err)
 	}
 
-	// The clone is sized against what the wallet may commit (spendable, broke.go), not the
-	// whole balance, so the pilot can still re-arm and re-fit. A lower grade keeps some cover.
-	budget := spendable(balance)
-
-	buy := need
-	if need.Price > budget {
-		// Cannot afford full cover. Take the best partial cover on offer
-		// rather than flying with an Alpha clone on millions of SP.
-		buy = affordableGrade(grades, need, budget)
-		if buy == nil {
-			cloneCheckedMu.Lock()
-			cloneCheckedAt[b.CharID] = clock.Now()
-			cloneCheckedMu.Unlock()
-			m.logBot(b.CharID, logWarn, "clone",
-				"cannot afford any clone grade (%s costs %.0f ISK, wallet holds %.0f and must keep %.0f back) — flying uninsured on %d SP",
-				need.Name, need.Price, balance, walletFloorFor(balance), sp)
-			return nil
-		}
-		m.logBot(b.CharID, logWarn, "clone",
-			"cannot afford %s (%.0f ISK) out of a %.0f ISK wallet — settling for %s, %d of %d SP covered",
-			need.Name, need.Price, budget, buy.Name, buy.SP, sp)
-	}
-
-	if buy.SP <= currentSP {
-		// The best it can afford is no better than what it wears. Keep earning.
-		cloneCheckedMu.Lock()
-		cloneCheckedAt[b.CharID] = clock.Now()
-		cloneCheckedMu.Unlock()
-		m.logBot(b.CharID, logWarn, "clone",
-			"cannot afford better than its current clone (%s costs %.0f ISK, %.0f spendable) — %d of %d SP covered",
-			need.Name, need.Price, budget, currentSP, sp)
+	// Read again at the counter: the wallet may have moved on the way here.
+	buy := cloneWorthBuying(grades, need, balance, currentSP)
+	if buy == nil {
+		m.noteCloneShort(b.CharID, need, balance, sp, currentSP)
 		return nil
 	}
 
@@ -517,9 +541,7 @@ func (m *Mod) installClone(ctx context.Context, b *botRun, stationID int64,
 	if _, _, err := evedb.BuyCloneGrade(ctx, m.db, b.CharID, buy.TypeID); err != nil {
 		if msg, ok := evedb.AsClientMsg(err); ok {
 			// A refusal (the wallet moved since the read): try again next interval.
-			cloneCheckedMu.Lock()
-			cloneCheckedAt[b.CharID] = clock.Now()
-			cloneCheckedMu.Unlock()
+			stampCloneCheck(b.CharID)
 			m.logBot(b.CharID, logWarn, "clone", "buying %s refused (%s): %v", buy.Name, msg.Key, err)
 			return nil
 		}
@@ -529,13 +551,11 @@ func (m *Mod) installClone(ctx context.Context, b *botRun, stationID int64,
 	// The clone is here, so the pilot wakes up here: home moves to match.
 	m.setHomeStation(ctx, b, stationID)
 
-	cloneCheckedMu.Lock()
-	cloneCheckedAt[b.CharID] = clock.Now()
-	cloneCheckedMu.Unlock()
+	stampCloneCheck(b.CharID)
 
 	m.logBot(b.CharID, logInfo, "clone",
-		"installed %s at %s (%d SP covered, %.0f ISK) — medical station and home now the same place",
-		buy.Name, m.stationLabel(ctx, stationID), buy.SP, buy.Price)
+		"installed %s at %s (%d of %d SP covered, %.0f ISK) — medical station and home now the same place",
+		buy.Name, m.stationLabel(ctx, stationID), buy.SP, sp, buy.Price)
 	return nil
 }
 
