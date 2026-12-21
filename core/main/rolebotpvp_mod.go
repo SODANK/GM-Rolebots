@@ -43,7 +43,103 @@ func init() {
 		StructureHit:         modStructureHit,
 		StationHit:           modStationHit,
 		ConquerStation:       modConquerStation,
+		LayMine:              modLayMine,
 	})
+}
+
+// modLayMine is launchMine's rules for a module pilot with no client: no launcher cycle
+// and no item notifications, the mine laid where the caller asks. The cap counts the
+// pilot's unexpired rows, so it holds in a system that is not loaded.
+func modLayMine(l modapi.MineLay) (int64, string) {
+	sqldb := globalDB
+	if sqldb == nil || l.CharID == 0 || l.SysID == 0 || l.StackItemID == 0 {
+		return 0, "not ready"
+	}
+	if !minesEnabled() {
+		return 0, "mines are disabled on this server"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var ss *destiny.SolarSystem
+	if globalSysMgr != nil {
+		ss = globalSysMgr.Get(l.SysID)
+	}
+	var sec float64
+	if ss != nil {
+		sec = ss.Security
+	} else if err := sqldb.QueryRowContext(ctx,
+		`SELECT security FROM mapSolarSystems WHERE solarSystemID = ?`, l.SysID).Scan(&sec); err != nil {
+		return 0, "unknown system"
+	}
+	if sec >= concordMinSec {
+		return 0, "CONCORD forbids mines in high-security space"
+	}
+
+	stack, err := evedb.GetEntityRow(ctx, sqldb, l.StackItemID)
+	if err != nil || stack == nil || stack.OwnerID != l.CharID || stack.Quantity <= 0 {
+		return 0, "no mine in the hold"
+	}
+	if g, _, gerr := evedb.GetTypeGroupCategory(ctx, sqldb, stack.TypeID); gerr != nil || g != evedb.GroupMine {
+		return 0, "not a mine"
+	}
+	var owned int
+	now := time.Now()
+	if err := sqldb.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM spaceMines
+		 WHERE solarSystemID = ? AND ownerCharID = ? AND expiresAt > ?`,
+		l.SysID, l.CharID, now.Unix()).Scan(&owned); err != nil {
+		return 0, "mine count unreadable"
+	}
+	if owned >= mineCapPerPilot() {
+		return 0, "already at the per-pilot mine cap here"
+	}
+	if missing := missingFitSkills(ctx, sqldb, l.CharID, stack.TypeID); missing != "" {
+		return 0, "needs " + missing
+	}
+
+	// Spend the mine (one unit of the stack), as launchMine does.
+	if stack.Quantity <= 1 {
+		err = evedb.DeleteEntity(ctx, sqldb, stack.ItemID)
+	} else {
+		err = evedb.UpdateCargoItemQty(ctx, sqldb, stack.ItemID, stack.Quantity-1)
+	}
+	if err != nil {
+		return 0, "could not take the mine from the hold"
+	}
+
+	allianceID, _ := evedb.GetCorpAllianceID(ctx, sqldb, l.CorpID)
+	name := typeNameOrID(ctx, sqldb, stack.TypeID)
+	row := evedb.SpaceMine{
+		TypeID: stack.TypeID, SolarSystemID: l.SysID,
+		OwnerCharID: l.CharID, OwnerCorpID: l.CorpID, OwnerAllianceID: allianceID,
+		X: l.Pos.X, Y: l.Pos.Y, Z: l.Pos.Z,
+		LaidAt: now.Unix(), ArmAt: now.Add(mineArmDelay()).Unix(), ExpiresAt: now.Add(mineLifetime()).Unix(),
+	}
+	id, err := evedb.CreateMine(ctx, sqldb, row, name)
+	if err != nil {
+		// The charge is spent, as on the player path.
+		log.Printf("[mines] module lay for char %d: %v", l.CharID, err)
+		return 0, "the mine failed to deploy"
+	}
+	row.MineID = id
+	// A system that loads after this point restores the mine from its rows
+	// (loadMinesIntoSystem); one loaded now gets it placed and shown, unless that
+	// load already picked the new row up.
+	if globalSysMgr != nil {
+		ss = globalSysMgr.Get(l.SysID)
+	}
+	if ss != nil && lookupMine(l.SysID, uint32(id)) == nil {
+		m := buildLiveMine(ctx, sqldb, row)
+		ss.AddEntity(m.entity)
+		registerMine(ss, m)
+		bd := m.entity.BallDesc()
+		bd.CorpID = uint32(l.CorpID)
+		bd.Name = name
+		broadcastBallAdd(ss, bd, m.entity.Slim, m.entity.DamageStateFrac())
+	}
+	log.Printf("[mines] char %d laid %s id=%d in system %d sec=%.2f (module)", l.CharID, name, id, l.SysID, sec)
+	return id, ""
 }
 
 // modStationHit broadcasts a station ball's damage state and captures it for corpID once its

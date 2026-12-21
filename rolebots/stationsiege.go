@@ -152,7 +152,7 @@ func (m *Mod) allianceStationSiege(ctx context.Context, c *corpCEO, ch Charter, 
 		m.provisionSiegeKits(ctx, c, ps, tq.OpenDPS()-capa.WithKits, what)
 		if now-m.lastCEOActionAt(ctx, c.CorpID, "stationsiege.short") >= 86400 {
 			m.ceoLog(ctx, c, powerAlliance, "stationsiege.short", picks[0].stationID, tq.OpenDPS(), "%s",
-				siegeShortLine(what, capa.WithKits, tq.OpenDPS()))
+				siegeShortLine(what, capa.WithKits, tq.OpenDPS(), ps))
 		}
 		return nil
 	}
@@ -359,7 +359,7 @@ func (m *Mod) advanceStationSiege(ctx context.Context, c *corpCEO, s *siegeRow) 
 		Window: siegeWindowSec})
 	s.LowSince = next.LowSince
 	if next.Abandon != "" {
-		m.closeSiege(ctx, s, siegeAbandonResult(was), next.Abandon)
+		m.closeSiege(ctx, s, siegeAbandonResult(was), siegeAbandonWhy(s.SiegeID, next.Abandon))
 		return nil
 	}
 	setStage(s, next.Stage, now)

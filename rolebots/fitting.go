@@ -411,11 +411,14 @@ type chargeOpt struct {
 // asks on every gun it fits.
 var chargeOptionsCache sync.Map // moduleTypeID -> []chargeOpt
 
-// nonOffensiveChargeGroups are charges a launcher accepts that cannot be fired at a
-// ship. A Defender missile only intercepts missiles, but its explosiveDamage of 76 would
-// rank it first for every launcher, so it is filtered at the source.
+// nonOffensiveChargeGroups are charges a launcher accepts that are never picked as its
+// ammunition. A Defender missile only intercepts missiles, but its explosiveDamage of 76
+// would rank it first for every launcher. A mine is laid in space, not fired at a target,
+// and its 30 damage outranked the rocket for every rocket launcher; the few pilots who lay
+// mines carry them as fit cargo (campmines.go). Both are filtered at the source.
 var nonOffensiveChargeGroups = map[int64]bool{
-	88: true, // Defender Missile
+	88:              true, // Defender Missile
+	evedb.GroupMine: true, // Mine
 }
 
 // chargeOptions lists every charge loadable into a module type.

@@ -14,6 +14,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+
+	evedb "gurimoon/db"
 )
 
 // relIncidentPruneBatch is the rows per DELETE, by the (at) index with no ORDER BY, to
@@ -166,24 +169,59 @@ func (m *Mod) relRowsOf(ctx context.Context, corpID int64) (map[int64]relState, 
 	return out, rows.Err()
 }
 
-// relSaveRow writes one pair's whole state.
-func (m *Mod) relSaveRow(ctx context.Context, corpID, toID int64, s relState) error {
-	yielded := 0
-	if s.Yielded {
-		yielded = 1
+// relPair is one pair's state for relSaveRows.
+type relPair struct {
+	ToID int64
+	S    relState
+}
+
+const (
+	// relSaveBatch is the most pairs one upsert carries (13 placeholders a row).
+	relSaveBatch = 200
+	// relMarkBatch is the most incident IDs one applied stamp carries.
+	relMarkBatch = 500
+)
+
+// relChunks splits n items into [lo, hi) runs of at most size. Pure.
+func relChunks(n, size int) [][2]int {
+	if n <= 0 || size <= 0 {
+		return nil
 	}
-	if _, err := m.db.ExecContext(ctx, `
-		INSERT INTO rolebot_corp_relations
-			(corporationID, toID, value, baseline, prevValue, written, tier, tierAt, decayedAt,
-			 floorValue, floorUntil, yielded, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE value = VALUES(value), baseline = VALUES(baseline),
-			prevValue = VALUES(prevValue), written = VALUES(written), tier = VALUES(tier),
-			tierAt = VALUES(tierAt), decayedAt = VALUES(decayedAt), floorValue = VALUES(floorValue),
-			floorUntil = VALUES(floorUntil), yielded = VALUES(yielded), reason = VALUES(reason)`,
-		corpID, toID, s.Value, s.Baseline, s.PrevValue, s.Written, s.Tier, s.TierAt, s.DecayedAt,
-		s.FloorValue, s.FloorUntil, yielded, truncate(s.Reason, 255)); err != nil {
-		return fmt.Errorf("relSaveRow: %w", err)
+	out := make([][2]int, 0, (n+size-1)/size)
+	for lo := 0; lo < n; lo += size {
+		out = append(out, [2]int{lo, min(lo+size, n)})
+	}
+	return out
+}
+
+// relSaveRows writes many pairs' whole state, relSaveBatch rows per statement, through ex (the
+// pool or a transaction). One statement per pair was the hottest write the fold made.
+func relSaveRows(ctx context.Context, ex evedb.DBTX, corpID int64, pairs []relPair) error {
+	const row = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	for _, ch := range relChunks(len(pairs), relSaveBatch) {
+		part := pairs[ch[0]:ch[1]]
+		args := make([]any, 0, len(part)*13)
+		for _, p := range part {
+			s := p.S
+			yielded := 0
+			if s.Yielded {
+				yielded = 1
+			}
+			args = append(args, corpID, p.ToID, s.Value, s.Baseline, s.PrevValue, s.Written, s.Tier, s.TierAt,
+				s.DecayedAt, s.FloorValue, s.FloorUntil, yielded, truncate(s.Reason, 255))
+		}
+		if _, err := ex.ExecContext(ctx, `
+			INSERT INTO rolebot_corp_relations
+				(corporationID, toID, value, baseline, prevValue, written, tier, tierAt, decayedAt,
+				 floorValue, floorUntil, yielded, reason)
+			VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(part)), ",")+`
+			ON DUPLICATE KEY UPDATE value = VALUES(value), baseline = VALUES(baseline),
+				prevValue = VALUES(prevValue), written = VALUES(written), tier = VALUES(tier),
+				tierAt = VALUES(tierAt), decayedAt = VALUES(decayedAt), floorValue = VALUES(floorValue),
+				floorUntil = VALUES(floorUntil), yielded = VALUES(yielded), reason = VALUES(reason)`,
+			args...); err != nil {
+			return fmt.Errorf("relSaveRows: %w", err)
+		}
 	}
 	return nil
 }
@@ -247,11 +285,15 @@ func (m *Mod) relPendingIncidents(ctx context.Context, corpID int64) (map[int64]
 	return out, rows.Err()
 }
 
-// relMarkApplied stamps incidents as folded.
-func (m *Mod) relMarkApplied(ctx context.Context, ids []int64, now int64) error {
-	for _, id := range ids {
-		if _, err := m.db.ExecContext(ctx,
-			`UPDATE rolebot_corp_incidents SET appliedAt = ? WHERE incidentID = ? AND appliedAt = 0`, now, id); err != nil {
+// relMarkApplied stamps incidents as folded, relMarkBatch IDs per statement, through ex (the
+// pool or a transaction).
+func relMarkApplied(ctx context.Context, ex evedb.DBTX, ids []int64, now int64) error {
+	for _, ch := range relChunks(len(ids), relMarkBatch) {
+		part := ids[ch[0]:ch[1]]
+		args := append([]any{now}, int64Args(part)...)
+		if _, err := ex.ExecContext(ctx,
+			`UPDATE rolebot_corp_incidents SET appliedAt = ? WHERE incidentID IN (`+placeholders(len(part))+`) AND appliedAt = 0`,
+			args...); err != nil {
 			return fmt.Errorf("relMarkApplied: %w", err)
 		}
 	}

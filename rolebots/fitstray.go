@@ -189,6 +189,11 @@ func (m *Mod) stowStrayAmmo(ctx context.Context, b *botRun, shipID int64, t *fit
 		keep[c.TypeID] = true
 	}
 	accepts := func(chargeTypeID, moduleTypeID int64) bool {
+		// A mine is never ammunition (nonOffensiveChargeGroups); a camp layer's own mines are
+		// a fit cargo line and so already in keep.
+		if m.typeGroupOf(ctx, chargeTypeID) == evedb.GroupMine {
+			return false
+		}
 		return evedb.ValidateChargeForModule(ctx, m.db, chargeTypeID, moduleTypeID) == nil
 	}
 

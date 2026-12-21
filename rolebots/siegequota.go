@@ -228,9 +228,12 @@ type siegePilot struct {
 	CharID, CorpID int64
 	OwnedDPS       float64
 	// KitDPS is what the pilot brings in a ready corporation kit, for a pilot with no combat hull
-	// of its own (siegeKitCapacity).
+	// of its own, or one the recruiter would turn away (siegeKitCapacity).
 	KitDPS float64
 	Answer float64
+	// Unready is why the recruiter would not seat the pilot's own ship (siegeSeatWhy), "" when it
+	// would or the pilot has no combat hull. A pilot with a reason brings no own-ship DPS.
+	Unready string
 }
 
 // siegeCapacity is the DPS a side can expect to muster: each pilot's own-ship DPS by its odds,
@@ -338,7 +341,18 @@ func (m *Mod) siegeCapacityFor(ctx context.Context, corps []int64) (siegeCapacit
 		ps = slices.Clone(ps[:siegeCapacityPilots])
 	}
 	for i := range ps {
-		ps[i].OwnedDPS = m.pilotSiegeDPS(ctx, ps[i].CharID)
+		p := &ps[i]
+		p.OwnedDPS = m.pilotSiegeDPS(ctx, p.CharID)
+		// Counted only as the siege fleet's recruiter would take it: a pilot it never seats
+		// answers nothing, and a ship it turns away brings no DPS (the pilot may still take a
+		// kit). Sieges used to open on ships the muster then refused.
+		if why, never := m.siegeSeatWhy(ctx, p.CharID, p.CorpID, p.OwnedDPS > 0); why != "" {
+			p.Unready = why
+			p.OwnedDPS = 0
+			if never {
+				p.Answer = 0
+			}
+		}
 	}
 	m.siegeKitCapacity(ctx, sorted, ps)
 	c := sumSiegeCapacity(ps)
@@ -352,10 +366,112 @@ func (m *Mod) siegeCapacityFor(ctx context.Context, corps []int64) (siegeCapacit
 	return c, ps
 }
 
-// siegeShortLine is the CEO's note when the side cannot field a target's quota. Pure.
-func siegeShortLine(target string, have, quota float64) string {
-	return fmt.Sprintf("wants %s, but the wing can muster ~%.0f DPS of the %.0f it takes to break it in %s",
+// siegeShortLine is the CEO's note when the side cannot field a target's quota, with what kept
+// its pilots out (siegeUnreadyNote). Pure.
+func siegeShortLine(target string, have, quota float64, ps []siegePilot) string {
+	line := fmt.Sprintf("wants %s, but the wing can muster ~%.0f DPS of the %.0f it takes to break it in %s",
 		target, have, quota, (time.Duration(siegeWindowSec) * time.Second).String())
+	if note := siegeUnreadyNote(ps); note != "" {
+		line += " — " + note
+	}
+	return line
+}
+
+// siegeUnreadyReason folds a seat refusal to its kind, so a tally groups them: the parts a
+// ship is missing are named per pilot. Pure.
+func siegeUnreadyReason(why string) string {
+	if strings.HasPrefix(why, "its ship is missing") {
+		return "its ship is missing parts"
+	}
+	if i := strings.Index(why, " — "); i > 0 {
+		return why[:i]
+	}
+	return why
+}
+
+// siegeUnreadyNote is the top reasons the estimate's pilots were not counted, as
+// "12 not seat-ready: no ship for the seat 7, its ship is missing parts 4, pacifist 1",
+// or "" when none were. Pure.
+func siegeUnreadyNote(ps []siegePilot) string {
+	counts := map[string]int{}
+	total := 0
+	for _, p := range ps {
+		if p.Unready == "" {
+			continue
+		}
+		counts[siegeUnreadyReason(p.Unready)]++
+		total++
+	}
+	if total == 0 {
+		return ""
+	}
+	reasons := make([]string, 0, len(counts))
+	for r := range counts {
+		reasons = append(reasons, r)
+	}
+	sort.Slice(reasons, func(i, j int) bool {
+		if counts[reasons[i]] != counts[reasons[j]] {
+			return counts[reasons[i]] > counts[reasons[j]]
+		}
+		return reasons[i] < reasons[j]
+	})
+	if len(reasons) > 3 {
+		reasons = reasons[:3]
+	}
+	parts := make([]string, len(reasons))
+	for i, r := range reasons {
+		parts[i] = fmt.Sprintf("%s %d", r, counts[r])
+	}
+	return fmt.Sprintf("%d not seat-ready: %s", total, strings.Join(parts, ", "))
+}
+
+var (
+	siegeReadyMu sync.Mutex
+	siegeReadyOf = map[int64]struct {
+		why   string
+		never bool
+		at    time.Time
+	}{}
+)
+
+// siegeSeatWhy is why the siege fleet's recruiter would not seat this pilot, "" when it would.
+// never marks a pilot it would not take in any ship: a pacifist (pacifistMaySit refuses every
+// gun seat) or one still sorting its gear out (GangUnfitUntil). Otherwise, with owned true, the
+// pilot's own ship is held to the strict test the recruiter uses (recruitSeatWhy) for the siege
+// muster doctrine's gun seat. The primed seat is forgotten either way. Cached siegePilotDPSTTL.
+func (m *Mod) siegeSeatWhy(ctx context.Context, charID, corpID int64, owned bool) (why string, never bool) {
+	siegeReadyMu.Lock()
+	if e, ok := siegeReadyOf[charID]; ok && time.Since(e.at) < siegePilotDPSTTL {
+		siegeReadyMu.Unlock()
+		return e.why, e.never
+	}
+	siegeReadyMu.Unlock()
+
+	b, err := m.loadRun(ctx, charID)
+	switch {
+	case err != nil || b == nil || b.State == nil:
+		why = "its state could not be read"
+	case !pacifistMaySit(b.Tune, JobCombat):
+		why, never = "pacifist", true
+	case b.State.Data.GangUnfitUntil > clock.Unix():
+		why, never = "still sorting its gear out", true
+	case owned:
+		tank, ceiling := TankNone, 0.0
+		if have := m.fleetDoctrinesFor(ctx, corpID); len(have) > 0 {
+			tank, ceiling = have[0].Tank, have[0].CostCeiling
+		}
+		spec := siegeMusterDoctrine(corpID, tank, ceiling).specFor("")
+		why = m.recruitSeatWhy(ctx, charID, seatActivityFor(ActCombat, RoleHunter), spec)
+		forgetSeatSpec(charID)
+	}
+	siegeReadyMu.Lock()
+	siegeReadyOf[charID] = struct {
+		why   string
+		never bool
+		at    time.Time
+	}{why, never, time.Now()}
+	siegeReadyMu.Unlock()
+	return why, never
 }
 
 // mateJoinsTowerSiege reports whether an alliance mate's pilots may join a member's tower siege:
@@ -399,6 +515,9 @@ type siegeStageOut struct {
 	Abandon  string
 }
 
+// siegeNeverFormed is the abandon note of a muster whose fleet never came out.
+const siegeNeverFormed = "the fleet never formed"
+
 // siegeStageNext moves a muster, bash or kill stage along on DPS, not heads. A muster opens fire
 // once the fleet is out and out-shoots the shield's regeneration, and is given up after
 // siegeMusterFormSec. A bash or kill never falls back to a muster (that flapping reset every
@@ -422,7 +541,7 @@ func siegeStageNext(in siegeStageIn) siegeStageOut {
 			return out
 		}
 		if start > 0 && in.Now-start > siegeMusterFormSec {
-			out.Abandon = "the fleet never formed"
+			out.Abandon = siegeNeverFormed
 		}
 		return out
 	case "bash", "kill":

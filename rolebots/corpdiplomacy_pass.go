@@ -83,6 +83,7 @@ func (m *Mod) diplomacyPass(ctx context.Context, c *corpCEO, ch Charter, b diplo
 
 	now := clock.Unix()
 	seen := map[int64]bool{}
+	var save []relPair
 	for _, f := range targets {
 		seen[f.CorpID] = true
 		them := ceoRelPartyOf(f, peoples[f.CorpID])
@@ -123,9 +124,7 @@ func (m *Mod) diplomacyPass(ctx context.Context, c *corpCEO, ch Charter, b diplo
 		s.PrevValue = s.Value
 		s.Baseline = baseline
 		s.Reason = reason
-		if err := m.relSaveRow(ctx, c.CorpID, f.CorpID, s); err != nil {
-			return err
-		}
+		save = append(save, relPair{ToID: f.CorpID, S: s})
 	}
 	// A pair whose counterparty dissolved, emptied, or joined our alliance:
 	// its baseline goes to 0 so it decays out and the flush drops it.
@@ -134,9 +133,11 @@ func (m *Mod) diplomacyPass(ctx context.Context, c *corpCEO, ch Charter, b diplo
 			continue
 		}
 		s.PrevValue, s.Baseline, s.Reason = s.Value, 0, "no longer a corporation we deal with"
-		if err := m.relSaveRow(ctx, c.CorpID, toID, s); err != nil {
-			return err
-		}
+		save = append(save, relPair{ToID: toID, S: s})
+	}
+	// Written before the fold below, which reads these rows back.
+	if err := relSaveRows(ctx, m.db, c.CorpID, save); err != nil {
+		return err
 	}
 
 	m.relKillboardCatchUp(ctx, c.CorpID, ceoRelWindowDays)

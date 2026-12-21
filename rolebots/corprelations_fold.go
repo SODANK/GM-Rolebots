@@ -38,6 +38,7 @@ func (m *Mod) relFoldCorp(ctx context.Context, c *corpCEO, ch Charter, b diploBe
 	p := relParamsNow()
 	tierChanged := false
 	var applied []int64
+	var save []relPair
 	seen := map[int64]bool{}
 	fold := func(toID int64, s relState, has bool) error {
 		incs := pend[toID]
@@ -61,10 +62,10 @@ func (m *Mod) relFoldCorp(ctx context.Context, c *corpCEO, ch Charter, b diploBe
 		moved := len(incs) > 0 || res.TierChanged || res.PactBroken ||
 			math.Abs(next.Value-before.Value) >= relFoldSaveEps ||
 			(before.FloorUntil != 0 && next.FloorUntil == 0)
-		if !moved {
-			return nil
+		if moved {
+			save = append(save, relPair{ToID: toID, S: next})
 		}
-		return m.relSaveRow(ctx, c.CorpID, toID, next)
+		return nil
 	}
 	for toID, s := range rows {
 		seen[toID] = true
@@ -80,8 +81,24 @@ func (m *Mod) relFoldCorp(ctx context.Context, c *corpCEO, ch Charter, b diploBe
 			return tierChanged, err
 		}
 	}
-	if err := m.relMarkApplied(ctx, applied, now); err != nil {
+	if len(save) == 0 && len(applied) == 0 {
+		return tierChanged, nil
+	}
+	// The pairs and the incidents they took in commit together: a crash between the two
+	// would fold the same incidents again on the next pass.
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return tierChanged, fmt.Errorf("relFoldCorp begin: %w", err)
+	}
+	defer tx.Rollback()
+	if err := relSaveRows(ctx, tx, c.CorpID, save); err != nil {
 		return tierChanged, err
+	}
+	if err := relMarkApplied(ctx, tx, applied, now); err != nil {
+		return tierChanged, err
+	}
+	if err := tx.Commit(); err != nil {
+		return tierChanged, fmt.Errorf("relFoldCorp commit: %w", err)
 	}
 	return tierChanged, nil
 }

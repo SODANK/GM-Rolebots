@@ -32,7 +32,8 @@ const (
 	siegeBuyDerate = 0.75
 )
 
-// siegeKitCapacity fills each hull-less pilot's KitDPS from the ready combat kits on the given
+// siegeKitCapacity fills each hull-less pilot's (or one whose own ship the recruiter would turn
+// away: siegeSeatWhy) KitDPS from the ready combat kits on the given
 // corporations' shelves: a kit bought for that pilot first, else any it can fly, each kit to one
 // pilot, the likeliest to answer first. The DPS is the kit's real fit under the pilot's skills.
 func (m *Mod) siegeKitCapacity(ctx context.Context, corps []int64, ps []siegePilot) {

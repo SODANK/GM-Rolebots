@@ -321,6 +321,8 @@ func (m *Mod) effectiveFitWithSkills(ctx context.Context, charID int64, job stri
 	if err := m.trimToGrid(ctx, charID, out, skills); err != nil {
 		return nil, err
 	}
+	// After the grid trim: the mine line needs a launcher the trim kept.
+	m.addCampMineCargo(ctx, charID, job, &eff, usable)
 	return out, nil
 }
 

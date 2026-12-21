@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	evedb "gurimoon/db"
 )
 
 const (
@@ -104,7 +106,18 @@ func ensureDemandLedger(ctx context.Context, db *sql.DB) error {
 		   SET d.lastRegionID = s.regionID
 		 WHERE d.lastRegionID = 0 AND d.lastSystemID > 0`)
 	clampDemandLedger(ctx, db)
+	purgeMineDemand(ctx, db)
 	return nil
+}
+
+// purgeMineDemand drops the ledger's mine rows, once per boot. No fit loads a mine any more
+// (nonOffensiveChargeGroups), so the old wants (tens of thousands a row, claimed by builders)
+// describe a market that is gone; camp layers' small buys write fresh rows.
+func purgeMineDemand(ctx context.Context, db *sql.DB) {
+	_, _ = db.ExecContext(ctx, `
+		DELETE d FROM rolebot_market_demand d
+		  JOIN invTypes t ON t.typeID = d.typeID
+		 WHERE t.groupID = ?`, evedb.GroupMine)
 }
 
 // demandWantedSQL returns the decayed `wanted` of a ledger row as of now, as a SQL expression.

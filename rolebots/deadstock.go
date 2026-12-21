@@ -264,7 +264,9 @@ func (m *Mod) deadStockFactsFor(ctx context.Context, b *botRun, cfg deadStockCon
 	typeID, groupID, catID, units, reserve int64, listUnit float64) deadStockFacts {
 
 	f := deadStockFacts{
-		Kind: kind, Units: units, Reserve: reserve, Ammo: catID == catCharge,
+		Kind: kind, Units: units, Reserve: reserve,
+		// Mines are not ammunition here: no fit loads them, so unsold mines may be reprocessed.
+		Ammo:     catID == catCharge && groupID != evedb.GroupMine,
 		ListUnit: listUnit, MinListISK: lootListMinValue, MinRefineISK: cfg.MinRefineISK,
 	}
 	if bids, err := m.bidsReachingStation(ctx, b.StationID, typeID, b.CharID); err == nil {
@@ -355,6 +357,9 @@ func (r *gearReserve) of(typeID, categoryID, groupID int64) int64 {
 // charge is ammoReserve for one charge type: a full load for every fitted
 // module that can fire it, times the reserve multiple.
 func (r *gearReserve) charge(typeID, groupID int64) int64 {
+	if groupID == evedb.GroupMine {
+		return 0 // no fit fires a mine; camp layers buy theirs as fit cargo
+	}
 	if v, ok := r.charges[typeID]; ok {
 		return v
 	}

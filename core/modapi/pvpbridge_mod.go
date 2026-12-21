@@ -127,6 +127,23 @@ type PvPHooks struct {
 	// ConquerStation hands a conquerable station to corpID as a shield-0 capture would, loaded
 	// system or not (a headless siege). Refuses a station that is not conquerable.
 	ConquerStation func(stationID, corpID, charID int64) error
+
+	// LayMine lays one mine from a module pilot's hold stack at a point in space, under
+	// the same rules as a player's launcher: the mines.enabled switch, the CONCORD security
+	// line, mines.maxPerPilotPerSystem, the mine's skill, its arming delay and lifetime. It
+	// spends one unit of the stack. In a loaded system the mine is placed and shown at once;
+	// otherwise only its rows are written and it appears when the system loads. Returns the
+	// mine's item ID, or the reason it was refused (nothing spent).
+	LayMine func(l MineLay) (mineID int64, refusal string)
+}
+
+// MineLay is one mine for PvPHooks.LayMine. StackItemID is a mine stack the pilot owns
+// in its ship's hold; Pos is where the mine sits in SysID.
+type MineLay struct {
+	CharID, CorpID int64
+	SysID          int64
+	StackItemID    int64
+	Pos            destiny.Vec3
 }
 
 var pvpHooks PvPHooks

@@ -523,7 +523,7 @@ func (m *Mod) maybeOpenSiege(ctx context.Context, c *corpCEO, ch Charter) {
 	m.provisionSiegeKits(ctx, c, short.ps, short.quota-short.have, what)
 	if now-m.lastCEOActionAt(ctx, c.CorpID, "siege.short") >= 86400 {
 		m.ceoLog(ctx, c, powerWar, "siege.short", short.t.tower, short.quota, "%s",
-			siegeShortLine(what, short.have, short.quota))
+			siegeShortLine(what, short.have, short.quota, short.ps))
 	}
 }
 
@@ -986,7 +986,7 @@ func (m *Mod) advanceSiege(ctx context.Context, c *corpCEO, s *siegeRow) error {
 		if next.Abandon != "" {
 			// A muster that never formed is short, not a failed bash: the side retries on the
 			// short backoff (siegeShortHold) and the tower is not rested.
-			m.closeSiege(ctx, s, siegeAbandonResult(was), next.Abandon)
+			m.closeSiege(ctx, s, siegeAbandonResult(was), siegeAbandonWhy(s.SiegeID, next.Abandon))
 			return nil
 		}
 		setStage(s, next.Stage, now)

@@ -3,6 +3,7 @@ package rolebots
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 )
@@ -167,13 +168,41 @@ func forgetGateKills() {
 // hulls that can fight.
 const haulGateDangerJumps = 2.0
 
-// travelRulesFor is rulesForBot with the hauler's danger term: a pilot in a
-// hull that is prey (hullIsPrey) prices gate violence into its route; every
-// other hull flies the plain rules, because a hunter must not be routed
-// away from a fight.
+// routeFearsGates reports whether a pilot prices gate violence into its route. Haulers
+// always (hullIsPrey), and the hulls a camp kills in passing: shuttles and rookie ships
+// always, frigates and destroyers unless the trip is a fight. A fight is a combat, piracy,
+// security or clash activity, a fleet seat (seat.*), or any gang member, which keep plain
+// routes so a hunter is never steered away from what it hunts. Pure.
+func routeFearsGates(c HullClass, activity string, inGang bool) bool {
+	switch {
+	case hullIsPrey(c), c == ClassShuttle, c == ClassRookie:
+		return true
+	case c != ClassFrigate && c != ClassDestroyer:
+		return false
+	case inGang:
+		return false
+	}
+	switch activity {
+	case ActCombat, ActPiracy, ActSecurity, "clash": // "clash" is ActClash, built only with mindclash
+		return false
+	}
+	return !strings.HasPrefix(activity, "seat.")
+}
+
+// travelRulesFor is rulesForBot with the danger term for a pilot that fears gates
+// (routeFearsGates). It is a price, never a ban: a lane with no other way through is
+// still flown.
 func (m *Mod) travelRulesFor(ctx context.Context, b *botRun) travelRules {
 	r := rulesForBot(b)
-	if b.ShipID != 0 && hullIsPrey(hullClassByGroup[m.typeGroupOf(ctx, m.activeShipType(ctx, b.ShipID))]) {
+	if b.ShipID == 0 {
+		return r
+	}
+	c := hullClassByGroup[m.typeGroupOf(ctx, m.activeShipType(ctx, b.ShipID))]
+	act, inGang := "", false
+	if b.State != nil {
+		act, inGang = b.State.Activity, b.State.Data.GangID != 0
+	}
+	if routeFearsGates(c, act, inGang) {
 		r.GateDanger = haulGateDangerJumps
 	}
 	return r

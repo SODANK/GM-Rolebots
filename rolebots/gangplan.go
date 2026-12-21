@@ -2593,6 +2593,7 @@ func (m *Mod) gangPirateStep(ctx context.Context, b *botRun, g *Gang) error {
 		if !st.Data.PiracyCampSet {
 			m.parkAtGateArrival(ctx, b.ShipID, gs.PirGateID)
 			m.pirateSayRun(b, evCamp)
+			m.layCampMines(ctx, b, gs.PirGateID)
 			st.Data.PiracyCampSet = true
 		}
 		st.Data.LegEndsAt = clock.Unix() + b.Tune.dwell(60)

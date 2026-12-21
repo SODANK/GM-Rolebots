@@ -593,6 +593,9 @@ func (m *Mod) formCallToArms(ctx context.Context, tally *formTally, callID, corp
 	}
 	if len(seats) == 0 {
 		tally.refuse(fcSeat{activity: helpCallToArms}, "call to arms: "+why)
+		if siege != nil {
+			noteSiegeFormRefusal(siege.SiegeID, why)
+		}
 		return
 	}
 	if siege != nil {
@@ -644,6 +647,29 @@ func (m *Mod) formCallToArms(ctx context.Context, tally *formTally, callID, corp
 		}
 	}
 	tally.refuse(last, "call to arms: "+refusal)
+	if siege != nil {
+		noteSiegeFormRefusal(siege.SiegeID, refusal)
+	}
+}
+
+// siegeFormRefusals is the last reason each siege's fleet would not form (siegeID → string), so
+// a siege abandoned for it says why (siegeAbandonWhy).
+var siegeFormRefusals sync.Map
+
+func noteSiegeFormRefusal(siegeID int64, why string) {
+	if siegeID != 0 && why != "" {
+		siegeFormRefusals.Store(siegeID, why)
+	}
+}
+
+// siegeAbandonWhy is the siege's abandon note, with the fleet's last refusal when the fleet
+// never formed. The entry is dropped: the siege is closing.
+func siegeAbandonWhy(siegeID int64, abandon string) string {
+	v, ok := siegeFormRefusals.LoadAndDelete(siegeID)
+	if !ok || abandon != siegeNeverFormed {
+		return abandon
+	}
+	return abandon + " (last refusal: " + v.(string) + ")"
 }
 
 // allianceDefendOrderFor is the alliance's defend call (gangalliance.go) as a standing

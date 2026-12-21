@@ -34,6 +34,20 @@ func init() {
 		siegePilotDPSMu.Unlock()
 		siegeAmmoDone.Delete(charID)
 	})
+	registerSweep("siegeReadyOf", func() {
+		siegeReadyMu.Lock()
+		for k, e := range siegeReadyOf {
+			if time.Since(e.at) >= siegePilotDPSTTL {
+				delete(siegeReadyOf, k)
+			}
+		}
+		siegeReadyMu.Unlock()
+	})
+	registerCharForget("siegeReadyOf", func(charID int64) {
+		siegeReadyMu.Lock()
+		delete(siegeReadyOf, charID)
+		siegeReadyMu.Unlock()
+	})
 	registerCharForget("tzRows", func(charID int64) {
 		tzMu.Lock()
 		delete(tzRows, charID)
